@@ -57,7 +57,9 @@ const {
   isGoogleAuthUrl,
   installGoogleAuthSessionHooks,
   attachGoogleAuthCompatibility,
-  buildExternalCdpCompatCommands
+  buildExternalCdpCompatCommands,
+  buildCdpBrowserLaunchArgs,
+  createCdpSessionCleanup
 } = require('./google-auth-compat');
 const mainTempCookieMgr = getTempCookieManager(DATA_DIR);
 try {
@@ -557,7 +559,8 @@ function runGUI() {
         mainWindow.webContents.once('did-finish-load', () => { if (result) safeSend(mainWindow, 'welcome-result', result); });
         mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
         require('./updater').initUpdater(() => mainWindow, {
-          beforeExit: () => { isQuitting = true; }
+          beforeExit: () => { isQuitting = true; },
+          getWindows: () => [floatingLyricsWindow, mainWindow]
         });
       });
     }
@@ -1590,7 +1593,8 @@ ipcMain.on('window-minimize', () => {
         return { ok: true, dir: target };
       });
 
-      ipcMain.on('restart-app', () => {
+      ipcMain.on('restart-app', async () => {
+        isQuitting = true;
         if (storageFlushTimer) {
           clearTimeout(storageFlushTimer);
           storageFlushTimer = null;
@@ -1598,6 +1602,14 @@ ipcMain.on('window-minimize', () => {
         if (latestStorageSnapshot) {
           writeStorageDiskSync(latestStorageSnapshot);
         }
+        try {
+          const { teardownWindowsAndAudio } = require('./teardown');
+          await teardownWindowsAndAudio({
+            windows: [floatingLyricsWindow, mainWindow],
+            ipcMain,
+            timeoutMs: 300
+          });
+        } catch (_) {}
         app.relaunch();
         app.exit(0);
       });
@@ -2544,32 +2556,33 @@ ipcMain.on('window-minimize', () => {
             });
           });
           const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-yt-login-'));
-          const proc = spawn(browserExe, [
-            `--remote-debugging-port=${port}`,
-            '--remote-allow-origins=*',
-            `--user-data-dir=${userDataDir}`,
-            '--no-first-run',
-            '--no-default-browser-check',
-            `--app=${loginUrl}`
-          ], { stdio: 'ignore' });
+          try { fs.chmodSync(userDataDir, 0o700); } catch (_) {}
+          const proc = spawn(
+            browserExe,
+            buildCdpBrowserLaunchArgs({ port, userDataDir, loginUrl }),
+            { stdio: 'ignore' }
+          );
 
           return new Promise((resolve) => {
             let finished = false;
             let validating = false;
+            let activeWs = null;
             const configuredCdpTargets = new Set();
             const COOKIE_CMD_ID = 1;
             const timeoutTimer = setTimeout(() => {
               finish(false, 'Login timed out after 120 seconds');
             }, 120000);
 
-            const cleanup = () => {
-              clearTimeout(timeoutTimer);
-              clearInterval(timer);
-              try { proc.kill(); } catch (_) {}
-              setTimeout(() => {
-                try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {}
-              }, 800);
-            };
+            const cleanup = createCdpSessionCleanup({
+              proc,
+              userDataDir,
+              getWs: () => activeWs,
+              clearTimers: () => {
+                clearTimeout(timeoutTimer);
+                clearInterval(timer);
+              },
+              fsImpl: fs
+            });
 
             const finish = async (loggedIn, err = null) => {
               if (finished) return;
@@ -2578,6 +2591,7 @@ ipcMain.on('window-minimize', () => {
               resolve({ success: loggedIn, loggedIn, error: err });
             };
 
+            proc.on('error', (err) => { if (!finished) finish(false, err && err.message ? err.message : 'Browser launch failed'); });
             proc.on('exit', () => { if (!finished) finish(false); });
 
             const timer = setInterval(async () => {
@@ -2590,6 +2604,7 @@ ipcMain.on('window-minimize', () => {
 
                 const WebSocket = require('ws');
                 const ws = new WebSocket(page.webSocketDebuggerUrl);
+                activeWs = ws;
                 const targetKey = page.id || page.webSocketDebuggerUrl;
                 await new Promise((resWs, rejWs) => {
                   ws.addEventListener('open', () => {
@@ -2635,6 +2650,7 @@ ipcMain.on('window-minimize', () => {
                             } catch (_) {}
                           }
                           ws.close();
+                          if (activeWs === ws) activeWs = null;
                           const verified = await verifyAndPersistYtSession(candidate.cookieHeader, s);
                           if (verified) {
                             resWs(true);
@@ -2649,9 +2665,16 @@ ipcMain.on('window-minimize', () => {
                       validating = false;
                     }
                     ws.close();
+                    if (activeWs === ws) activeWs = null;
                     resWs(false);
                   });
-                  ws.addEventListener('error', () => rejWs(new Error('ws error')));
+                  ws.addEventListener('error', () => {
+                    if (activeWs === ws) activeWs = null;
+                    rejWs(new Error('ws error'));
+                  });
+                  ws.addEventListener('close', () => {
+                    if (activeWs === ws) activeWs = null;
+                  });
                 }).catch(() => {});
               } catch (_) {}
             }, 1000);
@@ -2885,6 +2908,7 @@ ipcMain.on('window-minimize', () => {
 
       app.on('before-quit', () => {
         isQuitting = true;
+        safeSend(mainWindow, 'prepare-quit');
       });
 
       app.whenReady().then(() => {
@@ -2985,7 +3009,8 @@ ipcMain.on('window-minimize', () => {
           });
         } catch (e) {}
         if (tutorialDone()) require('./updater').initUpdater(() => mainWindow, {
-          beforeExit: () => { isQuitting = true; }
+          beforeExit: () => { isQuitting = true; },
+          getWindows: () => [floatingLyricsWindow, mainWindow]
         });
         app.on('activate', () => {
           if (BrowserWindow.getAllWindows().length === 0) createWindow();

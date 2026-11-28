@@ -7,6 +7,7 @@ const { EventEmitter } = require('node:events');
 
 const {
   GOOGLE_AUTH_STEALTH_SCRIPT,
+  buildGoogleAuthStealthScript,
   getGoogleAuthUserAgent,
   getGoogleAuthPlatform,
   isGoogleAuthUrl,
@@ -14,7 +15,9 @@ const {
   sanitizeGoogleAuthHeaders,
   installGoogleAuthSessionHooks,
   attachGoogleAuthCompatibility,
-  buildExternalCdpCompatCommands
+  buildExternalCdpCompatCommands,
+  buildCdpBrowserLaunchArgs,
+  createCdpSessionCleanup
 } = require('../src/main/google-auth-compat');
 
 test('getGoogleAuthUserAgent returns consistent Firefox 136 UA per OS', () => {
@@ -80,8 +83,8 @@ test('sanitizeGoogleAuthHeaders strips client hints case-insensitively and overr
   assert.equal('User-Agent' in nonLoginHeaders, false);
 });
 
-test('GOOGLE_AUTH_STEALTH_SCRIPT gates by domain and applies webdriver/vendor/chrome/WebAuthn compat', async () => {
-  function runInHost(hostname) {
+test('GOOGLE_AUTH_STEALTH_SCRIPT gates by domain and preserves native WebAuthn by default', async () => {
+  function runInHost(hostname, { script = GOOGLE_AUTH_STEALTH_SCRIPT, withPublicKeyCredential = true } = {}) {
     const nav = {
       webdriver: true,
       vendor: 'Google Inc.',
@@ -94,9 +97,11 @@ test('GOOGLE_AUTH_STEALTH_SCRIPT gates by domain and applies webdriver/vendor/ch
     };
     const win = {
       location: { hostname },
-      chrome: { runtime: {} },
-      PublicKeyCredential: function PublicKeyCredential() {}
+      chrome: { runtime: {} }
     };
+    if (withPublicKeyCredential) {
+      win.PublicKeyCredential = function PublicKeyCredential() {};
+    }
     const ctx = vm.createContext({
       window: win,
       navigator: nav,
@@ -107,7 +112,7 @@ test('GOOGLE_AUTH_STEALTH_SCRIPT gates by domain and applies webdriver/vendor/ch
         }
       }
     });
-    vm.runInContext(GOOGLE_AUTH_STEALTH_SCRIPT, ctx);
+    vm.runInContext(script, ctx);
     return { win, nav };
   }
 
@@ -121,14 +126,20 @@ test('GOOGLE_AUTH_STEALTH_SCRIPT gates by domain and applies webdriver/vendor/ch
   assert.equal(google.nav.webdriver, false);
   assert.equal(google.nav.vendor, '');
   assert.equal('chrome' in google.win, false);
-  assert.equal(google.win.PublicKeyCredential, undefined);
-  await assert.rejects(() => google.nav.credentials.get(), { name: 'NotSupportedError' });
-  await assert.rejects(() => google.nav.credentials.create(), { name: 'NotSupportedError' });
-  await assert.rejects(() => google.nav.credentials.store(), { name: 'NotSupportedError' });
-  await google.nav.credentials.preventSilentAccess();
+  assert.equal(typeof google.win.PublicKeyCredential, 'function');
+  assert.equal(await google.nav.credentials.get(), 'ok');
+
+  const disabled = runInHost('accounts.google.com', {
+    script: buildGoogleAuthStealthScript({ disableWebAuthn: true })
+  });
+  assert.equal(disabled.win.PublicKeyCredential, undefined);
+  await assert.rejects(() => disabled.nav.credentials.get(), { name: 'NotSupportedError' });
+  await assert.rejects(() => disabled.nav.credentials.create(), { name: 'NotSupportedError' });
+  await assert.rejects(() => disabled.nav.credentials.store(), { name: 'NotSupportedError' });
+  await disabled.nav.credentials.preventSilentAccess();
 });
 
-test('installGoogleAuthSessionHooks is idempotent per session and invokes callback once', () => {
+test('installGoogleAuthSessionHooks is idempotent per session and does not mutate session UA globally', () => {
   let hookCount = 0;
   let registeredHandler = null;
   const fakeSession = {
@@ -145,7 +156,7 @@ test('installGoogleAuthSessionHooks is idempotent per session and invokes callba
   assert.equal(installGoogleAuthSessionHooks(fakeSession, { platform: 'win32' }), true);
   assert.equal(installGoogleAuthSessionHooks(fakeSession, { platform: 'win32' }), false);
   assert.equal(hookCount, 1);
-  assert.equal(fakeSession.ua, getGoogleAuthUserAgent('win32'));
+  assert.equal(fakeSession.ua, null);
 
   let cbCalls = 0;
   let cbResult = null;
@@ -166,7 +177,7 @@ test('installGoogleAuthSessionHooks is idempotent per session and invokes callba
   assert.equal(cbResult.requestHeaders.Accept, '*/*');
 });
 
-test('attachGoogleAuthCompatibility is idempotent, sends CDP commands, and cleans up on close', async () => {
+test('attachGoogleAuthCompatibility is idempotent, skips virtual authenticator by default, and cleans up on close', async () => {
   const commands = [];
   let attached = false;
   let detachCount = 0;
@@ -185,7 +196,6 @@ test('attachGoogleAuthCompatibility is idempotent, sends CDP commands, and clean
     detach: () => { attached = false; detachCount += 1; },
     sendCommand: async (method, params) => {
       commands.push({ method, params });
-      if (method === 'WebAuthn.enable') throw new Error('unsupported');
     }
   };
 
@@ -200,8 +210,7 @@ test('attachGoogleAuthCompatibility is idempotent, sends CDP commands, and clean
   assert.equal(attached, true);
   assert.ok(commands.some((c) => c.method === 'Page.enable'));
   assert.ok(commands.some((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument'));
-  assert.ok(commands.some((c) => c.method === 'WebAuthn.enable'));
-  assert.ok(commands.some((c) => c.method === 'WebAuthn.addVirtualAuthenticator' && c.params.options.protocol === 'ctap2'));
+  assert.equal(commands.some((c) => c.method === 'WebAuthn.addVirtualAuthenticator'), false);
 
   wc.emit('did-start-navigation', {}, 'https://accounts.google.com/v3/signin');
   await new Promise((r) => setTimeout(r, 10));
@@ -214,12 +223,67 @@ test('attachGoogleAuthCompatibility is idempotent, sends CDP commands, and clean
   assert.equal(wc.listenerCount('did-navigate'), 0);
 });
 
-test('buildExternalCdpCompatCommands uses distinct IDs isolated from Network.getAllCookies id=1', () => {
+test('buildExternalCdpCompatCommands uses distinct IDs and omits virtual authenticator by default', () => {
   const cmds = buildExternalCdpCompatCommands({ startId: 100, platform: 'win32' });
   const ids = cmds.map((c) => c.id);
   assert.equal(new Set(ids).size, cmds.length);
   assert.equal(ids.includes(1), false);
   assert.ok(cmds.some((c) => c.method === 'Page.addScriptToEvaluateOnNewDocument'));
   assert.ok(cmds.some((c) => c.method === 'Network.setUserAgentOverride' && c.params.userAgent === getGoogleAuthUserAgent('win32')));
-  assert.ok(cmds.some((c) => c.method === 'WebAuthn.addVirtualAuthenticator'));
+  assert.equal(cmds.some((c) => c.method === 'WebAuthn.addVirtualAuthenticator'), false);
+
+  const withVirtual = buildExternalCdpCompatCommands({ startId: 100, platform: 'win32', enableVirtualAuthenticator: true });
+  assert.ok(withVirtual.some((c) => c.method === 'WebAuthn.addVirtualAuthenticator'));
+});
+
+test('buildCdpBrowserLaunchArgs binds loopback 127.0.0.1 and omits wildcard remote-allow-origins', () => {
+  const args = buildCdpBrowserLaunchArgs({
+    port: 45123,
+    userDataDir: 'C:\\temp\\eclipse-yt-login-abc',
+    loginUrl: 'https://accounts.google.com/ServiceLogin'
+  });
+  assert.ok(args.includes('--remote-debugging-port=45123'));
+  assert.ok(args.includes('--remote-debugging-address=127.0.0.1'));
+  assert.equal(args.some((a) => a.includes('--remote-allow-origins=*')), false);
+  assert.throws(() => buildCdpBrowserLaunchArgs({ port: 0, userDataDir: 'x', loginUrl: 'https://a' }));
+});
+
+test('createCdpSessionCleanup is idempotent, closes ws, kills proc, and removes userDataDir', () => {
+  const proc = new EventEmitter();
+  proc.exitCode = null;
+  proc.killed = false;
+  let killCalls = 0;
+  proc.kill = () => {
+    killCalls += 1;
+    proc.killed = true;
+    proc.exitCode = 0;
+    proc.emit('exit', 0);
+  };
+
+  let wsTerminated = 0;
+  const ws = { terminate: () => { wsTerminated += 1; } };
+  let timersCleared = 0;
+  const removedDirs = [];
+  const fakeFs = {
+    rmSync: (dir, opts) => { removedDirs.push({ dir, opts }); }
+  };
+
+  const cleanup = createCdpSessionCleanup({
+    proc,
+    userDataDir: '/tmp/eclipse-yt-login-test',
+    getWs: () => ws,
+    clearTimers: () => { timersCleared += 1; },
+    fsImpl: fakeFs
+  });
+
+  cleanup();
+  cleanup();
+
+  assert.equal(timersCleared, 1);
+  assert.equal(wsTerminated, 1);
+  assert.equal(killCalls, 1);
+  assert.equal(removedDirs.length, 1);
+  assert.equal(removedDirs[0].dir, '/tmp/eclipse-yt-login-test');
+  assert.equal(removedDirs[0].opts.recursive, true);
+  assert.equal(removedDirs[0].opts.force, true);
 });

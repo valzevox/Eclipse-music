@@ -21,39 +21,48 @@ const AUTH_SESSION_URL_FILTERS = [
   '*://*.gstatic.com/*'
 ];
 
-const GOOGLE_AUTH_STEALTH_SCRIPT = `
+function buildGoogleAuthStealthScript(options = {}) {
+  const disableWebAuthn = options.disableWebAuthn === true;
+  return `
 (() => {
   const host = (window.location && window.location.hostname) || '';
   const allowed = host === '' || /(?:^|\\.)(?:google\\.com|youtube\\.com|gstatic\\.com)$/i.test(host);
   if (!allowed) return;
   try {
-    const rejectWebAuthn = () => Promise.reject(new DOMException('The operation either timed out or was not allowed.', 'NotSupportedError'));
-    try { delete window.PublicKeyCredential; } catch (_) {}
-    try {
-      Object.defineProperty(window, 'PublicKeyCredential', {
-        get: () => undefined,
-        set: () => {},
-        configurable: true
-      });
-    } catch (_) {}
-    if (navigator.credentials) {
-      try {
-        Object.defineProperty(navigator, 'credentials', {
-          value: {
-            get: rejectWebAuthn,
-            create: rejectWebAuthn,
-            store: rejectWebAuthn,
-            preventSilentAccess: () => Promise.resolve()
-          },
-          configurable: true
-        });
-      } catch (_) {
+    const hasNativeWebAuthn = typeof window.PublicKeyCredential === 'function'
+      && navigator.credentials
+      && typeof navigator.credentials.get === 'function';
+    if (${disableWebAuthn ? 'true' : 'false'} || !hasNativeWebAuthn) {
+      const rejectWebAuthn = () => Promise.reject(new DOMException('The operation either timed out or was not allowed.', 'NotSupportedError'));
+      if (${disableWebAuthn ? 'true' : 'false'}) {
+        try { delete window.PublicKeyCredential; } catch (_) {}
         try {
-          navigator.credentials.get = rejectWebAuthn;
-          navigator.credentials.create = rejectWebAuthn;
-          navigator.credentials.store = rejectWebAuthn;
-          navigator.credentials.preventSilentAccess = () => Promise.resolve();
-        } catch (__) {}
+          Object.defineProperty(window, 'PublicKeyCredential', {
+            get: () => undefined,
+            set: () => {},
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      if (navigator.credentials && (${disableWebAuthn ? 'true' : 'false'} || typeof navigator.credentials.get !== 'function')) {
+        try {
+          Object.defineProperty(navigator, 'credentials', {
+            value: {
+              get: rejectWebAuthn,
+              create: rejectWebAuthn,
+              store: rejectWebAuthn,
+              preventSilentAccess: () => Promise.resolve()
+            },
+            configurable: true
+          });
+        } catch (_) {
+          try {
+            navigator.credentials.get = rejectWebAuthn;
+            navigator.credentials.create = rejectWebAuthn;
+            navigator.credentials.store = rejectWebAuthn;
+            navigator.credentials.preventSilentAccess = () => Promise.resolve();
+          } catch (__) {}
+        }
       }
     }
     try { Object.defineProperty(navigator, 'webdriver', { get: () => false, configurable: true }); } catch (_) {}
@@ -62,6 +71,9 @@ const GOOGLE_AUTH_STEALTH_SCRIPT = `
   } catch (_) {}
 })();
 `;
+}
+
+const GOOGLE_AUTH_STEALTH_SCRIPT = buildGoogleAuthStealthScript();
 
 function getGoogleAuthUserAgent(platform = process.platform) {
   if (platform === 'darwin') return FIREFOX_AUTH_UA_BY_PLATFORM.darwin;
@@ -137,13 +149,6 @@ function installGoogleAuthSessionHooks(ses, options = {}) {
   if (!ses || patchedAuthSessions.has(ses)) return false;
   patchedAuthSessions.add(ses);
   const platform = options.platform || process.platform;
-  const ua = getGoogleAuthUserAgent(platform);
-
-  try {
-    if (typeof ses.setUserAgent === 'function') {
-      ses.setUserAgent(ua);
-    }
-  } catch (_) {}
 
   try {
     if (ses.webRequest && typeof ses.webRequest.onBeforeSendHeaders === 'function') {
@@ -178,10 +183,14 @@ function attachGoogleAuthCompatibility(win, options = {}) {
   const ua = getGoogleAuthUserAgent(platform);
   const navPlatform = getGoogleAuthPlatform(platform);
   const targetSession = options.session || wc.session;
+  const stealthScript = buildGoogleAuthStealthScript({
+    disableWebAuthn: options.disableWebAuthn === true
+  });
+  const enableVirtualAuthenticator = options.enableVirtualAuthenticator === true;
 
   installGoogleAuthSessionHooks(targetSession, { platform });
   try {
-    if (typeof wc.setUserAgent === 'function') {
+    if (options.overrideWindowUserAgent !== false && typeof wc.setUserAgent === 'function') {
       wc.setUserAgent(ua);
     }
   } catch (_) {}
@@ -208,24 +217,26 @@ function attachGoogleAuthCompatibility(win, options = {}) {
       await Promise.resolve(wc.debugger.sendCommand('Page.enable')).catch(() => {});
       await Promise.resolve(
         wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
-          source: GOOGLE_AUTH_STEALTH_SCRIPT
+          source: stealthScript
         })
       ).catch(() => {});
-      await Promise.resolve(
-        wc.debugger.sendCommand('WebAuthn.enable', { enableUI: false })
-      ).catch(() => {});
-      await Promise.resolve(
-        wc.debugger.sendCommand('WebAuthn.addVirtualAuthenticator', {
-          options: {
-            protocol: 'ctap2',
-            transport: 'internal',
-            hasResidentKey: false,
-            hasUserVerification: false,
-            isUserVerified: false,
-            automaticPresenceSimulation: false
-          }
-        })
-      ).catch(() => {});
+      if (enableVirtualAuthenticator) {
+        await Promise.resolve(
+          wc.debugger.sendCommand('WebAuthn.enable', { enableUI: false })
+        ).catch(() => {});
+        await Promise.resolve(
+          wc.debugger.sendCommand('WebAuthn.addVirtualAuthenticator', {
+            options: {
+              protocol: 'ctap2',
+              transport: 'internal',
+              hasResidentKey: false,
+              hasUserVerification: false,
+              isUserVerified: false,
+              automaticPresenceSimulation: false
+            }
+          })
+        ).catch(() => {});
+      }
     } catch (_) {}
   };
 
@@ -245,7 +256,7 @@ function attachGoogleAuthCompatibility(win, options = {}) {
       }).catch(() => {});
       try {
         if (typeof wc.executeJavaScript === 'function') {
-          Promise.resolve(wc.executeJavaScript(GOOGLE_AUTH_STEALTH_SCRIPT, true)).catch(() => {});
+          Promise.resolve(wc.executeJavaScript(stealthScript, true)).catch(() => {});
         }
       } catch (_) {}
     }
@@ -257,7 +268,7 @@ function attachGoogleAuthCompatibility(win, options = {}) {
     if (isGoogleAuthUrl(curUrl)) {
       try {
         if (typeof wc.executeJavaScript === 'function') {
-          Promise.resolve(wc.executeJavaScript(GOOGLE_AUTH_STEALTH_SCRIPT, true)).catch(() => {});
+          Promise.resolve(wc.executeJavaScript(stealthScript, true)).catch(() => {});
         }
       } catch (_) {}
     }
@@ -304,13 +315,16 @@ function buildExternalCdpCompatCommands(options = {}) {
   const startId = Number.isInteger(options.startId) ? options.startId : 100;
   const ua = getGoogleAuthUserAgent(platform);
   const navPlatform = getGoogleAuthPlatform(platform);
+  const stealthScript = buildGoogleAuthStealthScript({
+    disableWebAuthn: options.disableWebAuthn === true
+  });
 
-  return [
+  const cmds = [
     { id: startId, method: 'Page.enable' },
     {
       id: startId + 1,
       method: 'Page.addScriptToEvaluateOnNewDocument',
-      params: { source: GOOGLE_AUTH_STEALTH_SCRIPT }
+      params: { source: stealthScript }
     },
     { id: startId + 2, method: 'Network.enable' },
     {
@@ -321,27 +335,95 @@ function buildExternalCdpCompatCommands(options = {}) {
         acceptLanguage: 'en-US,en;q=0.9',
         platform: navPlatform
       }
-    },
-    { id: startId + 4, method: 'WebAuthn.enable', params: { enableUI: false } },
-    {
-      id: startId + 5,
-      method: 'WebAuthn.addVirtualAuthenticator',
-      params: {
-        options: {
-          protocol: 'ctap2',
-          transport: 'internal',
-          hasResidentKey: false,
-          hasUserVerification: false,
-          isUserVerified: false,
-          automaticPresenceSimulation: false
-        }
-      }
     }
   ];
+
+  if (options.enableVirtualAuthenticator === true) {
+    cmds.push(
+      { id: startId + 4, method: 'WebAuthn.enable', params: { enableUI: false } },
+      {
+        id: startId + 5,
+        method: 'WebAuthn.addVirtualAuthenticator',
+        params: {
+          options: {
+            protocol: 'ctap2',
+            transport: 'internal',
+            hasResidentKey: false,
+            hasUserVerification: false,
+            isUserVerified: false,
+            automaticPresenceSimulation: false
+          }
+        }
+      }
+    );
+  }
+
+  return cmds;
+}
+
+function buildCdpBrowserLaunchArgs({ port, userDataDir, loginUrl }) {
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error('Invalid ephemeral CDP port');
+  }
+  if (!userDataDir || typeof userDataDir !== 'string') {
+    throw new Error('Invalid userDataDir');
+  }
+  if (!loginUrl || typeof loginUrl !== 'string') {
+    throw new Error('Invalid loginUrl');
+  }
+  return [
+    `--remote-debugging-port=${port}`,
+    '--remote-debugging-address=127.0.0.1',
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--app=${loginUrl}`
+  ];
+}
+
+function createCdpSessionCleanup({ proc, userDataDir, getWs, clearTimers, fsImpl = require('fs') }) {
+  let cleaned = false;
+  const removeUserDataDir = () => {
+    if (!userDataDir) return;
+    try {
+      fsImpl.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (_) {}
+  };
+
+  return () => {
+    if (cleaned) return;
+    cleaned = true;
+    try { if (typeof clearTimers === 'function') clearTimers(); } catch (_) {}
+    try {
+      const ws = typeof getWs === 'function' ? getWs() : null;
+      if (ws) {
+        if (typeof ws.terminate === 'function') ws.terminate();
+        else if (typeof ws.close === 'function') ws.close();
+      }
+    } catch (_) {}
+    try {
+      if (proc && typeof proc.once === 'function') {
+        proc.once('exit', removeUserDataDir);
+      }
+      if (proc && typeof proc.kill === 'function') {
+        proc.kill();
+      }
+    } catch (_) {}
+    const forceTimer = setTimeout(() => {
+      try {
+        if (proc && proc.exitCode === null && !proc.killed && typeof proc.kill === 'function') {
+          proc.kill('SIGKILL');
+        }
+      } catch (_) {}
+      removeUserDataDir();
+    }, 800);
+    if (typeof forceTimer.unref === 'function') forceTimer.unref();
+  };
 }
 
 module.exports = {
   GOOGLE_AUTH_STEALTH_SCRIPT,
+  buildGoogleAuthStealthScript,
   getGoogleAuthUserAgent,
   getGoogleAuthPlatform,
   isGoogleAuthUrl,
@@ -349,5 +431,7 @@ module.exports = {
   sanitizeGoogleAuthHeaders,
   installGoogleAuthSessionHooks,
   attachGoogleAuthCompatibility,
-  buildExternalCdpCompatCommands
+  buildExternalCdpCompatCommands,
+  buildCdpBrowserLaunchArgs,
+  createCdpSessionCleanup
 };
