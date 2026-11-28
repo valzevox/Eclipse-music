@@ -5219,12 +5219,24 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
         curPr = pr;
 
         if (pr.statusCode === 200) {
+          const cl = parseInt(pr.headers['content-length'] || '0', 10) || 0;
+          const expectedSliceLen = end - pos + 1;
           if (pos > 0) {
+            if (useQuery && cl > 0 && cl === expectedSliceLen && (total === 0 || cl < total)) {
+              try {
+                const buffer = await readExactChunk(pr, cl);
+                curPr = null;
+                return { statusCode: 206, cr: { start: pos, end: pos + cl - 1, total: total || null }, buffer };
+              } catch (e) {
+                curPr = null;
+                if (aborted || (e && e.message === 'aborted')) throw new Error('aborted');
+                continue;
+              }
+            }
             try { pr.destroy(); } catch (_) {}
             curPr = null;
             continue;
           }
-          const cl = parseInt(pr.headers['content-length'] || '0', 10) || 0;
           return { statusCode: 200, pr, contentLength: cl };
         }
 
