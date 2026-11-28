@@ -711,9 +711,16 @@ async function executeInstaller(installerPath, hooks = {}, getWindow = null) {
             const wins = (hooks && typeof hooks.getWindows === 'function')
               ? hooks.getWindows()
               : (getWindow ? [getWindow()] : []);
-            await teardownWindowsAndAudio({ windows: wins, ipcMain, timeoutMs: 300 });
-          } catch (_) {}
-          exitFn(0);
+            const audioOwner = getWindow ? getWindow() : null;
+            if (hooks && typeof hooks.shutdown === 'function') {
+              await hooks.shutdown({ reason: 'updater-handoff', windows: wins, audioOwnerWindow: audioOwner });
+            } else {
+              await teardownWindowsAndAudio({ windows: wins, audioOwnerWindow: audioOwner, ipcMain, timeoutMs: 300 });
+              exitFn(0);
+            }
+          } catch (_) {
+            exitFn(0);
+          }
           resolve({ ok: true, pid: child.pid || null, args, installDir });
         }, handoffDelayMs);
       });
@@ -734,7 +741,12 @@ async function executeInstaller(installerPath, hooks = {}, getWindow = null) {
       const wins = (hooks && typeof hooks.getWindows === 'function')
         ? hooks.getWindows()
         : (getWindow ? [getWindow()] : []);
-      await teardownWindowsAndAudio({ windows: wins, ipcMain, timeoutMs: 300 });
+      const audioOwner = getWindow ? getWindow() : null;
+      if (hooks && typeof hooks.shutdown === 'function') {
+        await hooks.shutdown({ reason: 'updater-handoff', windows: wins, audioOwnerWindow: audioOwner });
+        return;
+      }
+      await teardownWindowsAndAudio({ windows: wins, audioOwnerWindow: audioOwner, ipcMain, timeoutMs: 300 });
     } catch (_) {}
     try { app.exit(0); } catch (_) { process.exit(0); }
   }, 500);
@@ -1084,9 +1096,18 @@ function initUpdater(getWindow, hooks = {}) {
       return;
     }
     if (pendingInstallerPath && fs.existsSync(pendingInstallerPath)) {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      if (hooks && typeof hooks.beforeExit === 'function') {
+        try { hooks.beforeExit(); } catch (_) {}
+      }
       logStage('apply', 'Triggering pending update during app before-quit');
       executeInstaller(pendingInstallerPath, hooks, getWindow).catch((err) => {
         logStage('install-failed', 'before-quit installer failed', { message: err.message });
+        if (hooks && typeof hooks.shutdown === 'function') {
+          hooks.shutdown({ reason: 'updater-fallback' }).catch(() => {});
+        }
       });
     }
   });
@@ -1103,10 +1124,15 @@ function initUpdater(getWindow, hooks = {}) {
   setTimeout(() => { checkAndUpdateYtDlp().catch(() => {}); }, 10000);
 }
 
+function hasPendingQuitInstall() {
+  return Boolean(!isSystemShuttingDown && pendingInstallerPath && fs.existsSync(pendingInstallerPath));
+}
+
 module.exports = {
   initUpdater,
   fetchLatestManifest,
   downloadFileWithResume,
   executeInstaller,
-  checkAndUpdateYtDlp
+  checkAndUpdateYtDlp,
+  hasPendingQuitInstall
 };

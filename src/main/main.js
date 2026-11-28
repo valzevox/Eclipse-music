@@ -104,7 +104,6 @@ if (process.platform === 'linux') {
 
 if (process.platform === 'win32') {
   enabledFeatures.push('HardwareMediaKeyHandling', 'MediaSessionService');
-  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 }
 
 if (enabledFeatures.length > 0) {
@@ -122,7 +121,6 @@ app.commandLine.appendSwitch('disable-domain-reliability');
 app.commandLine.appendSwitch('disable-sync');
 app.commandLine.appendSwitch('disable-speech-api');
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512 --expose-gc');
-app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('disk-cache-size', '52428800');
 app.commandLine.appendSwitch('media-cache-size', '52428800');
@@ -294,18 +292,40 @@ function runGUI() {
     event.returnValue = true;
   });
 
-  app.on('before-quit', () => {
-    if (storageFlushTimer) {
-      clearTimeout(storageFlushTimer);
-      storageFlushTimer = null;
-    }
-    if (storageDirty && latestStorageSnapshot) {
-      storageDirty = false;
-      writeStorageDiskSync(latestStorageSnapshot);
-    }
-    if (libraryDb) {
-      try { libraryDb.close(); } catch (_) {}
-    }
+  const { createShutdownCoordinator } = require('./teardown');
+  const shutdownCoordinator = createShutdownCoordinator({
+    app,
+    ipcMain,
+    getWindows: () => [floatingLyricsWindow, mainWindow],
+    getAudioOwnerWindow: () => mainWindow,
+    shouldDeferBeforeQuit: () => {
+      try {
+        return Boolean(require('./updater').hasPendingQuitInstall?.());
+      } catch (_) {
+        return false;
+      }
+    },
+    stopBackgroundWork: () => {
+      isQuitting = true;
+      if (storageFlushTimer) {
+        clearTimeout(storageFlushTimer);
+        storageFlushTimer = null;
+      }
+      if (storageDirty && latestStorageSnapshot) {
+        storageDirty = false;
+        writeStorageDiskSync(latestStorageSnapshot);
+      }
+      if (libraryDb) {
+        try { libraryDb.close(); } catch (_) {}
+        libraryDb = null;
+      }
+      try { discordRPC.destroyRPC(); } catch (_) {}
+    },
+    timeoutMs: 300
+  });
+
+  app.on('before-quit', (event) => {
+    shutdownCoordinator.handleBeforeQuit(event);
   });
 
   // --- SQLite Library Database (node:sqlite) ---
@@ -560,7 +580,8 @@ function runGUI() {
         mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
         require('./updater').initUpdater(() => mainWindow, {
           beforeExit: () => { isQuitting = true; },
-          getWindows: () => [floatingLyricsWindow, mainWindow]
+          getWindows: () => [floatingLyricsWindow, mainWindow],
+          shutdown: (opts) => shutdownCoordinator.shutdown(opts)
         });
       });
     }
@@ -614,7 +635,15 @@ function runGUI() {
       if (trayOnClose && tray && !isQuitting) {
         e.preventDefault();
         mainWindow.hide();
+        return;
       }
+      if (shutdownCoordinator.isShuttingDown()) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      isQuitting = true;
+      shutdownCoordinator.shutdown({ reason: 'window-close' });
     });
 
     discordRPC.initRPC();
@@ -1595,23 +1624,7 @@ ipcMain.on('window-minimize', () => {
 
       ipcMain.on('restart-app', async () => {
         isQuitting = true;
-        if (storageFlushTimer) {
-          clearTimeout(storageFlushTimer);
-          storageFlushTimer = null;
-        }
-        if (latestStorageSnapshot) {
-          writeStorageDiskSync(latestStorageSnapshot);
-        }
-        try {
-          const { teardownWindowsAndAudio } = require('./teardown');
-          await teardownWindowsAndAudio({
-            windows: [floatingLyricsWindow, mainWindow],
-            ipcMain,
-            timeoutMs: 300
-          });
-        } catch (_) {}
-        app.relaunch();
-        app.exit(0);
+        await shutdownCoordinator.shutdown({ reason: 'restart-app', relaunch: true });
       });
 
       ipcMain.on('set-tray-on-close', (e, v) => {
@@ -2906,11 +2919,6 @@ ipcMain.on('window-minimize', () => {
         }
       }
 
-      app.on('before-quit', () => {
-        isQuitting = true;
-        safeSend(mainWindow, 'prepare-quit');
-      });
-
       app.whenReady().then(() => {
         const sessionFetchFn = (urlStr, opts) => session.defaultSession.fetch(urlStr, opts);
         global.eclipseSessionFetch = sessionFetchFn;
@@ -3010,7 +3018,8 @@ ipcMain.on('window-minimize', () => {
         } catch (e) {}
         if (tutorialDone()) require('./updater').initUpdater(() => mainWindow, {
           beforeExit: () => { isQuitting = true; },
-          getWindows: () => [floatingLyricsWindow, mainWindow]
+          getWindows: () => [floatingLyricsWindow, mainWindow],
+          shutdown: (opts) => shutdownCoordinator.shutdown(opts)
         });
         app.on('activate', () => {
           if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -3018,6 +3027,7 @@ ipcMain.on('window-minimize', () => {
       });
 
       app.on('window-all-closed', () => {
+        if (shutdownCoordinator.isShuttingDown()) return;
         discordRPC.destroyRPC();
         if (process.platform !== 'darwin') app.quit();
       });

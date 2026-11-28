@@ -3756,21 +3756,31 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     return Array.from(list);
   }
 
-  async function applyI18n(lang) {
-    lang = lang || localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
-    localStorage.setItem('eclipse_ui_lang', lang);
-    localStorage.setItem('eclipse_ui_lang', lang);
+  let _lastSavedI18nLang = null;
+  let _applyingI18n = false;
+  let _i18nInitialCollected = false;
+  let i18nObserver = null;
+
+  async function applyI18n(lang, opts) {
+    lang = lang || localStorage.getItem('eclipse_ui_lang') || 'en';
+    const prevLang = localStorage.getItem('eclipse_ui_lang');
+    if (prevLang !== lang) {
+      localStorage.setItem('eclipse_ui_lang', lang);
+    }
     if (window.electronAPI && window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
-      window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] = lang;
-      window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] = lang;
-      try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
+      if (window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] !== lang || (_lastSavedI18nLang !== lang && prevLang !== lang)) {
+        window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] = lang;
+        try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
+      }
+      _lastSavedI18nLang = lang;
     }
     syncDocumentDirection(lang);
 
     const found = TRANSLATION_LANGUAGES.find(l => l.code === lang);
     const uiLangLabel = document.getElementById('ui-lang-label');
     if (uiLangLabel && found) {
-      uiLangLabel.textContent = `${found.flag} ${found.name} (${found.code})`;
+      const nextLabel = `${found.flag} ${found.name} (${found.code})`;
+      if (uiLangLabel.textContent !== nextLabel) uiLangLabel.textContent = nextLabel;
     }
     const uiLangMenu = document.getElementById('ui-lang-menu');
     if (uiLangMenu) {
@@ -3780,28 +3790,40 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     }
 
     if (lang === 'en') {
-      document.querySelectorAll(AUTO_I18N_SELECTORS).forEach(elNode => {
-        if (isDynamicNode(elNode)) return;
-        if (elNode.dataset.i18nOrig) {
-          elNode.textContent = elNode.dataset.i18nOrig;
-          elNode.dataset.i18nShown = elNode.textContent;
-        } else if (elNode.dataset.origText) {
-          elNode.textContent = elNode.dataset.origText;
-          elNode.dataset.i18nShown = elNode.textContent;
-        } else if (elNode._i18n_orig) elNode.textContent = elNode._i18n_orig;
-      });
-      document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(input => {
-        if (input.dataset.origPlaceholder) input.placeholder = input.dataset.origPlaceholder;
-      });
-      document.querySelectorAll('[data-i18n-attr]').forEach(el => {
-        const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
-        if (el._i18n_orig_attrs && el._i18n_orig_attrs[attr]) {
-          el.setAttribute(attr, el._i18n_orig_attrs[attr]);
-        }
-      });
-      document.querySelectorAll('.nav-item[title]').forEach(el => {
-        if (el.dataset.origTitle) el.setAttribute('title', el.dataset.origTitle);
-      });
+      _applyingI18n = true;
+      try {
+        document.querySelectorAll(AUTO_I18N_SELECTORS).forEach(elNode => {
+          if (isDynamicNode(elNode)) return;
+          if (elNode.dataset.i18nOrig) {
+            if (elNode.textContent !== elNode.dataset.i18nOrig) elNode.textContent = elNode.dataset.i18nOrig;
+            elNode.dataset.i18nShown = elNode.textContent;
+          } else if (elNode.dataset.origText) {
+            if (elNode.textContent !== elNode.dataset.origText) elNode.textContent = elNode.dataset.origText;
+            elNode.dataset.i18nShown = elNode.textContent;
+          } else if (elNode._i18n_orig && elNode.textContent !== elNode._i18n_orig) {
+            elNode.textContent = elNode._i18n_orig;
+          }
+        });
+        document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(input => {
+          if (input.dataset.origPlaceholder && input.placeholder !== input.dataset.origPlaceholder) {
+            input.placeholder = input.dataset.origPlaceholder;
+          }
+        });
+        document.querySelectorAll('[data-i18n-attr]').forEach(el => {
+          const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
+          if (el._i18n_orig_attrs && el._i18n_orig_attrs[attr] && el.getAttribute(attr) !== el._i18n_orig_attrs[attr]) {
+            el.setAttribute(attr, el._i18n_orig_attrs[attr]);
+          }
+        });
+        document.querySelectorAll('.nav-item[title]').forEach(el => {
+          if (el.dataset.origTitle && el.getAttribute('title') !== el.dataset.origTitle) {
+            el.setAttribute('title', el.dataset.origTitle);
+          }
+        });
+      } finally {
+        if (i18nObserver) i18nObserver.takeRecords();
+        _applyingI18n = false;
+      }
       return;
     }
 
@@ -3811,56 +3833,77 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       i18nSessionMap.set(lang, dict);
     }
 
+    let hasUntranslated = false;
     function updateDOMWithDict() {
       const translations = {};
       for (const [k, v] of dict.entries()) {
         translations[k] = v;
       }
 
-      document.querySelectorAll(AUTO_I18N_SELECTORS).forEach(elNode => {
-        if (isDynamicNode(elNode)) return;
-        if (elNode.children && elNode.children.length > 0 && !elNode.hasAttribute('data-i18n')) {
-          return;
-        }
-        if (!elNode.dataset.i18nOrig) elNode.dataset.i18nOrig = elNode.textContent.trim();
-        if (!elNode.dataset.origText) elNode.dataset.origText = elNode.dataset.i18nOrig;
-        const key = elNode.dataset.i18nOrig || elNode.dataset.origText;
-        if (!key) return;
-        const next = translations[key];
-        if (next && elNode.textContent !== next) {
-          elNode.textContent = next;
-          elNode.dataset.i18nShown = next;
-        }
-      });
+      _applyingI18n = true;
+      try {
+        document.querySelectorAll(AUTO_I18N_SELECTORS).forEach(elNode => {
+          if (isDynamicNode(elNode)) return;
+          if (elNode.children && elNode.children.length > 0 && !elNode.hasAttribute('data-i18n')) {
+            return;
+          }
+          if (!elNode.dataset.i18nOrig) elNode.dataset.i18nOrig = elNode.textContent.trim();
+          if (!elNode.dataset.origText) elNode.dataset.origText = elNode.dataset.i18nOrig;
+          const key = elNode.dataset.i18nOrig || elNode.dataset.origText;
+          if (!key) return;
+          const next = translations[key];
+          if (!next) {
+            hasUntranslated = true;
+          } else if (elNode.textContent !== next) {
+            elNode.textContent = next;
+            elNode.dataset.i18nShown = next;
+          }
+        });
 
-      document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(input => {
-        if (!input.dataset.origPlaceholder) input.dataset.origPlaceholder = input.placeholder;
-        if (input.dataset.origPlaceholder) {
-          const next = translations[input.dataset.origPlaceholder];
-          if (next && input.placeholder !== next) input.placeholder = next;
-        }
-      });
+        document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(input => {
+          if (!input.dataset.origPlaceholder) input.dataset.origPlaceholder = input.placeholder;
+          if (input.dataset.origPlaceholder) {
+            const next = translations[input.dataset.origPlaceholder];
+            if (!next) hasUntranslated = true;
+            else if (input.placeholder !== next) input.placeholder = next;
+          }
+        });
 
-      document.querySelectorAll('[data-i18n-attr]').forEach(el => {
-        const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
-        if (!el._i18n_orig_attrs) el._i18n_orig_attrs = {};
-        if (!el._i18n_orig_attrs[attr]) el._i18n_orig_attrs[attr] = el.getAttribute(attr) || '';
-        const origVal = el._i18n_orig_attrs[attr];
-        if (origVal && translations[origVal]) {
-          el.setAttribute(attr, translations[origVal]);
-        }
-      });
+        document.querySelectorAll('[data-i18n-attr]').forEach(el => {
+          const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
+          if (!el._i18n_orig_attrs) el._i18n_orig_attrs = {};
+          if (!el._i18n_orig_attrs[attr]) el._i18n_orig_attrs[attr] = el.getAttribute(attr) || '';
+          const origVal = el._i18n_orig_attrs[attr];
+          if (origVal) {
+            const next = translations[origVal];
+            if (!next) hasUntranslated = true;
+            else if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+          }
+        });
 
-      document.querySelectorAll('.nav-item[title]').forEach(el => {
-        if (!el.dataset.origTitle) el.dataset.origTitle = el.getAttribute('title') || '';
-        const orig = el.dataset.origTitle;
-        if (orig && translations[orig]) el.setAttribute('title', translations[orig]);
-      });
+        document.querySelectorAll('.nav-item[title]').forEach(el => {
+          if (!el.dataset.origTitle) el.dataset.origTitle = el.getAttribute('title') || '';
+          const orig = el.dataset.origTitle;
+          if (orig) {
+            const next = translations[orig];
+            if (!next) hasUntranslated = true;
+            else if (el.getAttribute('title') !== next) el.setAttribute('title', next);
+          }
+        });
+      } finally {
+        if (i18nObserver) i18nObserver.takeRecords();
+        _applyingI18n = false;
+      }
     }
 
     updateDOMWithDict();
 
+    if (opts && opts.fromObserver && _i18nInitialCollected && !hasUntranslated) {
+      return;
+    }
+
     const texts = collectI18n();
+    _i18nInitialCollected = true;
     const commonToasts = [
       'Save at least 5 tracks to tune For you',
       'Playing For you',
@@ -3923,16 +3966,33 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   }, 4000);
 
   let i18nApplyTimer = null;
-  function scheduleI18nApply() {
-    const lang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+  function scheduleI18nApply(mutations) {
+    if (_applyingI18n) return;
+    const lang = localStorage.getItem('eclipse_ui_lang') || 'en';
     if (lang === 'en') return;
+    if (Array.isArray(mutations)) {
+      let hasAddedElement = false;
+      for (let i = 0; i < mutations.length; i++) {
+        const added = mutations[i].addedNodes;
+        if (!added || added.length === 0) continue;
+        for (let j = 0; j < added.length; j++) {
+          if (added[j].nodeType === 1) {
+            hasAddedElement = true;
+            break;
+          }
+        }
+        if (hasAddedElement) break;
+      }
+      if (!hasAddedElement) return;
+    }
     if (i18nApplyTimer) clearTimeout(i18nApplyTimer);
     i18nApplyTimer = setTimeout(() => {
       i18nApplyTimer = null;
-      applyI18n(lang).catch(() => {});
+      applyI18n(lang, { fromObserver: true }).catch(() => {});
     }, 600);
   }
-  new MutationObserver(scheduleI18nApply).observe(document.body, { childList: true, subtree: true });
+  i18nObserver = new MutationObserver(scheduleI18nApply);
+  i18nObserver.observe(document.body, { childList: true, subtree: true });
 
   if (el.btnLyricsMode) {
     updateLyricsModeButton();
@@ -4134,10 +4194,15 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   let frozenCurTime = 0;
   let smoothFadeToken = 0;
   let isAppClosing = false;
+  let appTeardownPromise = null;
   const handleAppTeardown = () => {
+    if (appTeardownPromise) return appTeardownPromise;
     isAppClosing = true;
-    try { stopVisualizers(); } catch (_) {}
-    try { return audioEngine?.dispose?.(); } catch (_) {}
+    appTeardownPromise = Promise.resolve().then(() => {
+      try { stopVisualizers(); } catch (_) {}
+      try { return audioEngine?.dispose?.(); } catch (_) {}
+    }).catch(() => {});
+    return appTeardownPromise;
   };
   window.addEventListener('beforeunload', () => {
     handleAppTeardown();
