@@ -5,8 +5,14 @@
   let playbackResumeGeneration = 0;
   let bulkResearchGeneration = 0;
   let activeBulkAbortController = null;
+  let resetSourceGeneration = 0;
+  let activeResetAbortController = null;
+  let modalSearchAbortController = null;
+  const pendingCacheCleanups = new Set();
 
+  const DEFAULT_PLATFORM_ORDER = ['ytmusic', 'soundcloud', 'youtube'];
   const MIN_CANDIDATE_CONFIDENCE = 1.5;
+  const EARLY_STOP_CONFIDENCE = 6.5;
   const VERSION_TAGS = [
     'clean',
     'explicit',
@@ -86,68 +92,173 @@
     return raw > 10000 ? raw / 1000 : raw;
   }
 
-  function pickBestCandidate(candidates, track) {
-    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  function scoreCandidate(c, track) {
+    if (!c || !c.id) return -Infinity;
     const targetTitle = String(track?.title || '').toLowerCase().trim();
     const targetArtist = String(track?.artist || '').toLowerCase().trim();
     const targetDuration = normalizeDurationSec(track);
     const targetTags = extractVersionTags(targetTitle);
 
+    const ct = String(c.title || '').toLowerCase().trim();
+    const ca = String(c.artist || '').toLowerCase().trim();
+    let score = 0;
+
+    // Title similarity & containment
+    const titleSim = tokenSimilarity(targetTitle, ct);
+    score += titleSim * 4;
+    if (targetTitle && ct === targetTitle) score += 2;
+    else if (targetTitle && ct.includes(targetTitle)) score += 1;
+
+    // Artist similarity & containment
+    const artistSim = tokenSimilarity(targetArtist, ca);
+    score += artistSim * 3;
+    if (targetArtist && ca === targetArtist) score += 1.5;
+    else if (targetArtist && ca.includes(targetArtist)) score += 0.75;
+
+    // Duration tolerance
+    const candDuration = normalizeDurationSec(c);
+    if (targetDuration > 0 && candDuration > 0) {
+      const diff = Math.abs(targetDuration - candDuration);
+      if (diff <= 5) score += 2;
+      else if (diff <= 15) score += 1;
+      else if (diff > 45) score -= 2.5;
+    }
+
+    // Version tag matching
+    const candTags = extractVersionTags(ct);
+    for (const tag of candTags) {
+      if (targetTags.has(tag)) {
+        score += 1.5;
+      } else {
+        score -= HEAVY_PENALTY_TAGS.has(tag) ? 3 : 1.5;
+      }
+    }
+    for (const tag of targetTags) {
+      if (!candTags.has(tag)) {
+        score -= 1;
+      }
+    }
+
+    return score;
+  }
+
+  function pickBestCandidate(candidates, track, options = {}) {
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+    const minConfidence = Number.isFinite(options.minConfidence) ? options.minConfidence : MIN_CANDIDATE_CONFIDENCE;
+    const blockedSet = options.blockedIds instanceof Set
+      ? options.blockedIds
+      : new Set(Array.isArray(options.blockedIds) ? options.blockedIds : []);
+
     let best = null;
     let bestScore = -Infinity;
 
     for (const c of candidates) {
-      if (!c || !c.id) continue;
-      const ct = String(c.title || '').toLowerCase().trim();
-      const ca = String(c.artist || '').toLowerCase().trim();
-      let score = 0;
-
-      // Title similarity & containment
-      const titleSim = tokenSimilarity(targetTitle, ct);
-      score += titleSim * 4;
-      if (targetTitle && ct === targetTitle) score += 2;
-      else if (targetTitle && ct.includes(targetTitle)) score += 1;
-
-      // Artist similarity & containment
-      const artistSim = tokenSimilarity(targetArtist, ca);
-      score += artistSim * 3;
-      if (targetArtist && ca === targetArtist) score += 1.5;
-      else if (targetArtist && ca.includes(targetArtist)) score += 0.75;
-
-      // Duration tolerance
-      const candDuration = normalizeDurationSec(c);
-      if (targetDuration > 0 && candDuration > 0) {
-        const diff = Math.abs(targetDuration - candDuration);
-        if (diff <= 5) score += 2;
-        else if (diff <= 15) score += 1;
-        else if (diff > 45) score -= 2.5;
-      }
-
-      // Version tag matching
-      const candTags = extractVersionTags(ct);
-      for (const tag of candTags) {
-        if (targetTags.has(tag)) {
-          score += 1.5;
-        } else {
-          score -= HEAVY_PENALTY_TAGS.has(tag) ? 3 : 1.5;
-        }
-      }
-      for (const tag of targetTags) {
-        if (!candTags.has(tag)) {
-          score -= 1;
-        }
-      }
-
+      if (!c || !c.id || blockedSet.has(c.id)) continue;
+      const score = scoreCandidate(c, track);
       if (score > bestScore) {
         bestScore = score;
         best = c;
       }
     }
 
-    if (!best || bestScore < MIN_CANDIDATE_CONFIDENCE) {
+    if (!best || bestScore < minConfidence) {
       return null;
     }
     return best;
+  }
+
+  function buildPlatformOrder(track, options = {}) {
+    const configured = Array.isArray(options.platforms) && options.platforms.length > 0
+      ? options.platforms
+      : (Array.isArray(options.platformOrder) && options.platformOrder.length > 0
+        ? options.platformOrder
+        : (typeof window !== 'undefined' && Array.isArray(window.state?.sourcePlatformOrder) && window.state.sourcePlatformOrder.length > 0
+          ? window.state.sourcePlatformOrder
+          : DEFAULT_PLATFORM_ORDER));
+
+    const currentPlatform = options.platform || track?.platform;
+    const raw = [currentPlatform, ...configured];
+    const seen = new Set();
+    const order = [];
+    for (const p of raw) {
+      const norm = String(p || '').trim().toLowerCase();
+      if (!norm || norm === 'local' || seen.has(norm)) continue;
+      seen.add(norm);
+      order.push(norm);
+    }
+    return order.length > 0 ? order : [...DEFAULT_PLATFORM_ORDER];
+  }
+
+  async function searchAcrossPlatforms(track, options = {}) {
+    const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
+    if (!fetchFn) throw new Error('fetch is unavailable');
+    const q = `${track?.artist || ''} ${track?.title || ''}`.trim();
+    if (!q) return { best: null, bestScore: -Infinity, platform: null, candidates: [], aborted: false };
+
+    const { apiBase, token } = options.apiBase
+      ? { apiBase: options.apiBase, token: options.token || '' }
+      : getApiConfig();
+    const platforms = buildPlatformOrder(track, options);
+    const minConfidence = Number.isFinite(options.minConfidence) ? options.minConfidence : MIN_CANDIDATE_CONFIDENCE;
+    const earlyStopConfidence = Number.isFinite(options.earlyStopConfidence) ? options.earlyStopConfidence : EARLY_STOP_CONFIDENCE;
+    const signal = options.signal || null;
+    const collectAll = Boolean(options.collectAll);
+    const blockedSet = options.blockedIds instanceof Set
+      ? options.blockedIds
+      : new Set(Array.isArray(options.blockedIds) ? options.blockedIds : []);
+
+    let best = null;
+    let bestScore = -Infinity;
+    let bestPlatform = null;
+    const allCandidates = [];
+    const seenIds = new Set();
+
+    for (const plat of platforms) {
+      if (signal && signal.aborted) {
+        return { best: null, bestScore: -Infinity, platform: null, candidates: allCandidates, aborted: true };
+      }
+      try {
+        const searchUrl = `${apiBase}/api/search?q=${encodeURIComponent(q)}&platform=${encodeURIComponent(plat)}`;
+        const fetchOpts = { headers: authHeaders(token) };
+        if (signal) fetchOpts.signal = signal;
+        const resp = await fetchFn(searchUrl, fetchOpts);
+        if (signal && signal.aborted) {
+          return { best: null, bestScore: -Infinity, platform: null, candidates: allCandidates, aborted: true };
+        }
+        if (!resp || resp.ok === false) continue;
+        const data = await resp.json();
+        if (signal && signal.aborted) {
+          return { best: null, bestScore: -Infinity, platform: null, candidates: allCandidates, aborted: true };
+        }
+        const list = normalizeSearchResults(data);
+        for (const item of list) {
+          if (!item || !item.id || blockedSet.has(item.id)) continue;
+          const normalized = item.platform ? item : { ...item, platform: plat };
+          if (collectAll && !seenIds.has(normalized.id)) {
+            seenIds.add(normalized.id);
+            allCandidates.push(normalized);
+          }
+          const score = scoreCandidate(normalized, track);
+          if (score > bestScore) {
+            bestScore = score;
+            best = normalized;
+            bestPlatform = normalized.platform || plat;
+          }
+        }
+        if (!collectAll && best && bestScore >= earlyStopConfidence) {
+          break;
+        }
+      } catch (err) {
+        if ((signal && signal.aborted) || (err && err.name === 'AbortError')) {
+          return { best: null, bestScore: -Infinity, platform: null, candidates: allCandidates, aborted: true };
+        }
+      }
+    }
+
+    if (!best || bestScore < minConfidence) {
+      return { best: null, bestScore, platform: null, candidates: allCandidates, aborted: false };
+    }
+    return { best, bestScore, platform: bestPlatform, candidates: allCandidates, aborted: false };
   }
 
   function isSameTrack(a, b) {
@@ -246,6 +357,77 @@
     }
   }
 
+  function isTrackIdReferencedElsewhere(targetId, excludeTrack, options = {}) {
+    if (!targetId) return false;
+    const idStr = String(targetId);
+    const checkList = (list) => {
+      if (!Array.isArray(list)) return false;
+      for (const item of list) {
+        if (!item || item === excludeTrack) continue;
+        if (item.id && String(item.id) === idStr) return true;
+        if (item.resolvedYtId && String(item.resolvedYtId) === idStr) return true;
+      }
+      return false;
+    };
+
+    if (checkList(options.tracks)) return true;
+    if (checkList(options.libraryTracks)) return true;
+    if (checkList(options.queue)) return true;
+    if (Array.isArray(options.allPlaylists)) {
+      for (const pl of options.allPlaylists) {
+        if (pl && checkList(pl.tracks)) return true;
+      }
+    }
+    if (options.currentTrackId && String(options.currentTrackId) === idStr) return true;
+
+    if (typeof window !== 'undefined' && window.state) {
+      const st = window.state;
+      if (st.currentTrack && st.currentTrack !== excludeTrack && String(st.currentTrack.id || '') === idStr) return true;
+      if (checkList(st.queue)) return true;
+      if (checkList(st.favorites)) return true;
+      if (checkList(st.history)) return true;
+      if (checkList(st.localTracks)) return true;
+      if (checkList(st.localFiles)) return true;
+      if (Array.isArray(st.playlists)) {
+        for (const pl of st.playlists) {
+          if (pl && checkList(pl.tracks)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function scheduleOfflineCacheCleanup(prevId, newId, track, options = {}) {
+    if (!prevId || !newId || String(prevId) === String(newId)) return false;
+    if (isLocalTrack(track) || String(prevId).startsWith('local_')) return false;
+    if (isTrackIdReferencedElsewhere(prevId, track, options)) return false;
+
+    const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
+    if (!fetchFn) return false;
+    const { apiBase, token } = options.apiBase
+      ? { apiBase: options.apiBase, token: options.token || '' }
+      : getApiConfig();
+
+    pendingCacheCleanups.add(String(prevId));
+    Promise.resolve()
+      .then(() => fetchFn(`${apiBase}/api/offline-delete?id=${encodeURIComponent(prevId)}`, {
+        method: 'POST',
+        headers: authHeaders(token)
+      }))
+      .then((resp) => {
+        if (resp && resp.ok === false) {
+          throw new Error(`offline-delete failed (${resp.status})`);
+        }
+        pendingCacheCleanups.delete(String(prevId));
+      })
+      .catch((err) => {
+        if (typeof options.onCacheCleanupError === 'function') {
+          options.onCacheCleanupError(prevId, err);
+        }
+      });
+    return true;
+  }
+
   function cancelBulkResearch() {
     bulkResearchGeneration++;
     if (activeBulkAbortController) {
@@ -309,32 +491,42 @@
           continue;
         }
         try {
-          const searchUrl = `${apiBase}/api/search?q=${encodeURIComponent(q)}&platform=${encodeURIComponent(platform)}`;
-          const fetchOpts = { headers: authHeaders(token) };
-          if (controller) fetchOpts.signal = controller.signal;
-          const resp = await fetchFn(searchUrl, fetchOpts);
-          if (isAborted()) break;
-          if (resp && resp.ok === false) {
-            failed++;
-            continue;
-          }
-          const data = await resp.json();
-          if (isAborted()) break;
-          const list = normalizeSearchResults(data);
-          const best = pickBestCandidate(list, track);
+          const searchRes = await searchAcrossPlatforms(track, {
+            apiBase,
+            token,
+            fetchFn,
+            platform,
+            platforms: options.platforms,
+            signal: controller ? controller.signal : undefined,
+            earlyStopConfidence: options.earlyStopConfidence,
+            minConfidence: options.minConfidence
+          });
+          if (isAborted() || searchRes.aborted) break;
+          const best = searchRes.best;
           if (!best || !best.id) {
             failed++;
             continue;
           }
 
-          // Preserve currently playing track identity if it matches
+          const prevId = track.id;
+          const resolvedPlatform = best.platform || searchRes.platform || platform;
           const isCurrent = currentTrackId && (track.id === currentTrackId);
           if (!isCurrent) {
             track.id = best.id;
-            track.platform = best.platform || platform;
+            track.platform = resolvedPlatform;
             track.url = best.url || `https://www.youtube.com/watch?v=${best.id}`;
             if (best.thumbnail) track.thumbnail = best.thumbnail;
             clearTrackPreloadFields(track);
+            if (prevId && prevId !== best.id) {
+              scheduleOfflineCacheCleanup(prevId, best.id, track, {
+                ...options,
+                tracks,
+                apiBase,
+                token,
+                fetchFn,
+                currentTrackId
+              });
+            }
           }
 
           const saveOpts = {
@@ -343,7 +535,7 @@
             body: JSON.stringify({
               artist: track.artist || '',
               title: track.title || '',
-              provider: best.platform || platform,
+              provider: resolvedPlatform,
               sourceId: best.id,
               canonicalUrl: best.url || `https://www.youtube.com/watch?v=${best.id}`,
               sourceMeta: {
@@ -391,10 +583,127 @@
     return result;
   }
 
+  function cancelResetTrackAudioSource() {
+    resetSourceGeneration++;
+    if (activeResetAbortController) {
+      try {
+        activeResetAbortController.abort();
+      } catch (_) {}
+      activeResetAbortController = null;
+    }
+  }
+
+  async function resetTrackAudioSource(track, options = {}) {
+    if (!track || isLocalTrack(track)) {
+      return { success: false, skipped: true };
+    }
+    const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
+    if (!fetchFn) throw new Error('fetch is unavailable');
+
+    cancelResetTrackAudioSource();
+    const gen = resetSourceGeneration;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeResetAbortController = controller;
+
+    const externalSignal = options.signal;
+    const onExternalAbort = () => {
+      if (controller && !controller.signal.aborted) controller.abort();
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort();
+      else if (typeof externalSignal.addEventListener === 'function') {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
+    const isAborted = () => Boolean(
+      gen !== resetSourceGeneration ||
+      (controller && controller.signal.aborted) ||
+      (externalSignal && externalSignal.aborted)
+    );
+
+    const { apiBase, token } = options.apiBase
+      ? { apiBase: options.apiBase, token: options.token || '' }
+      : getApiConfig();
+    const q = `${track.artist || ''} ${track.title || ''}`.trim();
+
+    try {
+      const resetOpts = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders(token) },
+        body: JSON.stringify({ artist: track.artist || '', title: track.title || '' })
+      };
+      if (controller) resetOpts.signal = controller.signal;
+      const resetResp = await fetchFn(`${apiBase}/api/track-source/reset`, resetOpts);
+      if (isAborted()) return { success: false, aborted: true };
+      const resetData = await resetResp.json().catch(() => ({}));
+      if (!resetResp.ok || resetData?.success === false) {
+        throw new Error(resetData?.error || `Reset failed (${resetResp.status})`);
+      }
+
+      const wasCurrent = typeof window !== 'undefined' && isSameTrack(window.state?.currentTrack, track);
+      const resumeAt = wasCurrent ? (window.el?.nativeAudio?.currentTime || 0) : 0;
+
+      clearManualSourceFields(track);
+      delete track.resolvedYtId;
+      delete track.streamUrl;
+      if (wasCurrent && window.state.currentTrack && window.state.currentTrack !== track) {
+        clearManualSourceFields(window.state.currentTrack);
+        delete window.state.currentTrack.resolvedYtId;
+        delete window.state.currentTrack.streamUrl;
+      }
+
+      let resolvedCandidate = null;
+      if (q && options.resolveAuto !== false) {
+        const searchRes = await searchAcrossPlatforms(track, {
+          apiBase,
+          token,
+          fetchFn,
+          platforms: options.platforms,
+          signal: controller ? controller.signal : undefined,
+          earlyStopConfidence: options.earlyStopConfidence,
+          minConfidence: options.minConfidence
+        });
+        if (isAborted() || searchRes.aborted) return { success: false, aborted: true };
+        if (searchRes.best && searchRes.best.id) {
+          resolvedCandidate = searchRes.best;
+          const resolvedPlatform = searchRes.best.platform || searchRes.platform || track.platform || 'ytmusic';
+          track.id = searchRes.best.id;
+          track.platform = resolvedPlatform;
+          track.url = searchRes.best.url || `https://www.youtube.com/watch?v=${searchRes.best.id}`;
+          if (wasCurrent && window.state.currentTrack && window.state.currentTrack !== track) {
+            window.state.currentTrack.id = track.id;
+            window.state.currentTrack.platform = track.platform;
+            window.state.currentTrack.url = track.url;
+          }
+        }
+      }
+
+      if (wasCurrent && !isAborted()) {
+        await restartTrackWithResume(track, resumeAt);
+      }
+
+      return { success: true, candidate: resolvedCandidate, wasCurrent };
+    } finally {
+      if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+      if (activeResetAbortController === controller) {
+        activeResetAbortController = null;
+      }
+    }
+  }
+
   async function openChangeAudioSourceModal(track) {
     if (!track || typeof document === 'undefined') return;
     const { apiBase, token } = getApiConfig();
     const q = `${track.artist || ''} ${track.title || ''}`.trim();
+
+    if (modalSearchAbortController) {
+      try { modalSearchAbortController.abort(); } catch (_) {}
+    }
+    modalSearchAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+    const modalSignal = modalSearchAbortController ? modalSearchAbortController.signal : undefined;
 
     let modal = document.getElementById('eclipse-track-source-modal');
     if (!modal) {
@@ -411,15 +720,22 @@
     modal.appendChild(card);
     modal.style.display = 'flex';
 
-    card.querySelector('#ts-close-btn').onclick = () => { modal.style.display = 'none'; };
+    card.querySelector('#ts-close-btn').onclick = () => {
+      if (modalSearchAbortController) {
+        try { modalSearchAbortController.abort(); } catch (_) {}
+      }
+      modal.style.display = 'none';
+    };
 
     try {
-      const resp = await fetch(`${apiBase}/api/search?q=${encodeURIComponent(q)}&platform=${encodeURIComponent(track.platform || 'ytmusic')}`, {
-        headers: authHeaders(token)
+      const searchRes = await searchAcrossPlatforms(track, {
+        apiBase,
+        token,
+        signal: modalSignal,
+        collectAll: true
       });
-      if (!resp.ok) throw new Error(`Search failed (${resp.status})`);
-      const data = await resp.json();
-      const list = normalizeSearchResults(data).slice(0, 8);
+      if (searchRes.aborted) return;
+      const list = searchRes.candidates.slice(0, 8);
       const listEl = card.querySelector('#ts-list');
       listEl.innerHTML = '';
 
@@ -429,47 +745,8 @@
       resetBtn.onclick = async () => {
         resetBtn.disabled = true;
         try {
-          const resetResp = await fetch(`${apiBase}/api/track-source/reset`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...authHeaders(token) },
-            body: JSON.stringify({ artist: track.artist || '', title: track.title || '' })
-          });
-          const resetData = await resetResp.json().catch(() => ({}));
-          if (!resetResp.ok || resetData?.success === false) {
-            throw new Error(resetData?.error || `Reset failed (${resetResp.status})`);
-          }
-
-          const wasCurrent = isSameTrack(window.state?.currentTrack, track);
-          const resumeAt = wasCurrent ? (window.el?.nativeAudio?.currentTime || 0) : 0;
-
-          clearManualSourceFields(track);
-          if (wasCurrent && window.state.currentTrack && window.state.currentTrack !== track) {
-            clearManualSourceFields(window.state.currentTrack);
-          }
-
-          if (wasCurrent && q) {
-            try {
-              const autoResp = await fetch(`${apiBase}/api/search?q=${encodeURIComponent(q)}&platform=${encodeURIComponent(track.platform || 'ytmusic')}`, {
-                headers: authHeaders(token)
-              });
-              if (autoResp.ok) {
-                const autoData = await autoResp.json();
-                const autoBest = pickBestCandidate(normalizeSearchResults(autoData), track);
-                if (autoBest && autoBest.id) {
-                  track.id = autoBest.id;
-                  track.platform = autoBest.platform || track.platform || 'ytmusic';
-                  track.url = autoBest.url || `https://www.youtube.com/watch?v=${autoBest.id}`;
-                  if (window.state.currentTrack && window.state.currentTrack !== track) {
-                    window.state.currentTrack.id = track.id;
-                    window.state.currentTrack.platform = track.platform;
-                    window.state.currentTrack.url = track.url;
-                  }
-                }
-              }
-            } catch (_) {}
-            await restartTrackWithResume(track, resumeAt);
-          }
-
+          const res = await resetTrackAudioSource(track);
+          if (res && res.aborted) return;
           modal.style.display = 'none';
           if (typeof window.showToast === 'function') window.showToast('Audio source reset to auto', 'info');
         } catch (err) {
@@ -568,12 +845,23 @@
   }
 
   const api = {
+    DEFAULT_PLATFORM_ORDER,
+    MIN_CANDIDATE_CONFIDENCE,
+    EARLY_STOP_CONFIDENCE,
     isLocalTrack,
     normalizeSearchResults,
+    scoreCandidate,
     pickBestCandidate,
+    buildPlatformOrder,
+    searchAcrossPlatforms,
+    isTrackIdReferencedElsewhere,
+    scheduleOfflineCacheCleanup,
+    getPendingCacheCleanups: () => Array.from(pendingCacheCleanups),
     restartTrackWithResume,
     cancelBulkResearch,
     bulkResearchPlaylistTracks,
+    cancelResetTrackAudioSource,
+    resetTrackAudioSource,
     openChangeAudioSourceModal
   };
 

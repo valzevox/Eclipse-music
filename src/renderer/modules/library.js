@@ -421,6 +421,20 @@ function initOfflineMode() {
   });
 }
 
+function hasResettableAudioSource(track) {
+  if (!track) return false;
+  if (track.isLocal || track.platform === 'local' || track.path || track.filePath) return false;
+  return Boolean(
+    track.selection === 'manual' ||
+    track.sourceId ||
+    track.canonicalUrl ||
+    Object.prototype.hasOwnProperty.call(track, '_originalId') ||
+    track.resolvedYtId ||
+    track._preloadedStreamUrl
+  );
+}
+window.hasResettableAudioSource = hasResettableAudioSource;
+
 function openTrackContextMenu(e, track, options = {}) {
   const capturedCurTime = (typeof options.timestamp === "number" && Number.isFinite(options.timestamp))
     ? options.timestamp
@@ -516,6 +530,28 @@ function openTrackContextMenu(e, track, options = {}) {
         }
       }
     },
+    ...(hasResettableAudioSource(track) ? [{
+      id: 'reset-source',
+      label: track._resettingAudioSource ? 'Resetting audio source...' : 'Reset audio source',
+      disabled: Boolean(track._resettingAudioSource),
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>',
+      action: async (btn) => {
+        if (track._resettingAudioSource) return;
+        if (!window.EclipseTrackSourceUI || typeof window.EclipseTrackSourceUI.resetTrackAudioSource !== 'function') return;
+        track._resettingAudioSource = true;
+        if (btn) btn.disabled = true;
+        try {
+          const res = await window.EclipseTrackSourceUI.resetTrackAudioSource(track);
+          if (res && res.aborted) return;
+          if (typeof showToast === 'function') showToast(typeof t === 'function' ? t('Audio source reset to auto') : 'Audio source reset to auto', 'info');
+        } catch (err) {
+          if (typeof showToast === 'function') showToast(err?.message || (typeof t === 'function' ? t('Failed to reset audio source') : 'Failed to reset audio source'), 'error');
+        } finally {
+          track._resettingAudioSource = false;
+          if (btn) btn.disabled = false;
+        }
+      }
+    }] : []),
     {
       id: 'top-moment',
       label: 'Mark Top Moment',
@@ -644,13 +680,16 @@ function openTrackContextMenu(e, track, options = {}) {
     }
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'riff-ctx-item' + (it.active ? ' is-active' : '') + (it.danger ? ' danger' : '');
+    btn.dataset.ctxId = it.id || '';
+    btn.className = 'riff-ctx-item' + (it.active ? ' is-active' : '') + (it.danger ? ' danger' : '') + (it.disabled ? ' is-disabled' : '');
+    if (it.disabled) btn.disabled = true;
     const lbl = typeof t === 'function' ? t(it.label) : it.label;
     btn.innerHTML = `${it.icon}<span>${lbl}</span>`;
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
+      if (btn.disabled || it.disabled) return;
       closeTrackContextMenu();
-      it.action();
+      it.action(btn);
     });
     ctxMenuEl.appendChild(btn);
   });

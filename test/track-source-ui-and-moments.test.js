@@ -237,3 +237,323 @@ test('TopMoments: add, sort, persist, and remove markers per track', () => {
   assert.equal(topMoments.removeMoment(track, m1.id, storage), true);
   assert.equal(topMoments.getMoments(track, storage).length, 1);
 });
+
+test('buildPlatformOrder: dedupes platforms and puts currentPlatform first', () => {
+  assert.deepEqual(
+    trackSourceUI.buildPlatformOrder({ platform: 'soundcloud' }),
+    ['soundcloud', 'ytmusic', 'youtube']
+  );
+  assert.deepEqual(
+    trackSourceUI.buildPlatformOrder({ platform: 'ytmusic' }),
+    ['ytmusic', 'soundcloud', 'youtube']
+  );
+  assert.deepEqual(
+    trackSourceUI.buildPlatformOrder({ platform: 'local' }, { platforms: ['youtube', 'ytmusic', 'youtube'] }),
+    ['youtube', 'ytmusic']
+  );
+});
+
+test('searchAcrossPlatforms: falls back across platforms, stops early on high confidence, and supports AbortController', async () => {
+  const queriedPlatforms = [];
+  const fallbackFetch = async (url) => {
+    const plat = new URL(url).searchParams.get('platform');
+    queriedPlatforms.push(plat);
+    if (plat === 'ytmusic') {
+      return { ok: true, json: async () => ({ success: true, tracks: [] }) };
+    }
+    if (plat === 'soundcloud') {
+      return {
+        ok: true,
+        json: async () => ({
+          success: true,
+          tracks: [{ id: 'sc_1', title: 'Midnight City', artist: 'M83', duration: 243, platform: 'soundcloud' }]
+        })
+      };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        success: true,
+        tracks: [{ id: 'yt_1', title: 'Midnight City', artist: 'M83', duration: 243, platform: 'youtube' }]
+      })
+    };
+  };
+
+  const res = await trackSourceUI.searchAcrossPlatforms(
+    { title: 'Midnight City', artist: 'M83', duration: 243, platform: 'ytmusic' },
+    { apiBase: 'http://127.0.0.1:3000', fetchFn: fallbackFetch }
+  );
+  assert.equal(res.best?.id, 'sc_1');
+  assert.equal(res.platform, 'soundcloud');
+  assert.deepEqual(queriedPlatforms, ['ytmusic', 'soundcloud']);
+
+  const ac = new AbortController();
+  ac.abort();
+  const abortedRes = await trackSourceUI.searchAcrossPlatforms(
+    { title: 'Midnight City', artist: 'M83', platform: 'ytmusic' },
+    { apiBase: 'http://127.0.0.1:3000', signal: ac.signal, fetchFn: fallbackFetch }
+  );
+  assert.equal(abortedRes.aborted, true);
+  assert.equal(abortedRes.best, null);
+});
+
+test('resetTrackAudioSource: clears manual source, resolves cross-platform, and resumes current track safely', async () => {
+  const listeners = new Map();
+  const fakeAudio = {
+    duration: 240,
+    currentTime: 55,
+    addEventListener: (ev, fn) => {
+      if (!listeners.has(ev)) listeners.set(ev, new Set());
+      listeners.get(ev).add(fn);
+    },
+    removeEventListener: (ev, fn) => listeners.get(ev)?.delete(fn),
+    emit: (ev) => {
+      for (const fn of [...(listeners.get(ev) || [])]) fn();
+    }
+  };
+
+  const track = {
+    id: 'manual_1',
+    _originalId: 'orig_1',
+    _originalPlatform: 'ytmusic',
+    _originalUrl: 'https://www.youtube.com/watch?v=orig_1',
+    selection: 'manual',
+    sourceId: 'manual_1',
+    title: 'Midnight City',
+    artist: 'M83',
+    platform: 'youtube'
+  };
+  const queue = [track];
+  const context = { type: 'playlist', id: 'pl_1' };
+  const playCalls = [];
+
+  global.window = {
+    state: { currentTrack: track, queue, queueIndex: 0, currentTrackContext: context },
+    el: { nativeAudio: fakeAudio },
+    playTrack: async (t, q, idx, ctx) => {
+      playCalls.push({ t, q, idx, ctx });
+      fakeAudio.emit('loadedmetadata');
+    }
+  };
+
+  const mockFetch = async (url) => {
+    if (url.includes('/api/track-source/reset')) {
+      return { ok: true, json: async () => ({ success: true }) };
+    }
+    if (url.includes('/api/search')) {
+      const plat = new URL(url).searchParams.get('platform');
+      if (plat === 'ytmusic') {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            tracks: [{ id: 'auto_ytm_1', title: 'Midnight City', artist: 'M83', platform: 'ytmusic' }]
+          })
+        };
+      }
+      return { ok: true, json: async () => ({ success: true, tracks: [] }) };
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  try {
+    const res = await trackSourceUI.resetTrackAudioSource(track, {
+      apiBase: 'http://127.0.0.1:3000',
+      fetchFn: mockFetch
+    });
+    assert.equal(res.success, true);
+    assert.equal(track.id, 'auto_ytm_1');
+    assert.equal(track.selection, undefined);
+    assert.equal(track._originalId, undefined);
+    assert.equal(playCalls.length, 1);
+    assert.equal(playCalls[0].q, queue);
+    assert.equal(playCalls[0].idx, 0);
+    assert.equal(fakeAudio.currentTime, 55);
+  } finally {
+    delete global.window;
+  }
+});
+
+test('bulkResearchPlaylistTracks: safe offline cache cleanup respects ownership, shared refs, local tracks, and non-blocking failures', async () => {
+  const deletedIds = [];
+  const cleanupErrors = [];
+
+  const mockFetch = async (url) => {
+    if (url.includes('/api/search')) {
+      const q = new URL(url).searchParams.get('q') || '';
+      if (q.includes('Unchanged')) {
+        return { ok: true, json: async () => ({ success: true, tracks: [{ id: 'same_1', title: 'Unchanged', artist: 'Artist', platform: 'ytmusic' }] }) };
+      }
+      if (q.includes('Shared')) {
+        return { ok: true, json: async () => ({ success: true, tracks: [{ id: 'new_shared', title: 'Shared', artist: 'Artist', platform: 'ytmusic' }] }) };
+      }
+      if (q.includes('FailDelete')) {
+        return { ok: true, json: async () => ({ success: true, tracks: [{ id: 'new_faildel', title: 'FailDelete', artist: 'Artist', platform: 'ytmusic' }] }) };
+      }
+      return { ok: true, json: async () => ({ success: true, tracks: [{ id: 'new_owned', title: 'Owned', artist: 'Artist', platform: 'ytmusic' }] }) };
+    }
+    if (url.includes('/api/track-source')) {
+      return { ok: true, json: async () => ({ success: true }) };
+    }
+    if (url.includes('/api/offline-delete')) {
+      const id = new URL(url).searchParams.get('id');
+      deletedIds.push(id);
+      if (id === 'old_faildel') {
+        return { ok: false, status: 500 };
+      }
+      return { ok: true, json: async () => ({ success: true }) };
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  const tracks = [
+    { id: 'local_1', title: 'Local', artist: 'Artist', isLocal: true, path: 'C:/a.mp3' },
+    { id: 'same_1', title: 'Unchanged', artist: 'Artist' },
+    { id: 'shared_1', title: 'Shared', artist: 'Artist' },
+    { id: 'old_owned', title: 'Owned', artist: 'Artist' },
+    { id: 'old_faildel', title: 'FailDelete', artist: 'Artist' }
+  ];
+
+  const res = await trackSourceUI.bulkResearchPlaylistTracks(tracks, {
+    apiBase: 'http://127.0.0.1:3000',
+    fetchFn: mockFetch,
+    allPlaylists: [{ id: 'other_pl', tracks: [{ id: 'shared_1', title: 'Shared', artist: 'Artist' }] }],
+    onCacheCleanupError: (id, err) => cleanupErrors.push({ id, msg: err.message })
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(res.updated, 4);
+  assert.equal(res.skipped, 1);
+  assert.equal(tracks[4].id, 'new_faildel');
+  assert.ok(deletedIds.includes('old_owned'));
+  assert.ok(deletedIds.includes('old_faildel'));
+  assert.ok(!deletedIds.includes('same_1'));
+  assert.ok(!deletedIds.includes('shared_1'));
+  assert.ok(!deletedIds.includes('local_1'));
+  assert.equal(cleanupErrors.length, 1);
+  assert.equal(cleanupErrors[0].id, 'old_faildel');
+  assert.ok(trackSourceUI.getPendingCacheCleanups().includes('old_faildel'));
+});
+
+test('library.js context menu: shows Reset audio source only for resettable tracks, guards double-click, and shares reset service', async () => {
+  function makeEl(tag) {
+    const listeners = new Map();
+    const children = [];
+    const classes = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      dataset: {},
+      children,
+      disabled: false,
+      _innerHTML: '',
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        contains: (c) => classes.has(c),
+        toggle: (c, force) => (force ? classes.add(c) : classes.delete(c))
+      },
+      appendChild: (child) => { children.push(child); return child; },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: (target) => children.includes(target),
+      matches: () => false,
+      getBoundingClientRect: () => ({ width: 200, height: 300, left: 0, top: 0 }),
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      click: () => {
+        for (const fn of listeners.get('click') || []) {
+          fn({ stopPropagation: () => {} });
+        }
+      }
+    };
+    Object.defineProperty(el, 'className', {
+      get: () => Array.from(classes).join(' '),
+      set: (v) => {
+        classes.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+      }
+    });
+    Object.defineProperty(el, 'innerHTML', {
+      get: () => el._innerHTML,
+      set: (v) => {
+        el._innerHTML = v;
+        if (v === '') children.length = 0;
+      }
+    });
+    return el;
+  }
+
+  const body = makeEl('body');
+  const resetCalls = [];
+  let resolveReset;
+
+  global.localStorage = { getItem: () => '0', setItem: () => {} };
+  global.performance = { now: () => 1000 };
+  global.requestAnimationFrame = (fn) => fn();
+  global.state = { favorites: [], queue: [], queueIndex: 0, currentView: 'discover', serverPort: 3000 };
+  global.el = {};
+  global.isTrackBlocked = () => false;
+  global.isArtistBlocked = () => false;
+  global.showToast = () => {};
+  global.document = {
+    body,
+    createElement: (tag) => makeEl(tag),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+  };
+  global.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: () => {},
+    EclipseTrackSourceUI: {
+      openChangeAudioSourceModal: () => {},
+      resetTrackAudioSource: (t) => {
+        resetCalls.push(t);
+        return new Promise((r) => { resolveReset = r; });
+      }
+    }
+  };
+
+  try {
+    delete require.cache[require.resolve('../src/renderer/modules/library')];
+    require('../src/renderer/modules/library');
+
+    const autoTrack = { id: 'auto_1', title: 'Auto', artist: 'Artist', platform: 'ytmusic' };
+    global.window.openTrackContextMenu({ preventDefault: () => {}, stopPropagation: () => {}, clientX: 10, clientY: 10 }, autoTrack);
+    const ctxMenu = body.children.find((c) => c.classList.contains('riff-ctx-menu'));
+    assert.ok(ctxMenu);
+    assert.equal(ctxMenu.children.some((b) => b.dataset?.ctxId === 'reset-source'), false);
+
+    ctxMenu.classList.remove('open');
+    const manualTrack = { id: 'man_1', title: 'Manual', artist: 'Artist', platform: 'youtube', selection: 'manual' };
+    global.window.openTrackContextMenu({ preventDefault: () => {}, stopPropagation: () => {}, clientX: 10, clientY: 10 }, manualTrack);
+    const resetBtn = ctxMenu.children.find((b) => b.dataset?.ctxId === 'reset-source');
+    assert.ok(resetBtn);
+
+    resetBtn.click();
+    resetBtn.click();
+    assert.equal(resetCalls.length, 1);
+    assert.equal(resetBtn.disabled, true);
+
+    resolveReset({ success: true });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(resetBtn.disabled, false);
+  } finally {
+    delete global.window;
+    delete global.document;
+    delete global.localStorage;
+    delete global.performance;
+    delete global.requestAnimationFrame;
+    delete global.state;
+    delete global.el;
+    delete global.isTrackBlocked;
+    delete global.isArtistBlocked;
+    delete global.showToast;
+  }
+});
