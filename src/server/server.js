@@ -5034,10 +5034,17 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
 
   let aborted = false;
   let curReq = null;
+  let curPr = null;
+  const activeAbortFns = new Set();
   const onClientClose = () => {
     if (!res.writableEnded) {
       aborted = true;
       try { curReq && curReq.destroy(); } catch (_) {}
+      try { curPr && curPr.destroy(); } catch (_) {}
+      for (const fn of activeAbortFns) {
+        try { fn(); } catch (_) {}
+      }
+      activeAbortFns.clear();
     }
   };
   res.on('close', onClientClose);
@@ -5046,7 +5053,77 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
   const { validateMediaTargetUrl } = require('./ssrf-guard');
   const forwardCookie = options && options.forwardHeaders && options.forwardHeaders.cookie;
 
+  const parseContentRange = (header) => {
+    if (!header || typeof header !== 'string') return null;
+    const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)\s*$/i.exec(header.trim());
+    if (!m) return null;
+    const crStart = Number(m[1]);
+    const crEnd = Number(m[2]);
+    const crTotal = m[3] === '*' ? null : Number(m[3]);
+    if (!Number.isSafeInteger(crStart) || !Number.isSafeInteger(crEnd) || crStart < 0 || crEnd < crStart) return null;
+    if (crTotal !== null && (!Number.isSafeInteger(crTotal) || crTotal <= 0 || crEnd >= crTotal)) return null;
+    return { start: crStart, end: crEnd, total: crTotal };
+  };
+
+  const readExactChunk = (pr, expectedLen) => new Promise((resolve, reject) => {
+    if (aborted) {
+      try { pr.destroy(); } catch (_) {}
+      return reject(new Error('aborted'));
+    }
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+    let ended = false;
+    const cleanup = () => {
+      activeAbortFns.delete(onAbort);
+      pr.removeListener('data', onData);
+      pr.removeListener('end', onEnd);
+      pr.removeListener('close', onClose);
+      pr.removeListener('error', onError);
+      pr.removeListener('aborted', onAborted);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { pr.destroy(); } catch (_) {}
+      reject(err);
+    };
+    const onAbort = () => fail(new Error('aborted'));
+    const onData = (d) => {
+      if (aborted) return fail(new Error('aborted'));
+      totalBytes += d.length;
+      if (totalBytes > expectedLen) {
+        return fail(new Error(`chunk overflow: ${totalBytes} > ${expectedLen}`));
+      }
+      chunks.push(d);
+    };
+    const onEnd = () => {
+      ended = true;
+      if (settled) return;
+      if (totalBytes !== expectedLen) {
+        return fail(new Error(`short chunk: ${totalBytes} !== ${expectedLen}`));
+      }
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks, totalBytes));
+    };
+    const onClose = () => {
+      if (!ended) fail(new Error(`truncated chunk: ${totalBytes} < ${expectedLen}`));
+    };
+    const onError = (err) => fail(err || new Error('chunk stream error'));
+    const onAborted = () => fail(new Error('upstream chunk aborted'));
+
+    activeAbortFns.add(onAbort);
+    pr.on('data', onData);
+    pr.on('end', onEnd);
+    pr.on('close', onClose);
+    pr.on('error', onError);
+    pr.on('aborted', onAborted);
+  });
+
   const fetchChunk = (pos, end, useQuery, urlStr, curPinnedIp) => new Promise((resolve, reject) => {
+    if (aborted) return reject(new Error('aborted'));
     let u = urlStr;
     let uParsed;
     try { uParsed = new URL(urlStr); } catch (err) { return reject(err); }
@@ -5076,27 +5153,51 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
     } else {
       reqOpts.family = 4;
     }
+    let settled = false;
     const r = client.request(u, reqOpts, (pr) => {
+      activeAbortFns.delete(onAbort);
+      if (settled) {
+        try { pr.destroy(); } catch (_) {}
+        return;
+      }
+      settled = true;
       if ([301, 302, 303, 307, 308].includes(pr.statusCode) && pr.headers.location) {
         pr.resume();
         return resolve({ redirect: new URL(pr.headers.location, u).toString(), statusCode: pr.statusCode });
       }
       resolve({ pr });
     });
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      activeAbortFns.delete(onAbort);
+      try { r.destroy(); } catch (_) {}
+      reject(new Error('aborted'));
+    };
+    activeAbortFns.add(onAbort);
     curReq = r;
     r.on('timeout', () => r.destroy(new Error('chunk timeout')));
-    r.on('error', reject);
+    r.on('error', (err) => {
+      activeAbortFns.delete(onAbort);
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
     r.end();
   });
 
-  const getChunk = async (pos, end, state) => {
+  const getChunk = async (pos, end, state, { expectedTotal = 0, isProbe = false } = {}) => {
     for (let attempt = 0; attempt < 2; attempt++) {
       for (const useQuery of [false, true]) {
         if (aborted) throw new Error('aborted');
         let out;
-        try { out = await fetchChunk(pos, end, useQuery, state.url, state.pinnedIp); } catch (e) { continue; }
+        try { out = await fetchChunk(pos, end, useQuery, state.url, state.pinnedIp); } catch (e) {
+          if (aborted || (e && e.message === 'aborted')) throw new Error('aborted');
+          continue;
+        }
         let redirs = 0;
         while (out && out.redirect && redirs < 5) {
+          if (aborted) throw new Error('aborted');
           redirs++;
           const nextUrl = out.redirect;
           const check = await validateMediaTargetUrl(nextUrl, { allowSelfMedia: false, lookup: options && options.lookup });
@@ -5107,10 +5208,62 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
             gvRedirectCache.set(initialUrl, nextUrl);
             boundMap(gvRedirectCache, 100);
           }
-          try { out = await fetchChunk(pos, end, useQuery, state.url, state.pinnedIp); } catch (e) { out = null; break; }
+          try { out = await fetchChunk(pos, end, useQuery, state.url, state.pinnedIp); } catch (e) {
+            if (aborted || (e && e.message === 'aborted')) throw new Error('aborted');
+            out = null;
+            break;
+          }
         }
-        if (out && out.pr && (out.pr.statusCode === 206 || out.pr.statusCode === 200)) return out.pr;
-        if (out && out.pr) out.pr.resume();
+        if (!out || !out.pr) continue;
+        const pr = out.pr;
+        curPr = pr;
+
+        if (pr.statusCode === 200) {
+          if (pos > 0) {
+            try { pr.destroy(); } catch (_) {}
+            curPr = null;
+            continue;
+          }
+          const cl = parseInt(pr.headers['content-length'] || '0', 10) || 0;
+          return { statusCode: 200, pr, contentLength: cl };
+        }
+
+        if (pr.statusCode === 206) {
+          const cr = parseContentRange(pr.headers['content-range']);
+          let valid = Boolean(cr && cr.start === pos);
+          if (valid && expectedTotal > 0) {
+            if (cr.total !== null && cr.total !== expectedTotal) valid = false;
+            if (!isProbe && cr.end !== end) valid = false;
+            if (isProbe && (cr.end < pos || cr.end > end)) valid = false;
+          } else if (valid) {
+            if (cr.end < pos || cr.end > end) valid = false;
+          }
+          const expectedLen = cr ? (cr.end - cr.start + 1) : 0;
+          if (valid && pr.headers['content-length'] !== undefined) {
+            const cl = Number(pr.headers['content-length']);
+            if (!Number.isSafeInteger(cl) || cl !== expectedLen) valid = false;
+          }
+          if (!valid) {
+            try { pr.destroy(); } catch (_) {}
+            curPr = null;
+            continue;
+          }
+          if (isProbe) {
+            return { statusCode: 206, pr, cr, contentLength: expectedLen };
+          }
+          try {
+            const buffer = await readExactChunk(pr, expectedLen);
+            curPr = null;
+            return { statusCode: 206, cr, buffer };
+          } catch (e) {
+            curPr = null;
+            if (aborted || (e && e.message === 'aborted')) throw new Error('aborted');
+            continue;
+          }
+        }
+
+        try { pr.resume(); } catch (_) {}
+        curPr = null;
       }
     }
     throw new Error('chunk refused');
@@ -5120,19 +5273,21 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
   const proxyStartMs = Date.now();
   try {
     if (!total) {
-      const pr0 = await getChunk(start, start + 1, state);
-      const cr = /\/(\d+)\s*$/.exec(pr0.headers['content-range'] || '');
-      const cl = parseInt(pr0.headers['content-length'] || '0', 10);
-      pr0.destroy();
-      if (cr) total = parseInt(cr[1], 10);
-      else if (pr0.statusCode === 200 && cl > 0) total = cl;
+      const probe = await getChunk(start, start + 1, state, { expectedTotal: 0, isProbe: true });
+      try { probe.pr.destroy(); } catch (_) {}
+      curPr = null;
+      if (probe.statusCode === 206 && probe.cr && probe.cr.total) {
+        total = probe.cr.total;
+      } else if (probe.statusCode === 200 && probe.contentLength > 0) {
+        total = probe.contentLength;
+      }
       if (total > 0) {
         ytContentLengthByUrl.set(targetUrl, total);
         boundMap(ytContentLengthByUrl, 500);
       }
     }
     if (total && start >= total) { res.writeHead(416, { 'Content-Range': `bytes */${total}`, 'Access-Control-Allow-Origin': '*' }); return res.end(); }
-    const finalEnd = total ? Math.min(reqEnd === null ? total - 1 : reqEnd, total - 1) : (reqEnd === null ? start + CHUNK * 64 : reqEnd);
+    let finalEnd = total ? Math.min(reqEnd === null ? total - 1 : reqEnd, total - 1) : (reqEnd === null ? start + CHUNK * 64 : reqEnd);
 
     const headers = {
       'Content-Type': mime,
@@ -5153,9 +5308,10 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
     let totalStreamed = 0;
     while (pos <= finalEnd && !aborted) {
       const end = Math.min(pos + CHUNK - 1, finalEnd);
-      let pr;
-      try { pr = await getChunk(pos, end, state); }
+      let chunkRes;
+      try { chunkRes = await getChunk(pos, end, state, { expectedTotal: total, isProbe: false }); }
       catch (e) {
+        if (aborted || (e && e.message === 'aborted')) return;
         if (first) {
           evictStreamCache(initialUrl);
           evictStreamCache(targetUrl);
@@ -5168,28 +5324,106 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
         try { res.destroy(); } catch (_) {}
         return;
       }
-      if (first) {
-        if (hadRange && total) { headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`; res.writeHead(206, headers); }
-        else res.writeHead(200, headers);
-      }
-      first = false;
-      let got = 0;
-      await new Promise((resolve) => {
-        const onClose = () => { try { pr.destroy(); } catch (_) {} resolve(); };
-        pr.on('data', (d) => {
-          got += d.length;
-          totalStreamed += d.length;
-          if (!res.write(d)) { pr.pause(); res.once('drain', () => pr.resume()); }
+
+      if (chunkRes.statusCode === 200) {
+        const pr = chunkRes.pr;
+        if (!total && chunkRes.contentLength > 0) {
+          total = chunkRes.contentLength;
+          ytContentLengthByUrl.set(targetUrl, total);
+          boundMap(ytContentLengthByUrl, 500);
+          finalEnd = Math.min(reqEnd === null ? total - 1 : reqEnd, total - 1);
+        }
+        const maxBytesToSend = (total || reqEnd !== null) ? (finalEnd - start + 1) : Infinity;
+        if (first) {
+          if (hadRange && total) {
+            headers['Content-Length'] = String(finalEnd - start + 1);
+            headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`;
+            res.writeHead(206, headers);
+          } else {
+            if (total) headers['Content-Length'] = String(total);
+            res.writeHead(200, headers);
+          }
+          first = false;
+        }
+        let got = 0;
+        let ended = false;
+        let streamError = false;
+        await new Promise((resolve) => {
+          const finish = () => {
+            res.removeListener('close', onClose);
+            activeAbortFns.delete(onClose);
+            resolve();
+          };
+          const onClose = () => { try { pr.destroy(); } catch (_) {} finish(); };
+          activeAbortFns.add(onClose);
+          pr.on('data', (d) => {
+            if (aborted || got >= maxBytesToSend) {
+              try { pr.destroy(); } catch (_) {}
+              return finish();
+            }
+            const remaining = maxBytesToSend - got;
+            const slice = d.length > remaining ? d.subarray(0, remaining) : d;
+            got += slice.length;
+            totalStreamed += slice.length;
+            if (!res.write(slice)) { pr.pause(); res.once('drain', () => pr.resume()); }
+            if (got >= maxBytesToSend) {
+              ended = true;
+              try { pr.destroy(); } catch (_) {}
+              finish();
+            }
+          });
+          pr.on('end', () => { ended = true; finish(); });
+          pr.on('close', () => { if (!ended) streamError = true; finish(); });
+          pr.on('error', () => { streamError = true; finish(); });
+          pr.on('aborted', () => { streamError = true; finish(); });
+          res.once('close', onClose);
         });
-        pr.on('end', () => { res.removeListener('close', onClose); resolve(); });
-        pr.on('error', () => { res.removeListener('close', onClose); resolve(); });
-        pr.on('aborted', () => { res.removeListener('close', onClose); resolve(); });
-        res.once('close', onClose);
-      });
-      if (got === 0) { evictStreamCache(initialUrl); evictStreamCache(targetUrl); break; }
-      pos += got;
-      if (!total && got < (end - (pos - got) + 1)) break;
+        curPr = null;
+        if (aborted) return;
+        const expected200 = chunkRes.contentLength > 0 ? Math.min(chunkRes.contentLength, maxBytesToSend) : maxBytesToSend;
+        if (streamError || (Number.isFinite(expected200) && got < expected200)) {
+          evictStreamCache(initialUrl);
+          evictStreamCache(targetUrl);
+          try { res.destroy(); } catch (_) {}
+          return;
+        }
+        break;
+      }
+
+      if (!total && chunkRes.cr && chunkRes.cr.total) {
+        total = chunkRes.cr.total;
+        ytContentLengthByUrl.set(targetUrl, total);
+        boundMap(ytContentLengthByUrl, 500);
+        finalEnd = Math.min(reqEnd === null ? total - 1 : reqEnd, total - 1);
+      }
+      if (first) {
+        if (hadRange && total) {
+          headers['Content-Length'] = String(finalEnd - start + 1);
+          headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`;
+          res.writeHead(206, headers);
+        } else {
+          if (total) headers['Content-Length'] = String(total);
+          res.writeHead(200, headers);
+        }
+        first = false;
+      }
+      const buf = chunkRes.buffer;
+      if (buf.length > 0) {
+        totalStreamed += buf.length;
+        if (!res.write(buf)) {
+          await new Promise((resolve) => {
+            const onDrain = () => { res.removeListener('close', onClose); resolve(); };
+            const onClose = () => { res.removeListener('drain', onDrain); resolve(); };
+            res.once('drain', onDrain);
+            res.once('close', onClose);
+          });
+        }
+      }
+      if (buf.length === 0) { evictStreamCache(initialUrl); evictStreamCache(targetUrl); break; }
+      pos += buf.length;
+      if (!total && buf.length < (end - (pos - buf.length) + 1)) break;
     }
+    if (aborted) return;
     networkDiagnostics.recordProxyRequest({
       cacheHit: false,
       upstreamStatus: hadRange && total ? 206 : 200,
@@ -5199,9 +5433,13 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
     });
     if (!res.writableEnded) res.end();
   } catch (e) {
+    if (aborted || (e && e.message === 'aborted')) return;
     evictStreamCache(initialUrl);
     if (!res.headersSent) { res.writeHead(502, { 'Access-Control-Allow-Origin': '*' }); res.end('Proxy error'); }
     else { try { res.destroy(); } catch (_) {} }
+  } finally {
+    res.removeListener('close', onClientClose);
+    req.removeListener('aborted', onClientClose);
   }
 }
 

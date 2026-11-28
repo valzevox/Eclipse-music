@@ -210,3 +210,345 @@ test('Audio Proxy: googlevideo.com open-ended bytes=0-, seek bytes=65536-, and m
     upstreamServer.close();
   }
 });
+
+function makeProxyHelpers(upstreamPort) {
+  const { handleAudioProxy } = require('../src/server/server.js');
+  const customPinLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const customHttpClient = {
+    request: (targetUrl, requestOpts, callback) => {
+      const parsedTarget = new URL(targetUrl);
+      return http.request({
+        ...requestOpts,
+        host: '127.0.0.1',
+        port: upstreamPort,
+        path: parsedTarget.pathname + parsedTarget.search
+      }, callback);
+    }
+  };
+  const runProxyReq = async (targetMediaUrl, rangeHeader, method = 'GET') => {
+    const mockReq = new stream.PassThrough();
+    mockReq.method = method;
+    mockReq.headers = rangeHeader ? { range: rangeHeader } : {};
+    mockReq.end();
+
+    let statusCode = 0;
+    let headers = {};
+    const chunks = [];
+    const mockRes = new stream.PassThrough();
+    mockRes.writeHead = (st, hdrs) => { statusCode = st; headers = hdrs; };
+    mockRes.on('data', (c) => chunks.push(c));
+
+    const done = new Promise((resolve) => {
+      mockRes.on('finish', resolve);
+      mockRes.on('end', resolve);
+      mockRes.on('close', resolve);
+    });
+
+    await handleAudioProxy(mockReq, mockRes, targetMediaUrl, 5, null, { lookup: customPinLookup, httpClient: customHttpClient });
+    await done;
+    return { statusCode, headers, body: Buffer.concat(chunks) };
+  };
+  return { handleAudioProxy, customPinLookup, customHttpClient, runProxyReq };
+}
+
+test('Audio Proxy P1-1 (1): valid 206 Content-Range across consecutive chunks + HEAD + bounded Range', async () => {
+  const totalSize = 1200 * 1024; // > 2 chunks (512 KiB each)
+  const fixture = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) fixture[i] = (i * 7 + 13) & 0xff;
+
+  const upstreamServer = http.createServer((req, res) => {
+    const m = /^bytes=(\d+)-(\d+)$/i.exec(req.headers['range'] || '');
+    if (!m) { res.writeHead(403); return res.end(); }
+    const start = Number(m[1]);
+    const end = Math.min(Number(m[2]), totalSize - 1);
+    const slice = fixture.subarray(start, end + 1);
+    res.writeHead(206, {
+      'Content-Type': 'audio/mp4',
+      'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+      'Content-Length': String(slice.length),
+      'Accept-Ranges': 'bytes'
+    });
+    res.end(slice);
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const port = upstreamServer.address().port;
+  const url = `http://rr2---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&id=p1_1`;
+  const { runProxyReq } = makeProxyHelpers(port);
+
+  try {
+    const headRes = await runProxyReq(url, 'bytes=0-', 'HEAD');
+    assert.strictEqual(headRes.statusCode, 206);
+    assert.strictEqual(headRes.headers['Content-Range'], `bytes 0-${totalSize - 1}/${totalSize}`);
+    assert.strictEqual(headRes.headers['Content-Length'], String(totalSize));
+    assert.strictEqual(headRes.body.length, 0);
+
+    const bounded = await runProxyReq(url, 'bytes=1000-700000');
+    assert.strictEqual(bounded.statusCode, 206);
+    assert.strictEqual(bounded.headers['Content-Range'], `bytes 1000-700000/${totalSize}`);
+    assert.strictEqual(bounded.headers['Content-Length'], String(699001));
+    assert.ok(bounded.body.equals(fixture.subarray(1000, 700001)));
+  } finally {
+    upstreamServer.close();
+  }
+});
+
+test('Audio Proxy P1-1 (2): upstream returning 200 at pos > 0 is rejected (502) or falls back to ?range=', async () => {
+  const totalSize = 700 * 1024;
+  const fixture = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) fixture[i] = (i + 3) & 0xff;
+
+  let allowQueryRange = false;
+  const upstreamServer = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const qRange = u.searchParams.get('range');
+    if (allowQueryRange && qRange) {
+      const [s, e] = qRange.split('-').map(Number);
+      const end = Math.min(e, totalSize - 1);
+      const slice = fixture.subarray(s, end + 1);
+      res.writeHead(206, {
+        'Content-Type': 'audio/mp4',
+        'Content-Range': `bytes ${s}-${end}/${totalSize}`,
+        'Content-Length': String(slice.length)
+      });
+      return res.end(slice);
+    }
+    // Ignore Range header and return 200 full file from byte 0
+    res.writeHead(200, {
+      'Content-Type': 'audio/mp4',
+      'Content-Length': String(totalSize)
+    });
+    res.end(fixture);
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const port = upstreamServer.address().port;
+  const url = `http://rr3---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&id=p1_2`;
+  const { runProxyReq } = makeProxyHelpers(port);
+
+  try {
+    // Case A: upstream ignores both Range header and ?range= -> must return 502, never byte-0 data
+    const rFail = await runProxyReq(url, 'bytes=65536-');
+    assert.strictEqual(rFail.statusCode, 502);
+    assert.strictEqual(rFail.body.toString(), 'Proxy error');
+
+    // Case B: upstream ignores Range header but honors ?range= fallback -> must serve exact offset 65536
+    allowQueryRange = true;
+    const rOk = await runProxyReq(url, 'bytes=65536-');
+    assert.strictEqual(rOk.statusCode, 206);
+    assert.strictEqual(rOk.headers['Content-Range'], `bytes 65536-${totalSize - 1}/${totalSize}`);
+    assert.ok(rOk.body.equals(fixture.subarray(65536)));
+  } finally {
+    upstreamServer.close();
+  }
+});
+
+test('Audio Proxy P1-1 (3): upstream returning 200 at byte 0 produces consistent headers and body', async () => {
+  const totalSize = 600 * 1024;
+  const fixture = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) fixture[i] = (i * 5) & 0xff;
+
+  const upstreamServer = http.createServer((req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'audio/mp4',
+      'Content-Length': String(totalSize)
+    });
+    res.end(fixture);
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const port = upstreamServer.address().port;
+  const url = `http://rr4---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&id=p1_3`;
+  const { runProxyReq } = makeProxyHelpers(port);
+
+  try {
+    const full = await runProxyReq(url, null);
+    assert.strictEqual(full.statusCode, 200);
+    assert.strictEqual(full.headers['Content-Length'], String(totalSize));
+    assert.ok(full.body.equals(fixture));
+
+    const openZero = await runProxyReq(url, 'bytes=0-');
+    assert.strictEqual(openZero.statusCode, 206);
+    assert.strictEqual(openZero.headers['Content-Range'], `bytes 0-${totalSize - 1}/${totalSize}`);
+    assert.strictEqual(openZero.headers['Content-Length'], String(totalSize));
+    assert.ok(openZero.body.equals(fixture));
+  } finally {
+    upstreamServer.close();
+  }
+});
+
+test('Audio Proxy P1-1 (4): mismatched Content-Range or short body is rejected/retried without corrupted audio', async () => {
+  const totalSize = 600 * 1024;
+  const fixture = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) fixture[i] = (i * 11) & 0xff;
+
+  let mode = 'mismatch-then-ok';
+  let hits = 0;
+  const upstreamServer = http.createServer((req, res) => {
+    hits++;
+    const m = /^bytes=(\d+)-(\d+)$/i.exec(req.headers['range'] || '');
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const q = u.searchParams.get('range');
+    const [start, reqEnd] = m ? [Number(m[1]), Number(m[2])] : q.split('-').map(Number);
+    const end = Math.min(reqEnd, totalSize - 1);
+    const slice = fixture.subarray(start, end + 1);
+
+    if (mode === 'mismatch-then-ok' && hits === 2) {
+      // Wrong start/total on first chunk attempt
+      res.writeHead(206, {
+        'Content-Type': 'audio/mp4',
+        'Content-Range': `bytes ${start + 10}-${end}/${totalSize + 99}`,
+        'Content-Length': String(slice.length)
+      });
+      return res.end(slice);
+    }
+    if (mode === 'short-then-ok' && hits === 2) {
+      // Short body (truncated before expectedLen)
+      res.writeHead(206, {
+        'Content-Type': 'audio/mp4',
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Content-Length': String(slice.length)
+      });
+      res.write(slice.subarray(0, Math.max(1, slice.length - 100)));
+      return res.destroy();
+    }
+    if (mode === 'always-mismatch' && hits > 1) {
+      res.writeHead(206, {
+        'Content-Type': 'audio/mp4',
+        'Content-Range': `bytes 0-${end}/${totalSize + 1}`,
+        'Content-Length': String(slice.length)
+      });
+      return res.end(slice);
+    }
+
+    res.writeHead(206, {
+      'Content-Type': 'audio/mp4',
+      'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+      'Content-Length': String(slice.length)
+    });
+    res.end(slice);
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const port = upstreamServer.address().port;
+  const { runProxyReq } = makeProxyHelpers(port);
+
+  try {
+    mode = 'mismatch-then-ok';
+    hits = 0;
+    const r1 = await runProxyReq(`http://rr5---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&id=p1_4a`, 'bytes=0-');
+    assert.strictEqual(r1.statusCode, 206);
+    assert.ok(r1.body.equals(fixture), 'retry after Content-Range mismatch must yield exact fixture');
+
+    mode = 'short-then-ok';
+    hits = 0;
+    const r2 = await runProxyReq(`http://rr5---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&id=p1_4b`, 'bytes=0-');
+    assert.strictEqual(r2.statusCode, 206);
+    assert.ok(r2.body.equals(fixture), 'retry after short body must yield exact fixture');
+
+    mode = 'always-mismatch';
+    hits = 0;
+    const r3 = await runProxyReq(`http://rr5---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&id=p1_4c`, 'bytes=0-');
+    assert.strictEqual(r3.statusCode, 502);
+  } finally {
+    upstreamServer.close();
+  }
+});
+
+test('Audio Proxy P1-1 (5): multi-position seek + sequential read is byte-for-byte identical to fixture', async () => {
+  const totalSize = 1600 * 1024 + 777;
+  const fixture = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) fixture[i] = (i * 17 + (i >> 8)) & 0xff;
+
+  const upstreamServer = http.createServer((req, res) => {
+    const m = /^bytes=(\d+)-(\d+)$/i.exec(req.headers['range'] || '');
+    if (!m) { res.writeHead(403); return res.end(); }
+    const start = Number(m[1]);
+    const end = Math.min(Number(m[2]), totalSize - 1);
+    const slice = fixture.subarray(start, end + 1);
+    res.writeHead(206, {
+      'Content-Type': 'audio/mp4',
+      'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+      'Content-Length': String(slice.length)
+    });
+    res.end(slice);
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const port = upstreamServer.address().port;
+  const url = `http://rr6---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&id=p1_5`;
+  const { runProxyReq } = makeProxyHelpers(port);
+
+  try {
+    for (const offset of [0, 12345, 524288, 1048576 + 333]) {
+      const r = await runProxyReq(url, `bytes=${offset}-`);
+      assert.strictEqual(r.statusCode, 206);
+      assert.ok(r.body.equals(fixture.subarray(offset)), `seek offset ${offset} mismatch`);
+    }
+  } finally {
+    upstreamServer.close();
+  }
+});
+
+test('Audio Proxy P1-1 (6): client abort mid-chunk destroys upstream request and timers', async () => {
+  const totalSize = 1024 * 1024;
+  let upstreamDestroyed = false;
+  let activeUpstreamRes = null;
+
+  const upstreamServer = http.createServer((req, res) => {
+    const m = /^bytes=(\d+)-(\d+)$/i.exec(req.headers['range'] || '');
+    const start = m ? Number(m[1]) : 0;
+    const end = m ? Math.min(Number(m[2]), totalSize - 1) : totalSize - 1;
+    const len = end - start + 1;
+    res.writeHead(206, {
+      'Content-Type': 'audio/mp4',
+      'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+      'Content-Length': String(len)
+    });
+    if (len <= 2) {
+      return res.end(Buffer.alloc(len, 0x55));
+    }
+    activeUpstreamRes = res;
+    res.write(Buffer.alloc(1024, 0x55));
+    req.on('close', () => {
+      upstreamDestroyed = true;
+    });
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const port = upstreamServer.address().port;
+  const url = `http://rr7---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&id=p1_6`;
+  const { handleAudioProxy, customPinLookup, customHttpClient } = makeProxyHelpers(port);
+
+  try {
+    const mockReq = new stream.PassThrough();
+    mockReq.method = 'GET';
+    mockReq.headers = { range: 'bytes=0-' };
+    mockReq.end();
+
+    const mockRes = new stream.PassThrough();
+    mockRes.writeHead = () => {};
+
+    const proxyPromise = handleAudioProxy(mockReq, mockRes, url, 5, null, { lookup: customPinLookup, httpClient: customHttpClient });
+
+    // Wait until upstream starts streaming the 512 KiB chunk, then abort client
+    await new Promise((resolve) => {
+      const iv = setInterval(() => {
+        if (activeUpstreamRes) {
+          clearInterval(iv);
+          resolve();
+        }
+      }, 10);
+    });
+
+    mockReq.emit('aborted');
+    mockRes.destroy();
+    await proxyPromise;
+    await new Promise(r => setTimeout(r, 50));
+
+    assert.strictEqual(upstreamDestroyed, true, 'upstream request must be destroyed on client abort');
+  } finally {
+    if (activeUpstreamRes && !activeUpstreamRes.destroyed) activeUpstreamRes.destroy();
+    upstreamServer.close();
+  }
+});
