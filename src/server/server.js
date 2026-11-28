@@ -5017,11 +5017,13 @@ function googleVideoUserAgent(parsed) {
 
 
 
-async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl) {
+const ytContentLengthByUrl = new Map();
+
+async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, options = {}) {
   let parsed;
   try { parsed = new URL(targetUrl); } catch (_) { res.writeHead(400); return res.end('Invalid url'); }
   const ua = googleVideoUserAgent(parsed);
-  const CHUNK = 1536 * 1024;
+  const CHUNK = 512 * 1024;
   const mime = (parsed.searchParams.get('mime') || 'audio/mp4').replace(/%2F/i, '/');
   let total = parseInt(parsed.searchParams.get('clen') || '0', 10) || ytContentLengthByUrl.get(targetUrl) || 0;
 
@@ -5032,22 +5034,52 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl) {
 
   let aborted = false;
   let curReq = null;
-  res.on('close', () => { aborted = true; try { curReq && curReq.destroy(); } catch (_) {} });
+  const onClientClose = () => {
+    if (!res.writableEnded) {
+      aborted = true;
+      try { curReq && curReq.destroy(); } catch (_) {}
+    }
+  };
+  res.on('close', onClientClose);
+  req.on('aborted', onClientClose);
 
-  const fetchChunk = (pos, end, useQuery, urlStr) => new Promise((resolve, reject) => {
+  const { validateMediaTargetUrl } = require('./ssrf-guard');
+  const forwardCookie = options && options.forwardHeaders && options.forwardHeaders.cookie;
+
+  const fetchChunk = (pos, end, useQuery, urlStr, curPinnedIp) => new Promise((resolve, reject) => {
     let u = urlStr;
+    let uParsed;
+    try { uParsed = new URL(urlStr); } catch (err) { return reject(err); }
     const headers = { 'User-Agent': ua, 'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.9' };
+    if (forwardCookie) headers['Cookie'] = forwardCookie;
     if (useQuery) {
-      const uu = new URL(urlStr);
-      uu.searchParams.set('range', `${pos}-${end}`);
-      u = uu.toString();
+      uParsed.searchParams.set('range', `${pos}-${end}`);
+      u = uParsed.toString();
     } else {
       headers['Range'] = `bytes=${pos}-${end}`;
     }
-    const r = https.request(u, { method: 'GET', family: 4, agent: keepAliveHttpsAgent, headers, timeout: 20000 }, (pr) => {
+    const defaultClient = uParsed.protocol === 'https:' ? https : http;
+    const client = (options && options.httpClient) || defaultClient;
+    const reqOpts = { method: 'GET', headers, timeout: 20000 };
+    if (!options || !options.httpClient) {
+      reqOpts.agent = false;
+    }
+    if (curPinnedIp && net.isIP(curPinnedIp)) {
+      reqOpts.lookup = (_hostname, _opts, callback) => {
+        const cb = typeof _opts === 'function' ? _opts : callback;
+        const family = net.isIP(curPinnedIp);
+        if (typeof _opts === 'object' && _opts && _opts.all) {
+          return cb(null, [{ address: curPinnedIp, family }]);
+        }
+        return cb(null, curPinnedIp, family);
+      };
+    } else {
+      reqOpts.family = 4;
+    }
+    const r = client.request(u, reqOpts, (pr) => {
       if ([301, 302, 303, 307, 308].includes(pr.statusCode) && pr.headers.location) {
         pr.resume();
-        return resolve({ redirect: new URL(pr.headers.location, u).toString() });
+        return resolve({ redirect: new URL(pr.headers.location, u).toString(), statusCode: pr.statusCode });
       }
       resolve({ pr });
     });
@@ -5062,24 +5094,42 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl) {
       for (const useQuery of [false, true]) {
         if (aborted) throw new Error('aborted');
         let out;
-        try { out = await fetchChunk(pos, end, useQuery, state.url); } catch (e) { continue; }
-        if (out.redirect) { state.url = out.redirect; try { out = await fetchChunk(pos, end, useQuery, state.url); } catch (e) { continue; } }
-        if (out.pr && (out.pr.statusCode === 206 || out.pr.statusCode === 200)) return out.pr;
-        if (out.pr) out.pr.resume();
+        try { out = await fetchChunk(pos, end, useQuery, state.url, state.pinnedIp); } catch (e) { continue; }
+        let redirs = 0;
+        while (out && out.redirect && redirs < 5) {
+          redirs++;
+          const nextUrl = out.redirect;
+          const check = await validateMediaTargetUrl(nextUrl, { allowSelfMedia: false, lookup: options && options.lookup });
+          if (!check.ok) { out = null; break; }
+          state.url = nextUrl;
+          state.pinnedIp = check.pinnedAddress || null;
+          if ([301, 302, 307, 308].includes(out.statusCode)) {
+            gvRedirectCache.set(initialUrl, nextUrl);
+            boundMap(gvRedirectCache, 100);
+          }
+          try { out = await fetchChunk(pos, end, useQuery, state.url, state.pinnedIp); } catch (e) { out = null; break; }
+        }
+        if (out && out.pr && (out.pr.statusCode === 206 || out.pr.statusCode === 200)) return out.pr;
+        if (out && out.pr) out.pr.resume();
       }
     }
     throw new Error('chunk refused');
   };
 
-  const state = { url: targetUrl };
+  const state = { url: targetUrl, pinnedIp: options && options.pinnedIp };
+  const proxyStartMs = Date.now();
   try {
     if (!total) {
-      
-
       const pr0 = await getChunk(start, start + 1, state);
       const cr = /\/(\d+)\s*$/.exec(pr0.headers['content-range'] || '');
+      const cl = parseInt(pr0.headers['content-length'] || '0', 10);
       pr0.destroy();
       if (cr) total = parseInt(cr[1], 10);
+      else if (pr0.statusCode === 200 && cl > 0) total = cl;
+      if (total > 0) {
+        ytContentLengthByUrl.set(targetUrl, total);
+        boundMap(ytContentLengthByUrl, 500);
+      }
     }
     if (total && start >= total) { res.writeHead(416, { 'Content-Range': `bytes */${total}`, 'Access-Control-Allow-Origin': '*' }); return res.end(); }
     const finalEnd = total ? Math.min(reqEnd === null ? total - 1 : reqEnd, total - 1) : (reqEnd === null ? start + CHUNK * 64 : reqEnd);
@@ -5092,34 +5142,61 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl) {
       'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges'
     };
     if (total) headers['Content-Length'] = String(finalEnd - start + 1);
-    if (hadRange && total) { headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`; res.writeHead(206, headers); }
-    else res.writeHead(200, headers);
-    if (req.method === 'HEAD') return res.end();
+    if (req.method === 'HEAD') {
+      if (hadRange && total) { headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`; res.writeHead(206, headers); }
+      else res.writeHead(200, headers);
+      return res.end();
+    }
 
     let pos = start;
     let first = true;
+    let totalStreamed = 0;
     while (pos <= finalEnd && !aborted) {
       const end = Math.min(pos + CHUNK - 1, finalEnd);
       let pr;
       try { pr = await getChunk(pos, end, state); }
       catch (e) {
-        if (first) { evictStreamCache(initialUrl); evictStreamCache(targetUrl); }
+        if (first) {
+          evictStreamCache(initialUrl);
+          evictStreamCache(targetUrl);
+          if (!res.headersSent) {
+            res.writeHead(502, { 'Access-Control-Allow-Origin': '*' });
+            res.end('Proxy error');
+            return;
+          }
+        }
         try { res.destroy(); } catch (_) {}
         return;
+      }
+      if (first) {
+        if (hadRange && total) { headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`; res.writeHead(206, headers); }
+        else res.writeHead(200, headers);
       }
       first = false;
       let got = 0;
       await new Promise((resolve) => {
-        pr.on('data', (d) => { got += d.length; if (!res.write(d)) { pr.pause(); res.once('drain', () => pr.resume()); } });
-        pr.on('end', resolve);
-        pr.on('error', resolve);
-        pr.on('aborted', resolve);
-        res.once('close', resolve);
+        const onClose = () => { try { pr.destroy(); } catch (_) {} resolve(); };
+        pr.on('data', (d) => {
+          got += d.length;
+          totalStreamed += d.length;
+          if (!res.write(d)) { pr.pause(); res.once('drain', () => pr.resume()); }
+        });
+        pr.on('end', () => { res.removeListener('close', onClose); resolve(); });
+        pr.on('error', () => { res.removeListener('close', onClose); resolve(); });
+        pr.on('aborted', () => { res.removeListener('close', onClose); resolve(); });
+        res.once('close', onClose);
       });
       if (got === 0) { evictStreamCache(initialUrl); evictStreamCache(targetUrl); break; }
       pos += got;
       if (!total && got < (end - (pos - got) + 1)) break;
     }
+    networkDiagnostics.recordProxyRequest({
+      cacheHit: false,
+      upstreamStatus: hadRange && total ? 206 : 200,
+      ttfbMs: Date.now() - proxyStartMs,
+      bytes: totalStreamed,
+      category: req.headers['x-eclipse-prefetch'] ? 'prefetch' : 'playback'
+    });
     if (!res.writableEnded) res.end();
   } catch (e) {
     evictStreamCache(initialUrl);
@@ -5219,6 +5296,17 @@ async function handleAudioProxy(req, res, targetUrl, redirectsLeft = 5, origUrl 
           'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges'
         });
         return res.end(cachedRange.buffer);
+      }
+    }
+
+    if (isGv && (req.method === 'GET' || req.method === 'HEAD')) {
+      const needsChunked = !req.headers.range || !parsedReqRangeForPriority || parsedReqRangeForPriority.openEnded || (parsedReqRangeForPriority.end - parsedReqRangeForPriority.start + 1) > 512 * 1024;
+      if (needsChunked) {
+        return handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, {
+          ...options,
+          pinnedIp,
+          forwardHeaders: forward
+        });
       }
     }
 

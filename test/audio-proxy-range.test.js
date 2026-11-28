@@ -104,3 +104,109 @@ test('Audio Proxy: 256 KiB probe caches chunk and serves subsequent exact range'
     upstreamServer.close();
   }
 });
+
+test('Audio Proxy: googlevideo.com open-ended bytes=0-, seek bytes=65536-, and missing Range use bounded chunks (no 403)', async () => {
+  const totalSize = 2 * 1024 * 1024 + 12345; // > 1.5 MiB chunk size to exercise multi-chunk streaming
+  const dummyAudio = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) dummyAudio[i] = i & 0xff;
+
+  const seenRanges = [];
+  const upstreamServer = http.createServer((req, res) => {
+    const range = req.headers['range'];
+    seenRanges.push(range || '<none>');
+    // Simulate googlevideo.com c=IOS rejecting open-ended or missing Range with 403
+    if (!range || /^bytes=\d+-\s*$/i.test(range)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      return res.end('Forbidden open-ended range');
+    }
+    const m = /^bytes=(\d+)-(\d+)$/i.exec(range);
+    if (!m) {
+      res.writeHead(400);
+      return res.end('Bad range');
+    }
+    const start = Number(m[1]);
+    const end = Math.min(Number(m[2]), totalSize - 1);
+    const slice = dummyAudio.subarray(start, end + 1);
+    res.writeHead(206, {
+      'Content-Type': 'audio/mp4',
+      'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+      'Content-Length': String(slice.length),
+      'Accept-Ranges': 'bytes'
+    });
+    res.end(slice);
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const upstreamPort = upstreamServer.address().port;
+  const targetMediaUrl = `http://rr1---sn-test.googlevideo.com:${upstreamPort}/videoplayback?c=IOS&mime=audio%2Fmp4`;
+
+  const { handleAudioProxy } = require('../src/server/server.js');
+  const customPinLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const customHttpClient = {
+    request: (targetUrl, requestOpts, callback) => {
+      const parsedTarget = new URL(targetUrl);
+      return http.request({
+        ...requestOpts,
+        host: '127.0.0.1',
+        port: upstreamPort,
+        path: parsedTarget.pathname + parsedTarget.search
+      }, callback);
+    }
+  };
+
+  const runProxyReq = async (rangeHeader) => {
+    const mockReq = new stream.PassThrough();
+    mockReq.method = 'GET';
+    mockReq.headers = rangeHeader ? { range: rangeHeader } : {};
+    mockReq.end();
+
+    let statusCode = 0;
+    let headers = {};
+    const chunks = [];
+    const mockRes = new stream.PassThrough();
+    mockRes.writeHead = (st, hdrs) => { statusCode = st; headers = hdrs; };
+    mockRes.on('data', (c) => chunks.push(c));
+
+    const done = new Promise((resolve) => {
+      mockRes.on('finish', resolve);
+      mockRes.on('end', resolve);
+    });
+
+    await handleAudioProxy(mockReq, mockRes, targetMediaUrl, 5, null, { lookup: customPinLookup, httpClient: customHttpClient });
+    await done;
+    return { statusCode, headers, body: Buffer.concat(chunks) };
+  };
+
+  try {
+    // 1. Open-ended Range: bytes=0-
+    const r1 = await runProxyReq('bytes=0-');
+    assert.strictEqual(r1.statusCode, 206);
+    assert.strictEqual(r1.headers['Content-Range'], `bytes 0-${totalSize - 1}/${totalSize}`);
+    assert.strictEqual(r1.headers['Accept-Ranges'], 'bytes');
+    assert.strictEqual(r1.headers['Content-Type'], 'audio/mp4');
+    assert.strictEqual(r1.headers['Content-Length'], String(totalSize));
+    assert.ok(r1.body.equals(dummyAudio), 'open-ended bytes=0- body mismatch');
+
+    // 2. Seek open-ended Range: bytes=65536-
+    const r2 = await runProxyReq('bytes=65536-');
+    assert.strictEqual(r2.statusCode, 206);
+    assert.strictEqual(r2.headers['Content-Range'], `bytes 65536-${totalSize - 1}/${totalSize}`);
+    assert.strictEqual(r2.headers['Accept-Ranges'], 'bytes');
+    assert.strictEqual(r2.headers['Content-Length'], String(totalSize - 65536));
+    assert.ok(r2.body.equals(dummyAudio.subarray(65536)), 'seek bytes=65536- body mismatch');
+
+    // 3. Missing Range header
+    const r3 = await runProxyReq(null);
+    assert.strictEqual(r3.statusCode, 200);
+    assert.strictEqual(r3.headers['Accept-Ranges'], 'bytes');
+    assert.strictEqual(r3.headers['Content-Length'], String(totalSize));
+    assert.ok(r3.body.equals(dummyAudio), 'missing Range body mismatch');
+
+    // Verify upstream never received an open-ended or missing Range
+    for (const r of seenRanges) {
+      assert.match(r, /^bytes=\d+-\d+$/, `Unexpected upstream Range header: ${r}`);
+    }
+  } finally {
+    upstreamServer.close();
+  }
+});
