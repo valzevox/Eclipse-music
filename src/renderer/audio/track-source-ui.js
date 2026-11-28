@@ -486,11 +486,11 @@
         const idx = cursor++;
         const track = targets[idx];
         const q = `${track.artist || ''} ${track.title || ''}`.trim();
-        if (!q) {
-          failed++;
-          continue;
-        }
         try {
+          if (!q) {
+            failed++;
+            continue;
+          }
           const searchRes = await searchAcrossPlatforms(track, {
             apiBase,
             token,
@@ -557,9 +557,10 @@
         } catch (err) {
           if (isAborted() || (err && err.name === 'AbortError')) break;
           failed++;
-        }
-        if (typeof options.onProgress === 'function' && !isAborted()) {
-          options.onProgress({ done: updated + failed, total: targets.length, updated, failed });
+        } finally {
+          if (typeof options.onProgress === 'function' && !isAborted()) {
+            options.onProgress({ done: updated + failed, total: targets.length, updated, failed });
+          }
         }
       }
     }
