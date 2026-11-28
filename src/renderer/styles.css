@@ -10866,6 +10866,9 @@ body:not(.perf) #np-queue-panel.open .np-queue-row {
   border: 3px solid rgba(255, 255, 255, 0.2);
   border-top-color: var(--md-sys-color-primary, #a881af);
   border-radius: 50%;
+  animation: none;
+}
+.mv-loading-overlay:not(.hidden) .mv-loading-spinner {
   animation: mvSpin 0.8s linear infinite;
 }
 @keyframes mvSpin {

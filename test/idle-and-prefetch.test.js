@@ -300,4 +300,109 @@ describe('P1 Idle CPU & Section 8.2 Search Prefetch', () => {
     assert.equal(abortedSignals.length, 1, 'in-flight prefetch must be aborted on new search');
     if (resolveSlow) resolveSlow({ json: async () => ({}) });
   });
+
+  test('applyI18n does not call storageSaveSync on unchanged lang re-scans and does not re-trigger MutationObserver', async () => {
+    const i18nCode = extractSlice(
+      appSrc,
+      '  function collectI18n() {',
+      '  if (el.btnLyricsMode) {'
+    );
+
+    let storageSaveCalls = 0;
+    let collectCalls = 0;
+    let observerInstance = null;
+    let takeRecordsCalls = 0;
+    const storage = new Map([['eclipse_ui_lang', 'vi']]);
+    const storageMap = { eclipse_ui_lang: 'vi' };
+
+    const makeNode = (text) => ({
+      nodeType: 1,
+      textContent: text,
+      children: [],
+      dataset: {},
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      setAttribute: () => {}
+    });
+    const nodes = [makeNode('Home'), makeNode('Search')];
+
+    class MockMutationObserver {
+      constructor(cb) {
+        this.cb = cb;
+        this.pending = [];
+        observerInstance = this;
+      }
+      observe() {}
+      takeRecords() {
+        takeRecordsCalls++;
+        const out = this.pending.splice(0);
+        return out;
+      }
+    }
+
+    const dictMap = new Map([['Home', 'Trang chủ'], ['Search', 'Tìm kiếm']]);
+    const ctx = vm.createContext({
+      AUTO_I18N_SELECTORS: '.nav-label',
+      TRANSLATION_LANGUAGES: [{ code: 'vi', flag: '🇻🇳', name: 'Tiếng Việt' }],
+      i18nSessionMap: new Map([['vi', dictMap]]),
+      loadCachedI18nDict: () => dictMap,
+      saveI18nCache: () => {},
+      syncDocumentDirection: () => {},
+      isDynamicNode: () => false,
+      initLibraryReordering: null,
+      state: { serverPort: 38472, serverToken: 'tok' },
+      localStorage: {
+        getItem: (k) => storage.get(k) ?? null,
+        setItem: (k, v) => storage.set(k, v)
+      },
+      window: {
+        __RIFF_STORAGE_MAP__: storageMap,
+        electronAPI: {
+          storageSaveSync: () => { storageSaveCalls++; }
+        }
+      },
+      document: {
+        body: {},
+        getElementById: () => null,
+        querySelectorAll: (sel) => (sel === '.nav-label' ? nodes : [])
+      },
+      MutationObserver: MockMutationObserver,
+      fetch: async () => ({ ok: true, json: async () => ({ success: true, translations: [] }) }),
+      setTimeout,
+      clearTimeout,
+      console
+    });
+
+    vm.runInContext(i18nCode, ctx);
+
+    // Wrap collectI18n to count calls
+    const origCollect = ctx.collectI18n;
+    ctx.collectI18n = () => { collectCalls++; return origCollect(); };
+
+    // Initial apply with unchanged lang ('vi' already in storageMap) -> 0 storageSaveSync calls
+    await ctx.applyI18n('vi');
+    assert.equal(storageSaveCalls, 0, 'must not call storageSaveSync when lang is unchanged');
+    assert.equal(nodes[0].textContent, 'Trang chủ');
+    assert.equal(nodes[1].textContent, 'Tìm kiếm');
+    assert.ok(takeRecordsCalls >= 1, 'must drain MutationObserver records after DOM writes');
+
+    // Repeated observer re-scan with unchanged lang -> 0 storageSaveSync, 0 collectI18n
+    collectCalls = 0;
+    await ctx.applyI18n('vi', { fromObserver: true });
+    assert.equal(storageSaveCalls, 0, 'must not call storageSaveSync on observer re-scan');
+    assert.equal(collectCalls, 0, 'must not re-run collectI18n when no untranslated elements exist');
+
+    // MutationObserver callback with no added Element nodes must not schedule applyI18n
+    let scheduled = false;
+    const origSetTimeout = ctx.setTimeout;
+    ctx.setTimeout = (fn, ms) => { scheduled = true; return origSetTimeout(fn, ms); };
+    observerInstance.cb([{ addedNodes: [{ nodeType: 3 }] }]);
+    assert.equal(scheduled, false, 'text-only mutations must not schedule applyI18n');
+
+    // Switching lang to 'en' -> calls storageSaveSync once
+    await ctx.applyI18n('en');
+    assert.equal(storageSaveCalls, 1, 'must call storageSaveSync once when lang actually changes');
+    await ctx.applyI18n('en', { fromObserver: true });
+    assert.equal(storageSaveCalls, 1, 'must not call storageSaveSync again when lang stays en');
+  });
 });
