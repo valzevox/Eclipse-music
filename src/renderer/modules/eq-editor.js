@@ -4,7 +4,7 @@
 let levelAvgDb = -120;
 function normalizeEnabled() { return localStorage.getItem('eclipse_audio_normalize') === '1'; }
 function resetLevelWatcher() { levelAvgDb = -120; if (audioEngine && audioEngine.setNormalizeGainDb) audioEngine.setNormalizeGainDb(0); }
-setInterval(() => {
+const levelWatcherTimer = setInterval(() => {
   const audio = typeof el !== 'undefined' ? el.nativeAudio : null;
   if (typeof audioEngine === 'undefined' || !audioEngine || !audioEngine.getLevelDb || !audio || audio.paused || typeof state === 'undefined' || !state.isPlaying) return;
   const db = audioEngine.getLevelDb();
@@ -18,6 +18,9 @@ setInterval(() => {
     resetLevelWatcher();
   }
 }, 100);
+if (levelWatcherTimer && typeof levelWatcherTimer.unref === 'function') {
+  levelWatcherTimer.unref();
+}
 
 function initAudioContext() {
   audioEngine.init(el.nativeAudio);
@@ -90,6 +93,10 @@ function renderPresets() {
   all.forEach(p => {
     const chip = document.createElement('div');
     chip.className = 'preset-chip';
+    chip.setAttribute('role', 'button');
+    chip.setAttribute('tabindex', '0');
+    chip.setAttribute('aria-pressed', state.activePresetId === p.id ? 'true' : 'false');
+    chip.setAttribute('aria-label', `Audio preset ${p.name}`);
     if (state.activePresetId === p.id) chip.classList.add('active');
 
     const isCustom = p.id.startsWith('custom_');
@@ -131,6 +138,13 @@ function renderPresets() {
       applyPreset(p);
     });
 
+    chip.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        applyPreset(p);
+      }
+    });
+
     el.presetsContainer.appendChild(chip);
   });
   updatePresetsFade();
@@ -141,7 +155,7 @@ function updateFade(targetEl) {
   targetEl.classList.toggle('fade-top', targetEl.scrollTop > 4);
   targetEl.classList.toggle('fade-bottom', targetEl.scrollTop + targetEl.clientHeight < targetEl.scrollHeight - 4);
 }
-window.updateFade = updateFade;
+if (typeof window !== 'undefined') window.updateFade = updateFade;
 
 function updatePresetsFade() {
   updateFade(document.getElementById('presets-container'));
@@ -266,36 +280,49 @@ function init10BandEqUI() {
     input.max = '12';
     input.step = '1';
     input.value = String(initialVal);
+    input.setAttribute('aria-label', `${freqLabel} equalizer band`);
+    input.setAttribute('aria-valuemin', '-12');
+    input.setAttribute('aria-valuemax', '12');
+    input.setAttribute('aria-valuenow', String(initialVal));
+    input.setAttribute('aria-valuetext', `${initialVal > 0 ? '+' : ''}${initialVal} dB`);
     sliderBox.appendChild(input);
 
     const freqSpan = document.createElement('span');
     freqSpan.className = 'eq-band-freq';
     freqSpan.textContent = freqLabel;
 
-    input.addEventListener('input', (e) => {
+    const setBandValue = (val) => {
+      const clamped = Math.max(-12, Math.min(12, Math.round(val)));
       initAudioContext();
-      const val = parseInt(e.target.value, 10);
       if (!Array.isArray(state.audioSettings.eqBands)) {
         state.audioSettings.eqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
       }
-      state.audioSettings.eqBands[i] = val;
-      valSpan.textContent = `${val > 0 ? '+' : ''}${val} dB`;
+      state.audioSettings.eqBands[i] = clamped;
+      input.value = String(clamped);
+      input.setAttribute('aria-valuenow', String(clamped));
+      input.setAttribute('aria-valuetext', `${clamped > 0 ? '+' : ''}${clamped} dB`);
+      valSpan.textContent = `${clamped > 0 ? '+' : ''}${clamped} dB`;
+      updateHueSegments(col, clamped, -12, 12);
       state.activePresetId = null;
       applyAudioSettings();
       renderPresets();
+    };
+
+    updateHueSegments(col, initialVal, -12, 12);
+
+    input.addEventListener('input', (e) => {
+      setBandValue(parseInt(e.target.value, 10));
     });
 
     input.addEventListener('dblclick', () => {
-      initAudioContext();
-      input.value = '0';
-      if (!Array.isArray(state.audioSettings.eqBands)) {
-        state.audioSettings.eqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+      setBandValue(0);
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === '0' || e.key === 'Home' || e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        setBandValue(0);
       }
-      state.audioSettings.eqBands[i] = 0;
-      valSpan.textContent = '0 dB';
-      state.activePresetId = null;
-      applyAudioSettings();
-      renderPresets();
     });
 
     col.appendChild(valSpan);
@@ -305,18 +332,325 @@ function init10BandEqUI() {
   });
 
   if (el.btnResetEqBands) {
+    el.btnResetEqBands.setAttribute('aria-label', 'Reset 10-band equalizer');
     el.btnResetEqBands.addEventListener('click', () => {
       initAudioContext();
       state.audioSettings.eqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
       const inputs = el.eqBands.querySelectorAll('.eq-band-range');
       const valLabels = el.eqBands.querySelectorAll('.eq-band-val');
+      const cols = el.eqBands.querySelectorAll('.eq-band');
       inputs.forEach((input, i) => {
         input.value = '0';
+        input.setAttribute('aria-valuenow', '0');
+        input.setAttribute('aria-valuetext', '0 dB');
         if (valLabels[i]) valLabels[i].textContent = '0 dB';
+        if (cols[i]) updateHueSegments(cols[i], 0, -12, 12);
       });
       state.activePresetId = null;
       applyAudioSettings();
       renderPresets();
     });
   }
+}
+
+// --- Section 8.3: Audio Editor UI Controls (Speed/Pitch Link, Ruler Ticks, Hue Segments, Connected Toggle, Offline Render, Reset & Reopen) ---
+
+const DEFAULT_EDITOR_AUDIO_SETTINGS = {
+  speed: 1.0,
+  speedPitch: 1.0,
+  pitch: 0,
+  reverb: 0,
+  distortion: 0,
+  volume: 1.0,
+  echo: 0,
+  eq: { low: 0, mid: 0, high: 0 },
+  eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+};
+
+let isSpeedLinkedToPitch = false;
+let offlineRenderState = { status: 'idle', progress: 0, error: null };
+
+function clampNumber(val, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, n));
+}
+
+function getHueSegmentColor(value, min = -12, max = 12) {
+  const span = max - min || 1;
+  const ratio = clampNumber((value - min) / span, 0, 1);
+  // Dark Neon Glassmorphism palette: deep violet (265deg) -> electric cyan (190deg) -> neon magenta (315deg)
+  const hue = Math.round(265 - (ratio - 0.5) * 110);
+  const intensity = Math.round(Math.abs(ratio - 0.5) * 200);
+  return { hue, intensity, css: `hsl(${hue}, 88%, ${58 + Math.round(intensity * 0.12)}%)` };
+}
+
+function updateHueSegments(targetEl, value, min = -12, max = 12) {
+  if (!targetEl || !targetEl.style) return null;
+  const seg = getHueSegmentColor(value, min, max);
+  if (typeof targetEl.style.setProperty === 'function') {
+    targetEl.style.setProperty('--eq-hue', String(seg.hue));
+    targetEl.style.setProperty('--eq-intensity', `${seg.intensity}%`);
+    targetEl.style.setProperty('--eq-accent', seg.css);
+  }
+  if (targetEl.dataset) {
+    targetEl.dataset.hueSegment = String(seg.hue);
+  }
+  return seg;
+}
+
+function buildRulerTicks(container, options = {}) {
+  if (!container) return [];
+  const count = Math.max(3, options.count || 11);
+  const majorEvery = Math.max(1, options.majorEvery || 5);
+  const min = options.min ?? 0;
+  const max = options.max ?? 100;
+  container.innerHTML = '';
+  container.setAttribute('aria-hidden', 'true');
+  const ticks = [];
+  for (let i = 0; i < count; i++) {
+    const tick = document.createElement('span');
+    const isMajor = i % majorEvery === 0 || i === count - 1;
+    tick.className = isMajor ? 'eq-ruler-tick is-major' : 'eq-ruler-tick';
+    const ratio = count > 1 ? i / (count - 1) : 0;
+    const val = min + (max - min) * ratio;
+    if (tick.dataset) tick.dataset.tickValue = String(Number(val.toFixed(2)));
+    container.appendChild(tick);
+    ticks.push(tick);
+  }
+  return ticks;
+}
+
+function getSpeedPitchLinked() {
+  return isSpeedLinkedToPitch;
+}
+
+function toggleSpeedPitchLink(forceState) {
+  isSpeedLinkedToPitch = typeof forceState === 'boolean' ? forceState : !isSpeedLinkedToPitch;
+  if (typeof state !== 'undefined' && state.audioSettings) {
+    state.audioSettings.isSpeedLinkedToPitch = isSpeedLinkedToPitch;
+  }
+  const btn = (typeof el !== 'undefined' && el.btnLinkSpeedPitch) ||
+    (typeof document !== 'undefined' ? document.getElementById('btn-link-speed-pitch') : null);
+  if (btn) {
+    btn.classList.toggle('active', isSpeedLinkedToPitch);
+    btn.setAttribute('aria-pressed', isSpeedLinkedToPitch ? 'true' : 'false');
+    btn.setAttribute('aria-label', isSpeedLinkedToPitch ? 'Unlink speed and pitch' : 'Link speed and pitch');
+  }
+  return isSpeedLinkedToPitch;
+}
+
+function setEditorSpeed(rawSpeed) {
+  const speed = Number(clampNumber(rawSpeed, 0.5, 2.0).toFixed(2));
+  if (typeof state !== 'undefined' && state.audioSettings) {
+    if (isSpeedLinkedToPitch) {
+      state.audioSettings.speedPitch = speed;
+      state.audioSettings.speed = 1.0;
+      const semitones = Math.round(12 * Math.log2(speed));
+      state.audioSettings.pitch = clampNumber(semitones, -12, 12);
+    } else {
+      state.audioSettings.speed = speed;
+      state.audioSettings.speedPitch = 1.0;
+    }
+    state.activePresetId = null;
+  }
+  if (typeof el !== 'undefined') {
+    if (el.sliderSpeed) {
+      el.sliderSpeed.value = String(isSpeedLinkedToPitch ? 1.0 : speed);
+      el.sliderSpeed.setAttribute('aria-valuenow', String(isSpeedLinkedToPitch ? 1.0 : speed));
+    }
+    if (el.valSpeed) el.valSpeed.textContent = `${(isSpeedLinkedToPitch ? 1.0 : speed).toFixed(2)}x`;
+    if (el.sliderSpeedPitch) {
+      el.sliderSpeedPitch.value = String(isSpeedLinkedToPitch ? speed : 1.0);
+      el.sliderSpeedPitch.setAttribute('aria-valuenow', String(isSpeedLinkedToPitch ? speed : 1.0));
+    }
+    if (el.valSpeedPitch) el.valSpeedPitch.textContent = `${(isSpeedLinkedToPitch ? speed : 1.0).toFixed(2)}x`;
+    if (isSpeedLinkedToPitch && typeof state !== 'undefined' && state.audioSettings) {
+      const p = state.audioSettings.pitch;
+      if (el.sliderPitch) {
+        el.sliderPitch.value = String(p);
+        el.sliderPitch.setAttribute('aria-valuenow', String(p));
+      }
+      if (el.valPitch) el.valPitch.textContent = `${p > 0 ? '+' : ''}${p} st`;
+    }
+  }
+  if (typeof applyAudioSettings === 'function' && typeof audioEngine !== 'undefined') applyAudioSettings();
+  if (typeof renderPresets === 'function' && typeof defaultPresets !== 'undefined') renderPresets();
+  return speed;
+}
+
+function setEditorPitch(rawPitch) {
+  const pitch = Math.round(clampNumber(rawPitch, -12, 12));
+  if (typeof state !== 'undefined' && state.audioSettings) {
+    state.audioSettings.pitch = pitch;
+    if (isSpeedLinkedToPitch) {
+      const linkedRate = Number(clampNumber(Math.pow(2, pitch / 12), 0.5, 2.0).toFixed(2));
+      state.audioSettings.speedPitch = linkedRate;
+      state.audioSettings.speed = 1.0;
+    }
+    state.activePresetId = null;
+  }
+  if (typeof el !== 'undefined') {
+    if (el.sliderPitch) {
+      el.sliderPitch.value = String(pitch);
+      el.sliderPitch.setAttribute('aria-valuenow', String(pitch));
+      el.sliderPitch.setAttribute('aria-valuetext', `${pitch > 0 ? '+' : ''}${pitch} semitones`);
+    }
+    if (el.valPitch) el.valPitch.textContent = `${pitch > 0 ? '+' : ''}${pitch} st`;
+    if (isSpeedLinkedToPitch && typeof state !== 'undefined' && state.audioSettings) {
+      const rate = state.audioSettings.speedPitch;
+      if (el.sliderSpeedPitch) el.sliderSpeedPitch.value = String(rate);
+      if (el.valSpeedPitch) el.valSpeedPitch.textContent = `${rate.toFixed(2)}x`;
+    }
+  }
+  if (typeof applyAudioSettings === 'function' && typeof audioEngine !== 'undefined') applyAudioSettings();
+  if (typeof renderPresets === 'function' && typeof defaultPresets !== 'undefined') renderPresets();
+  return pitch;
+}
+
+function setOfflineRenderState(status, progress = 0, error = null) {
+  const allowed = ['idle', 'rendering', 'done', 'error'];
+  const nextStatus = allowed.includes(status) ? status : 'idle';
+  offlineRenderState = {
+    status: nextStatus,
+    progress: clampNumber(progress, 0, 100),
+    error: error ? String(error) : null
+  };
+  if (typeof document !== 'undefined') {
+    const btn = document.getElementById('btn-offline-render');
+    const statusEl = document.getElementById('offline-render-status');
+    if (btn) {
+      btn.disabled = nextStatus === 'rendering';
+      btn.setAttribute('aria-busy', nextStatus === 'rendering' ? 'true' : 'false');
+      btn.classList.toggle('is-rendering', nextStatus === 'rendering');
+    }
+    if (statusEl) {
+      statusEl.dataset.renderStatus = nextStatus;
+      statusEl.textContent = nextStatus === 'rendering'
+        ? `Rendering ${Math.round(offlineRenderState.progress)}%`
+        : nextStatus === 'done'
+          ? 'Render complete'
+          : nextStatus === 'error'
+            ? (offlineRenderState.error || 'Render failed')
+            : 'Ready';
+    }
+  }
+  return { ...offlineRenderState };
+}
+
+function getOfflineRenderState() {
+  return { ...offlineRenderState };
+}
+
+function resetAudioPreset() {
+  isSpeedLinkedToPitch = false;
+  if (typeof state !== 'undefined') {
+    state.activePresetId = 'p_default';
+    state.audioSettings = {
+      ...DEFAULT_EDITOR_AUDIO_SETTINGS,
+      eq: { ...DEFAULT_EDITOR_AUDIO_SETTINGS.eq },
+      eqBands: [...DEFAULT_EDITOR_AUDIO_SETTINGS.eqBands],
+      isSpeedLinkedToPitch: false
+    };
+  }
+  toggleSpeedPitchLink(false);
+  if (typeof syncSettingsSlidersToState === 'function') syncSettingsSlidersToState();
+  if (typeof el !== 'undefined' && el.eqBands) {
+    const inputs = el.eqBands.querySelectorAll('.eq-band-range');
+    const valLabels = el.eqBands.querySelectorAll('.eq-band-val');
+    const cols = el.eqBands.querySelectorAll('.eq-band');
+    inputs.forEach((input, idx) => {
+      input.value = '0';
+      input.setAttribute('aria-valuenow', '0');
+      input.setAttribute('aria-valuetext', '0 dB');
+      if (valLabels[idx]) valLabels[idx].textContent = '0 dB';
+      if (cols[idx]) updateHueSegments(cols[idx], 0, -12, 12);
+    });
+  }
+  if (typeof applyAudioSettings === 'function' && typeof audioEngine !== 'undefined') applyAudioSettings();
+  if (typeof renderPresets === 'function' && typeof defaultPresets !== 'undefined') renderPresets();
+  return typeof state !== 'undefined' ? state.audioSettings : null;
+}
+
+function toggleConnectedAudioEditor(open) {
+  if (typeof document === 'undefined') return false;
+  const modal = (typeof el !== 'undefined' && el.audioSettingsModal) || document.getElementById('audio-settings-modal');
+  const card = document.querySelector('.audio-menu-card') || (modal ? modal.querySelector('.audio-menu-card') : null);
+  const playbar = document.getElementById('playbar');
+  const btnOpen = (typeof el !== 'undefined' && el.btnOpenSettings) || document.getElementById('btn-open-settings');
+
+  const currentlyOpen = Boolean(
+    (card && card.classList.contains('connected-editor')) ||
+    (modal && !modal.classList.contains('hidden'))
+  );
+  const shouldOpen = typeof open === 'boolean' ? open : !currentlyOpen;
+
+  if (shouldOpen) {
+    if (card && playbar && playbar.parentNode) {
+      card.classList.remove('connected-closing');
+      card.classList.add('connected-editor');
+      card.setAttribute('aria-hidden', 'false');
+      playbar.parentNode.insertBefore(card, playbar);
+    } else if (modal) {
+      modal.classList.remove('hidden');
+      modal.setAttribute('aria-hidden', 'false');
+    }
+    if (btnOpen) btnOpen.setAttribute('aria-expanded', 'true');
+  } else {
+    if (card && card.classList.contains('connected-editor')) {
+      card.classList.remove('connected-editor', 'connected-closing');
+      card.setAttribute('aria-hidden', 'true');
+      if (modal && card.parentElement !== modal) modal.appendChild(card);
+    }
+    if (modal) {
+      modal.classList.add('hidden');
+      modal.setAttribute('aria-hidden', 'true');
+    }
+    if (btnOpen) btnOpen.setAttribute('aria-expanded', 'false');
+  }
+  return shouldOpen;
+}
+
+function reopenAudioEditor() {
+  toggleConnectedAudioEditor(false);
+  const opened = toggleConnectedAudioEditor(true);
+  if (typeof syncSettingsSlidersToState === 'function') syncSettingsSlidersToState();
+  if (typeof renderPresets === 'function' && typeof defaultPresets !== 'undefined') renderPresets();
+  return opened;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    normalizeEnabled,
+    resetLevelWatcher,
+    initAudioContext,
+    updateHqRouting,
+    persistSoundSettings,
+    applyHqSettings,
+    applyAudioSettings,
+    getAllPresets,
+    renderPresets,
+    updateFade,
+    updatePresetsFade,
+    tweenSettings,
+    applyPreset,
+    saveCustomPreset,
+    openRenamePresetModal,
+    renameCustomPreset,
+    deleteCustomPreset,
+    openDeletePresetConfirm,
+    init10BandEqUI,
+    getHueSegmentColor,
+    updateHueSegments,
+    buildRulerTicks,
+    getSpeedPitchLinked,
+    toggleSpeedPitchLink,
+    setEditorSpeed,
+    setEditorPitch,
+    setOfflineRenderState,
+    getOfflineRenderState,
+    resetAudioPreset,
+    toggleConnectedAudioEditor,
+    reopenAudioEditor
+  };
 }
