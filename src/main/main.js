@@ -52,6 +52,13 @@ const { BrowserLoginService } = require('./browser-login/browser-login-service')
 const { createBrowserExtensionManager } = require('./browser-login/browser-extension-manager');
 const { BrowserLoginTarget } = require('./browser-login/browser-login-targets');
 const { ExternalSessionService } = require('./browser-login/external-session-service');
+const {
+  getGoogleAuthUserAgent,
+  isGoogleAuthUrl,
+  installGoogleAuthSessionHooks,
+  attachGoogleAuthCompatibility,
+  buildExternalCdpCompatCommands
+} = require('./google-auth-compat');
 const mainTempCookieMgr = getTempCookieManager(DATA_DIR);
 try {
   mainTempCookieMgr.sweepStaleCookieJars();
@@ -2549,6 +2556,8 @@ ipcMain.on('window-minimize', () => {
           return new Promise((resolve) => {
             let finished = false;
             let validating = false;
+            const configuredCdpTargets = new Set();
+            const COOKIE_CMD_ID = 1;
             const timeoutTimer = setTimeout(() => {
               finish(false, 'Login timed out after 120 seconds');
             }, 120000);
@@ -2581,14 +2590,27 @@ ipcMain.on('window-minimize', () => {
 
                 const WebSocket = require('ws');
                 const ws = new WebSocket(page.webSocketDebuggerUrl);
+                const targetKey = page.id || page.webSocketDebuggerUrl;
                 await new Promise((resWs, rejWs) => {
                   ws.addEventListener('open', () => {
-                    ws.send(JSON.stringify({ id: 1, method: 'Network.getAllCookies' }));
+                    if (!configuredCdpTargets.has(targetKey)) {
+                      configuredCdpTargets.add(targetKey);
+                      for (const cmd of buildExternalCdpCompatCommands({ startId: 100 })) {
+                        try { ws.send(JSON.stringify(cmd)); } catch (_) {}
+                      }
+                    }
+                    ws.send(JSON.stringify({ id: COOKIE_CMD_ID, method: 'Network.getAllCookies' }));
                   });
                   ws.addEventListener('message', async (msg) => {
+                    let data;
                     try {
-                      const data = JSON.parse(String(msg.data));
-                      if (data.id === 1 && data.result && Array.isArray(data.result.cookies)) {
+                      data = JSON.parse(String(msg.data));
+                    } catch (_) {
+                      return;
+                    }
+                    if (!data || data.id !== COOKIE_CMD_ID) return;
+                    try {
+                      if (data.result && Array.isArray(data.result.cookies)) {
                         const cookies = data.result.cookies;
                         const candidate = extractCandidateYtCookie(cookies);
                         if (candidate) {
@@ -2636,43 +2658,8 @@ ipcMain.on('window-minimize', () => {
           });
         }
 
-        const CLEAN_LOGIN_UA = process.platform === 'darwin'
-          ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:135.0) Gecko/20100101 Firefox/135.0'
-          : process.platform === 'win32'
-          ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0'
-          : 'Mozilla/5.0 (X11; Linux x86_64; rv:135.0) Gecko/20100101 Firefox/135.0';
-
-        function isYoutubeAuthUrl(value) {
-          try {
-            const parsed = new URL(value);
-            return parsed.protocol === 'https:' &&
-              (parsed.hostname === 'youtube.com' || parsed.hostname.endsWith('.youtube.com') ||
-                parsed.hostname === 'google.com' || parsed.hostname.endsWith('.google.com'));
-          } catch (_) {
-            return false;
-          }
-        }
-
-        let googleSessionHeadersHooked = false;
-        function ensureCleanGoogleSession(googleSession) {
-          googleSession.setUserAgent(CLEAN_LOGIN_UA);
-          if (googleSessionHeadersHooked) return;
-          googleSessionHeadersHooked = true;
-          try {
-            googleSession.webRequest.onBeforeSendHeaders((details, callback) => {
-              const headers = details.requestHeaders || {};
-              headers['User-Agent'] = CLEAN_LOGIN_UA;
-              for (const k of Object.keys(headers)) {
-                if (/^sec-ch-ua/i.test(k)) {
-                  delete headers[k];
-                }
-              }
-              callback({ requestHeaders: headers });
-            });
-          } catch (_) {}
-        }
-
-        ensureCleanGoogleSession(s);
+        const loginUa = getGoogleAuthUserAgent(process.platform);
+        installGoogleAuthSessionHooks(s);
         return new Promise((resolve) => {
           const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow;
           const win = new BrowserWindow({
@@ -2690,10 +2677,10 @@ ipcMain.on('window-minimize', () => {
               sandbox: true
             }
           });
-          win.webContents.setUserAgent(CLEAN_LOGIN_UA);
+          attachGoogleAuthCompatibility(win, { session: s });
           win.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
-            if (isYoutubeAuthUrl(targetUrl)) {
-              win.loadURL(targetUrl, { userAgent: CLEAN_LOGIN_UA }).catch(() => {});
+            if (isGoogleAuthUrl(targetUrl)) {
+              win.loadURL(targetUrl, { userAgent: loginUa }).catch(() => {});
               return { action: 'deny' };
             }
             shell.openExternal(targetUrl);
@@ -2854,10 +2841,9 @@ ipcMain.on('window-minimize', () => {
 
       function setupTray() {
         try {
-          const icoPath = path.join(__dirname, '../../assets', 'tray-icon.ico');
-          const pngPath = path.join(__dirname, '../../assets', 'tray-icon.png');
-          const fallbackPath = path.join(__dirname, '../../assets', 'icon.ico');
-          const targetPath = (process.platform === 'win32' && fs.existsSync(icoPath)) ? icoPath : (fs.existsSync(pngPath) ? pngPath : fallbackPath);
+          const icoPath = path.join(__dirname, '../../assets', 'icon.ico');
+          const pngPath = path.join(__dirname, '../../assets', 'icon.png');
+          const targetPath = (process.platform === 'win32' && fs.existsSync(icoPath)) ? icoPath : (fs.existsSync(pngPath) ? pngPath : icoPath);
           let trayIcon = nativeImage.createFromPath(targetPath);
           tray = new Tray(trayIcon);
           tray.setToolTip('Eclipse');

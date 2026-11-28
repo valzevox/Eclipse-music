@@ -247,176 +247,49 @@ async function resetTrackAudioSource(track) {
   }
 }
 
-// Top moment pin
-function getTopMomentsMap() {
-  try {
-    const legacyRaw = localStorage.getItem('eclipse_top_moments_v1');
-    const current = JSON.parse(localStorage.getItem('eclipse_top_moments') || '{}');
-    if (legacyRaw) {
-      const legacy = JSON.parse(legacyRaw);
-      if (legacy && typeof legacy === 'object') {
-        for (const [k, v] of Object.entries(legacy)) {
-          if (current[k] === undefined) current[k] = v;
-        }
-        localStorage.setItem('eclipse_top_moments', JSON.stringify(current));
-      }
-      localStorage.removeItem('eclipse_top_moments_v1');
-    }
-    return current;
-  } catch (_) {
-    return {};
-  }
-}
-
-function extractTopMomentValue(v) {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (Array.isArray(v) && v.length > 0 && typeof v[0]?.timeSec === 'number' && Number.isFinite(v[0].timeSec)) {
-    return v[0].timeSec;
-  }
-  return null;
-}
-
+// Top moment pin (delegated to EclipseTopMoments as single seekbar pin owner)
 function getTopMoment(track) {
   if (!track) return null;
-  const map = getTopMomentsMap();
-  if (typeof track === 'string' || typeof track === 'number') {
-    return extractTopMomentValue(map[String(track)]);
-  }
-  const cid = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(track) : '') || track.id;
-  if (cid) {
-    const v = extractTopMomentValue(map[cid]);
-    if (v !== null) return v;
-  }
-  if (track.id) {
-    const v = extractTopMomentValue(map[track.id]);
-    if (v !== null) return v;
-  }
-  const norm = (track.artist && track.title) ? `${track.artist.trim().toLowerCase()} - ${track.title.trim().toLowerCase()}` : '';
-  if (norm) {
-    const v = extractTopMomentValue(map[norm]);
-    if (v !== null) return v;
+  if (window.EclipseTopMoments && typeof window.EclipseTopMoments.getMoments === 'function') {
+    const list = window.EclipseTopMoments.getMoments(track);
+    return list.length > 0 ? list[0].timeSec : null;
   }
   return null;
 }
 
 function setTopMoment(track, timestamp) {
   if (!track || typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return;
-  const map = getTopMomentsMap();
-  const val = Math.max(0, Math.round(timestamp * 100) / 100);
-  const cid = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(track) : '') || track.id;
-  if (cid) map[cid] = val;
-  if (track.id) map[track.id] = val;
-  const norm = (track.artist && track.title) ? `${track.artist.trim().toLowerCase()} - ${track.title.trim().toLowerCase()}` : '';
-  if (norm) map[norm] = val;
-  localStorage.setItem('eclipse_top_moments', JSON.stringify(map));
+  if (window.EclipseTopMoments && typeof window.EclipseTopMoments.addMoment === 'function') {
+    window.EclipseTopMoments.addMoment(track, { timeSec: Math.max(0, timestamp), label: 'Top Moment' });
+  }
   updateTopMomentPin();
 }
 
 function removeTopMoment(track) {
   if (!track) return;
-  const map = getTopMomentsMap();
-  const cid = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(track) : '') || track.id;
-  if (cid) delete map[cid];
-  if (track.id) delete map[track.id];
-  const norm = (track.artist && track.title) ? `${track.artist.trim().toLowerCase()} - ${track.title.trim().toLowerCase()}` : '';
-  if (norm) delete map[norm];
-  localStorage.setItem('eclipse_top_moments', JSON.stringify(map));
+  if (window.EclipseTopMoments && typeof window.EclipseTopMoments.clearMoments === 'function') {
+    window.EclipseTopMoments.clearMoments(track);
+  }
   updateTopMomentPin();
 }
 
-function getTopMomentIconHtml() {
-  const iconType = localStorage.getItem('eclipse_top_moment_icon') || 'heart';
-  if (iconType === 'minecraft') {
-    const mcSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" shape-rendering="crispEdges" width="18" height="18" style="display:block;image-rendering:pixelated;"><rect x="2" y="0" width="1" height="1" fill="#000000"/><rect x="3" y="0" width="1" height="1" fill="#000000"/><rect x="5" y="0" width="1" height="1" fill="#000000"/><rect x="6" y="0" width="1" height="1" fill="#000000"/><rect x="1" y="1" width="1" height="1" fill="#000000"/><rect x="2" y="1" width="1" height="1" fill="#ff1313"/><rect x="3" y="1" width="1" height="1" fill="#ff1313"/><rect x="4" y="1" width="1" height="1" fill="#000000"/><rect x="5" y="1" width="1" height="1" fill="#ff1313"/><rect x="6" y="1" width="1" height="1" fill="#ff1313"/><rect x="7" y="1" width="1" height="1" fill="#000000"/><rect x="0" y="2" width="1" height="1" fill="#000000"/><rect x="1" y="2" width="1" height="1" fill="#ff1313"/><rect x="2" y="2" width="1" height="1" fill="#ffc8c8"/><rect x="3" y="2" width="1" height="1" fill="#ff1313"/><rect x="4" y="2" width="1" height="1" fill="#ff1313"/><rect x="5" y="2" width="1" height="1" fill="#ff1313"/><rect x="6" y="2" width="1" height="1" fill="#ff1313"/><rect x="7" y="2" width="1" height="1" fill="#ff1313"/><rect x="8" y="2" width="1" height="1" fill="#000000"/><rect x="0" y="3" width="1" height="1" fill="#000000"/><rect x="1" y="3" width="1" height="1" fill="#ff1313"/><rect x="2" y="3" width="1" height="1" fill="#ff1313"/><rect x="3" y="3" width="1" height="1" fill="#ff1313"/><rect x="4" y="3" width="1" height="1" fill="#ff1313"/><rect x="5" y="3" width="1" height="1" fill="#ff1313"/><rect x="6" y="3" width="1" height="1" fill="#ff1313"/><rect x="7" y="3" width="1" height="1" fill="#ff1313"/><rect x="8" y="3" width="1" height="1" fill="#000000"/><rect x="0" y="4" width="1" height="1" fill="#000000"/><rect x="1" y="4" width="1" height="1" fill="#bb1313"/><rect x="2" y="4" width="1" height="1" fill="#ff1313"/><rect x="3" y="4" width="1" height="1" fill="#ff1313"/><rect x="4" y="4" width="1" height="1" fill="#ff1313"/><rect x="5" y="4" width="1" height="1" fill="#ff1313"/><rect x="6" y="4" width="1" height="1" fill="#ff1313"/><rect x="7" y="4" width="1" height="1" fill="#bb1313"/><rect x="8" y="4" width="1" height="1" fill="#000000"/><rect x="1" y="5" width="1" height="1" fill="#000000"/><rect x="2" y="5" width="1" height="1" fill="#bb1313"/><rect x="3" y="5" width="1" height="1" fill="#ff1313"/><rect x="4" y="5" width="1" height="1" fill="#ff1313"/><rect x="5" y="5" width="1" height="1" fill="#ff1313"/><rect x="6" y="5" width="1" height="1" fill="#bb1313"/><rect x="7" y="5" width="1" height="1" fill="#000000"/><rect x="2" y="6" width="1" height="1" fill="#000000"/><rect x="3" y="6" width="1" height="1" fill="#bb1313"/><rect x="4" y="6" width="1" height="1" fill="#ff1313"/><rect x="5" y="6" width="1" height="1" fill="#bb1313"/><rect x="6" y="6" width="1" height="1" fill="#000000"/><rect x="3" y="7" width="1" height="1" fill="#000000"/><rect x="4" y="7" width="1" height="1" fill="#bb1313"/><rect x="5" y="7" width="1" height="1" fill="#000000"/><rect x="4" y="8" width="1" height="1" fill="#000000"/></svg>';
-    return `<div class="top-moment-inner top-moment-mc" style="width:18px;height:18px;position:relative;background:none !important;border-radius:0 !important;mask:none !important;-webkit-mask:none !important;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.5));">
-      <div style="position:absolute;inset:0;opacity:0.42;pointer-events:none;">${mcSvg}</div>
-      <div style="position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--fill-pct, 0%)) 0 0);pointer-events:none;">${mcSvg}</div>
-    </div>`;
-  }
-  let maskUrl = '';
-  if (iconType === 'honey') {
-    maskUrl = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" stroke="#000" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M12 3.5c-.38 0-.73.16-1 .44L6.44 8.7C4.9 10.3 4 12.44 4 14.7 4 19.12 7.58 22.7 12 22.7s8-3.58 8-8c0-2.26-.9-4.4-2.44-6l-4.56-4.76c-.27-.28-.62-.44-1-.44z"/></svg>');
-  } else if (iconType === 'star') {
-    maskUrl = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" stroke="#000" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="m12 17.27 4.15 2.51c.76.46 1.69-.22 1.49-1.08l-1.1-4.73 3.67-3.18c.67-.58.31-1.68-.57-1.75l-4.83-.41-1.89-4.46c-.34-.81-1.5-.81-1.84 0L9.19 8.63l-4.83.41c-.88.07-1.24 1.17-.57 1.75l3.67 3.18-1.1 4.73c-.2.86.73 1.54 1.49 1.08l4.15-2.5z"/></svg>');
-  } else if (iconType === 'fire') {
-    maskUrl = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" stroke="#000" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" d="M13.5 1.5s.74 2.3.74 4.17c0 1.8-.9 3.25-2.7 3.25-1.8 0-3.15-1.45-3.15-3.25l.03-.31C6.2 7.36 5 9.8 5 13c0 4.1 3.13 7.5 7 7.5s7-3.4 7-7.5c0-4.7-2.25-8.9-5.5-11.5z"/></svg>');
-  } else {
-    maskUrl = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" stroke="#000" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" d="M12 20.4c-.38 0-.74-.15-1.02-.42-1.3-1.18-2.61-2.29-3.8-3.32C4.1 14.01 2 11.75 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.25-2.1 5.51-5.18 8.16-1.19 1.03-2.5 2.14-3.8 3.32-.28.27-.64.42-1.02.42z"/></svg>');
-  }
-  return `<div class="top-moment-inner" style="-webkit-mask-image: url('${maskUrl}'); mask-image: url('${maskUrl}'); border-radius: 6px;"></div>`;
-}
-
 function updateTopMomentPin() {
-  const track = state.currentTrack;
-  if (!track) return;
-  const momentTime = getTopMoment(track);
-  const dur = typeof getReliableTrackDuration === 'function' ? getReliableTrackDuration() : (track.duration || 0);
-
-  ['scrubber-track', 'tvk-scrubber-track'].forEach(containerId => {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    let pin = container.querySelector('.top-moment-pin');
-    if (momentTime === null || dur <= 0 || momentTime > dur) {
-      if (pin) {
-        pin.classList.remove('visible');
-        setTimeout(() => { if (pin && !pin.classList.contains('visible')) pin.style.display = 'none'; }, 240);
-      }
-      return;
-    }
-    const isNewPin = !pin;
-    if (!pin) {
-      pin = document.createElement('div');
-      pin.className = 'top-moment-pin';
-      pin.id = containerId === 'scrubber-track' ? 'top-moment-pin' : 'tvk-top-moment-pin';
-      container.appendChild(pin);
-    }
-
-    const currentIconType = localStorage.getItem('eclipse_top_moment_icon') || 'heart';
-    if (!pin.firstElementChild || pin.dataset.iconType !== currentIconType) {
-      pin.innerHTML = getTopMomentIconHtml();
-      pin.dataset.iconType = currentIconType;
-    }
-
-    const ratio = Math.max(0, Math.min(1, momentTime / dur));
-    let targetLeft = '';
-    if (containerId === 'tvk-scrubber-track') {
-      const rowW = container.clientWidth || (typeof cachedTvkProgWidth !== 'undefined' ? cachedTvkProgWidth : 240);
-      const pad = 10;
-      const px = pad + ratio * Math.max(0, rowW - 2 * pad);
-      targetLeft = px + 'px';
-    } else {
-      targetLeft = `calc(5.5px + (100% - 11px) * ${ratio.toFixed(4)})`;
-    }
-
-    const wasVisible = !isNewPin && pin.classList.contains('visible');
-    pin.style.display = 'flex';
-
-    if (!wasVisible) {
-      pin.style.transition = 'none';
-      pin.style.left = targetLeft;
-      void pin.offsetWidth;
-      pin.style.transition = '';
-      requestAnimationFrame(() => pin.classList.add('visible'));
-    } else {
-      pin.classList.add('visible');
-      pin.style.left = targetLeft;
-    }
-
-    pin.title = `${typeof t === 'function' ? t('Top moment') : 'Top moment'}: ${formatDuration(momentTime)} (click to jump, right click to remove)`;
-
-    pin.onclick = (e) => {
-      e.stopPropagation();
-      if (el.nativeAudio && Number.isFinite(momentTime)) {
+  const track = typeof state !== 'undefined' ? state.currentTrack : null;
+  const dur = typeof getReliableTrackDuration === 'function'
+    ? getReliableTrackDuration()
+    : (track && Number.isFinite(track.duration) ? track.duration : 0);
+  if (window.EclipseTopMoments && typeof window.EclipseTopMoments.renderAllMarkers === 'function') {
+    window.EclipseTopMoments.renderAllMarkers(track, dur, (momentTime) => {
+      if (typeof el !== 'undefined' && el.nativeAudio && Number.isFinite(momentTime)) {
         el.nativeAudio.currentTime = momentTime;
         if (typeof updateMediaPositionState === 'function') updateMediaPositionState();
       }
-    };
-    pin.oncontextmenu = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      removeTopMoment(track);
-      showToast(typeof t === 'function' ? t('Top moment removed') : 'Top moment removed');
-    };
+    });
+    return;
+  }
+  ['scrubber-track', 'tvk-scrubber-track'].forEach((containerId) => {
+    const container = document.getElementById(containerId);
+    if (container) container.querySelectorAll('.top-moment-pin, .eclipse-top-moment-pin').forEach((n) => n.remove());
   });
 }
 

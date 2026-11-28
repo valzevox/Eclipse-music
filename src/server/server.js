@@ -8024,10 +8024,15 @@ async function handleLyrics(req, res, title, artist, allowOnline = true, source 
     const effArtist = cleanArtist || artist;
 
     let customPath = getCustomLyricsPath(effTitle, effArtist);
-    if (!fs.existsSync(customPath) && /^[\x00-\x7F]*$/.test((title || '') + (artist || ''))) {
-      const legacyPath = legacyCustomLyricsPath(title, artist);
-      if (fs.existsSync(legacyPath)) {
-        customPath = legacyPath;
+    if (!fs.existsSync(customPath)) {
+      const rawCustomPath = getCustomLyricsPath(title, artist);
+      if (fs.existsSync(rawCustomPath)) {
+        customPath = rawCustomPath;
+      } else if (/^[\x00-\x7F]*$/.test((title || '') + (artist || ''))) {
+        const legacyPath = legacyCustomLyricsPath(title, artist);
+        if (fs.existsSync(legacyPath)) {
+          customPath = legacyPath;
+        }
       }
     }
 
@@ -8310,7 +8315,22 @@ async function handleSaveCustomLyrics(req, res, title, artist) {
         return res.end(JSON.stringify({ success: false, error: 'No lyrics provided' }));
       }
 
-      const customPath = getCustomLyricsPath(title, artist);
+      const cleanTitle = (title || '')
+        .replace(/\|.*$/g, '')
+        .replace(/\s*-\s*Official.*$/i, '')
+        .replace(/\s*\(Official.*?\)/gi, '')
+        .replace(/\s*\[Official.*?\]/gi, '')
+        .replace(/\s*[\(\[](?:audio|mv|video|lyrics?|visualizer|album|thanh sắc)[\)\]]/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const cleanArtist = (artist || '')
+        .replace(/\s*-\s*Topic$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const effTitle = cleanTitle || title;
+      const effArtist = cleanArtist || artist;
+
+      const customPath = getCustomLyricsPath(effTitle, effArtist);
       await fs.promises.writeFile(customPath, lyrics, 'utf-8');
 
       lyricsCache.clear();
@@ -11383,7 +11403,59 @@ const server = http.createServer(async (req, res) => {
       }
       try {
         const trackSourceStore = require('./track-source-store');
+        const prevSaved = trackSourceStore.getSavedTrackSource(artist, title);
         const data = await trackSourceStore.resetTrackSource(artist, title);
+
+        const cleanArtist = stripYoutubeTopic(artist).toLowerCase().trim();
+        const cleanTitle = title.toLowerCase().trim();
+        const metaCacheId = getMetaCacheId(artist, title);
+        const candidateIds = new Set();
+        for (const rawId of [
+          payload.sourceId,
+          payload.trackId,
+          payload.cleanId,
+          prevSaved && prevSaved.selectedSource && prevSaved.selectedSource.sourceId,
+          metaCacheId
+        ]) {
+          if (typeof rawId === 'string' && rawId.trim()) {
+            const trimmed = rawId.trim();
+            candidateIds.add(trimmed.toLowerCase());
+            const cleaned = cleanTrackId(trimmed);
+            if (cleaned) candidateIds.add(cleaned.toLowerCase());
+          }
+        }
+
+        for (const [k, v] of Array.from(streamUrlCache.entries())) {
+          const kl = String(k).toLowerCase();
+          let shouldEvict = false;
+          if (cleanArtist && cleanTitle) {
+            if (kl.includes(`${cleanArtist}_${cleanTitle}`) || kl.includes(`${cleanArtist}::${cleanTitle}`) || (kl.includes(cleanArtist) && kl.includes(cleanTitle))) {
+              shouldEvict = true;
+            }
+          } else if (cleanTitle && kl.includes(cleanTitle)) {
+            shouldEvict = true;
+          } else if (cleanArtist && kl.includes(cleanArtist)) {
+            shouldEvict = true;
+          }
+          if (!shouldEvict) {
+            for (const id of candidateIds) {
+              if (kl === id || kl.startsWith(id + '_') || kl.includes(id)) {
+                shouldEvict = true;
+                break;
+              }
+            }
+          }
+          if (!shouldEvict && v && v.data) {
+            const resolvedId = typeof v.data.resolvedId === 'string' ? v.data.resolvedId.toLowerCase() : '';
+            if (resolvedId && candidateIds.has(resolvedId)) {
+              shouldEvict = true;
+            }
+          }
+          if (shouldEvict) {
+            streamUrlCache.delete(k);
+          }
+        }
+
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ success: true, data }));
       } catch (e) {
@@ -12896,7 +12968,7 @@ async function handleInterceptCookie(req, res, deps = {}) {
   
 function stopServer() { return new Promise((resolve) => { if (!server || !server.listening) return resolve(); server.close(() => resolve()); }); }
 
-module.exports = { stopServer, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, verifyStreamPlayable, fetchDirectYoutubeStreamServer };
+module.exports = { stopServer, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, verifyStreamPlayable, fetchDirectYoutubeStreamServer };
 
 if (require.main === module) {
   startServer();

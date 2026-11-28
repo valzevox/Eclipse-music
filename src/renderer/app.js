@@ -2162,6 +2162,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.setPlatform = setPlatform;
   window.getTrackLyricsOffsetSec = getTrackLyricsOffsetSec;
   window.syncLyricsOffsetUI = syncLyricsOffsetUI;
+  window.syncLyricsSourceUI = syncLyricsSourceUI;
   window.openDownloadModal = openDownloadModal;
   window.openDownloadAllModal = openDownloadAllModal;
   window.getTrackNormalizedKey = getTrackNormalizedKey;
@@ -3274,6 +3275,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     }, 40000);
 
     state.currentTrack = track;
+    try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
     try { mvController.onTrackChanged(track); } catch (_) {}
     if (typeof window.updateEclipseMvTrack === 'function') { try { window.updateEclipseMvTrack(track); } catch (_) {} }
     try { window.dispatchEvent(new CustomEvent('trackchanged', { detail: { track } })); } catch (_) {}
@@ -3646,6 +3648,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         el.classList.contains('track-artist') ||
         el.classList.contains('track-row-title') ||
         el.classList.contains('track-row-artist') ||
+        el.id === 'sync-progress-text' ||
+        el.classList.contains('sync-progress-text') ||
         (el.classList.contains('setting-value') && /^[\+\-]?\d/.test((el.textContent || '').trim()))) {
       return true;
     }
@@ -3691,7 +3695,6 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     '.hq-label',
     '.sync-mode-badge',
     '.sync-tip-pill',
-    '.sync-progress-text',
     '.cpm-import-label',
     '.download-section-label',
     '.download-preview-title',
@@ -3976,10 +3979,26 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   }
 
   if (el.btnTvKaraoke) {
-    el.btnTvKaraoke.addEventListener('click', openTvKaraoke);
+    el.btnTvKaraoke.addEventListener('click', () => {
+      openTvKaraoke();
+      requestAnimationFrame(() => { try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {} });
+    });
   }
   if (el.tvKaraokeClose) {
-    el.tvKaraokeClose.addEventListener('click', closeTvKaraoke);
+    el.tvKaraokeClose.addEventListener('click', () => {
+      closeTvKaraoke();
+      requestAnimationFrame(() => { try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {} });
+    });
+  }
+  if (el.tvKaraoke && typeof MutationObserver === 'function') {
+    let lastTvkHidden = el.tvKaraoke.classList.contains('hidden');
+    new MutationObserver(() => {
+      const nowHidden = el.tvKaraoke.classList.contains('hidden');
+      if (nowHidden !== lastTvkHidden) {
+        lastTvkHidden = nowHidden;
+        requestAnimationFrame(() => { try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {} });
+      }
+    }).observe(el.tvKaraoke, { attributes: true, attributeFilter: ['class'] });
   }
 
   // TV Karaoke Lyrics Offset Capsule Controls
@@ -5012,6 +5031,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       const d = formatDuration(getReliableTrackDuration());
       if (el.timeDuration) el.timeDuration.textContent = d;
       syncTvkTimeDisplay(undefined, d);
+      try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
     });
 
     el.nativeAudio.addEventListener('play', () => {
@@ -5148,6 +5168,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (el.timeDuration) el.timeDuration.textContent = d;
       syncTvkTimeDisplay(undefined, d);
       updateMediaPositionState();
+      try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
     });
 
     el.nativeAudio.addEventListener('seeked', () => {
@@ -5406,6 +5427,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     const c = document.querySelector('#view-album .album-tracks-col');
     if (c) updateFade(c);
     if (el.mainContent) updateFade(el.mainContent);
+    try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
   });
 
   async function fetchAlbumsForSearch(query, token) {
@@ -9780,7 +9802,7 @@ function bindCoverHoldZoom(wrapEl) {
   const lyricsSourceLabel = document.getElementById('lyrics-source-label');
   const lyricsSourceMenu = document.getElementById('lyrics-source-menu');
 
-  const VALID_LYRICS_SOURCES = ['auto', 'nhaccuatui', 'zingmp3', 'synclrc', 'lrclib', 'musixmatch', 'kugou', 'netease', 'youtube', 'genius'];
+  const VALID_LYRICS_SOURCES = ['auto', 'custom', 'nhaccuatui', 'zingmp3', 'synclrc', 'lrclib', 'musixmatch', 'kugou', 'netease', 'youtube', 'genius'];
   const LYRICS_SOURCE_NAMES = { auto: 'Auto', custom: 'Custom', plain: 'Genius', nhaccuatui: 'NhacCuaTui', zingmp3: 'Zing MP3', synclrc: 'SyncLRC', lrclib: 'LRCLIB', musixmatch: 'Musixmatch', kugou: 'Kugou', netease: 'NetEase', youtube: 'YouTube', genius: 'Genius' };
 
   function getTrackLyricsOffsetSec() {
@@ -9848,6 +9870,18 @@ function bindCoverHoldZoom(wrapEl) {
       const prov = providerName || localStorage.getItem('eclipse_lyrics_source') || 'auto';
       pill.textContent = LYRICS_SOURCE_NAMES[prov] || prov.toUpperCase();
     }
+  }
+
+  function syncLyricsSourceUI(sourceName) {
+    const src = sourceName || localStorage.getItem('eclipse_lyrics_source') || 'auto';
+    if (lyricsSourceLabel) {
+      const opt = lyricsSourceMenu && lyricsSourceMenu.querySelector(`.m3-dropdown-option[data-value="${src}"]`);
+      lyricsSourceLabel.textContent = (opt && opt.textContent) || LYRICS_SOURCE_NAMES[src] || src;
+    }
+    if (lyricsSourceMenu) {
+      lyricsSourceMenu.querySelectorAll('.m3-dropdown-option').forEach(o => o.classList.toggle('selected', o.dataset.value === src));
+    }
+    syncLyricsOffsetUI(src);
   }
 
   const btnOffsetMinus = document.getElementById('btn-lyrics-offset-minus');

@@ -2646,12 +2646,26 @@ async function saveCustomLyrics() {
 
     showToast(text ? 'Lyrics saved successfully' : 'Lyrics removed', 'info');
     closeCustomLyricsEditor();
+    if (text) {
+      localStorage.setItem('eclipse_lyrics_source', 'custom');
+    } else if (localStorage.getItem('eclipse_lyrics_source') === 'custom') {
+      localStorage.setItem('eclipse_lyrics_source', 'auto');
+    }
+    if (typeof window.syncLyricsSourceUI === 'function') {
+      window.syncLyricsSourceUI();
+    } else {
+      const srcSel = document.getElementById('lyrics-source-select');
+      if (srcSel) srcSel.value = localStorage.getItem('eclipse_lyrics_source') || 'auto';
+      const pillEl = document.getElementById('lyrics-provider-pill');
+      if (pillEl && text) pillEl.textContent = 'Custom';
+    }
     lyricsSessionCache.clear();
     lyricsTranslationCache.clear();
     wordsSessionCache.clear();
     state.lastActiveLyricIdx = -1;
     state.forceLyricsScroll = true;
     state.forceSnapLyrics = true;
+    state.isCustomLyrics = !!text;
 
     const lines = rawText.split('\n');
     const lrcRegex = /\[(\d+):(\d+(\.\d+)?)\](.*)/;
@@ -2689,7 +2703,16 @@ function openSyncMode() {
     return;
   }
 
-  if (state.syncedLyrics.length === 0) {
+  let sourceLines = Array.isArray(state.syncedLyrics) ? state.syncedLyrics : [];
+  if (sourceLines.length === 0 && el.customLyricsTextarea && el.customLyricsTextarea.value.trim()) {
+    sourceLines = el.customLyricsTextarea.value
+      .split('\n')
+      .map(raw => raw.replace(/^\s*\[\d+:\d+(?:\.\d+)?\]\s*/, '').trim())
+      .filter(Boolean)
+      .map(text => ({ text, time: -1 }));
+  }
+
+  if (sourceLines.length === 0) {
     showToast('Add lyrics first using the edit button, then sync them', 'info');
     return;
   }
@@ -2705,7 +2728,7 @@ function openSyncMode() {
 
   syncState.active = true;
   syncState.track = { ...state.currentTrack };
-  syncState.lines = state.syncedLyrics.map(l => {
+  syncState.lines = sourceLines.map(l => {
     const isGap = !!l.isGap || /^\[?\s*(?:instrumental|music|intro|outro|solo)\s*\]?$/i.test(l.text || '');
     const text = isGap ? '[Instrumental]' : (l.text || '').trim();
     return { text, isGap, time: null };
@@ -2723,7 +2746,10 @@ function openSyncMode() {
 function updateSyncProgress() {
   const synced = syncState.lines.filter(l => l.time !== null).length;
   const total = syncState.lines.length;
-  if (el.syncProgressText) el.syncProgressText.textContent = `${synced} / ${total} lines synced`;
+  if (el.syncProgressText) {
+    delete el.syncProgressText.dataset.i18nOrig;
+    el.syncProgressText.textContent = `${synced} / ${total} lines synced`;
+  }
 }
 
 function renderSyncLines() {
@@ -2825,14 +2851,32 @@ async function saveSyncAndExit() {
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Save failed');
 
+    const immediateSynced = syncState.lines.map(line => ({
+      time: line.time !== null ? line.time : -1,
+      text: line.isGap ? '' : line.text,
+      isGap: !!line.isGap
+    }));
+
     showToast('Synced lyrics saved', 'info');
     closeSyncMode();
+    localStorage.setItem('eclipse_lyrics_source', 'custom');
+    if (typeof window.syncLyricsSourceUI === 'function') {
+      window.syncLyricsSourceUI();
+    } else {
+      const srcSel = document.getElementById('lyrics-source-select');
+      if (srcSel) srcSel.value = 'custom';
+      const pillEl = document.getElementById('lyrics-provider-pill');
+      if (pillEl) pillEl.textContent = 'Custom';
+    }
     lyricsSessionCache.clear();
     lyricsTranslationCache.clear();
     wordsSessionCache.clear();
     state.lastActiveLyricIdx = -1;
     state.forceLyricsScroll = true;
     state.forceSnapLyrics = true;
+    state.isCustomLyrics = true;
+    state.syncedLyrics = immediateSynced;
+    renderLyricsView();
     await loadSyncedLyrics(title, artist, state.loadToken);
   } catch (e) {
     showToast('Failed to save synced lyrics: ' + e.message, 'error');
