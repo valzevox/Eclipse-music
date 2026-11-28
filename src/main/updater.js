@@ -21,6 +21,7 @@ const {
 } = require('./updater-core');
 
 const { initLogger, logStage, getLogPath } = require('./updater-logger');
+const { teardownWindowsAndAudio } = require('./teardown');
 
 const REPO = 'valzevox/Eclipse-music';
 const CDN_STATIC_MANIFEST = `https://github.com/${REPO}/releases/latest/download/latest.json`;
@@ -682,7 +683,7 @@ async function executeInstaller(installerPath, hooks = {}, getWindow = null) {
 
         try { if (typeof child.unref === 'function') child.unref(); } catch (_) {}
 
-        handoffTimer = setTimeout(() => {
+        handoffTimer = setTimeout(async () => {
           if (earlyExit || settled || !spawned) return;
           settled = true;
           logStage('installer-started', 'NSIS installer confirmed running', {
@@ -706,6 +707,12 @@ async function executeInstaller(installerPath, hooks = {}, getWindow = null) {
             installDir,
             targetVersion: pendingTargetVersion || null
           });
+          try {
+            const wins = (hooks && typeof hooks.getWindows === 'function')
+              ? hooks.getWindows()
+              : (getWindow ? [getWindow()] : []);
+            await teardownWindowsAndAudio({ windows: wins, ipcMain, timeoutMs: 300 });
+          } catch (_) {}
           exitFn(0);
           resolve({ ok: true, pid: child.pid || null, args, installDir });
         }, handoffDelayMs);
@@ -722,7 +729,15 @@ async function executeInstaller(installerPath, hooks = {}, getWindow = null) {
     throw new Error(`Could not launch installer: ${err}`);
   }
   logStage('install-success', 'Launched non-Windows installer via shell.openPath', { installerPath });
-  setTimeout(() => { try { app.exit(0); } catch (_) { process.exit(0); } }, 500);
+  setTimeout(async () => {
+    try {
+      const wins = (hooks && typeof hooks.getWindows === 'function')
+        ? hooks.getWindows()
+        : (getWindow ? [getWindow()] : []);
+      await teardownWindowsAndAudio({ windows: wins, ipcMain, timeoutMs: 300 });
+    } catch (_) {}
+    try { app.exit(0); } catch (_) { process.exit(0); }
+  }, 500);
   return { ok: true };
 }
 

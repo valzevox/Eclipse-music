@@ -57,6 +57,8 @@
       this._suspendTimer = null;
       this._attachedElement = null;
       this._routingState = null;
+      this._disposed = false;
+      this._disposePromise = null;
 
       this.hqEnabled = false;
       this.hqSettings = {
@@ -1195,6 +1197,97 @@
       }
 
       return new Blob([arrayBuffer], { type: 'audio/wav' });
+    }
+
+    dispose() {
+      if (this._disposePromise) return this._disposePromise;
+      if (this._disposed && (!this.ctx || this.ctx.state === 'closed')) {
+        return Promise.resolve();
+      }
+
+      this._disposed = true;
+
+      if (this._suspendTimer) {
+        clearTimeout(this._suspendTimer);
+        this._suspendTimer = null;
+      }
+      if (this._sleepFadeTimer) {
+        clearInterval(this._sleepFadeTimer);
+        this._sleepFadeTimer = null;
+      }
+      if (this._sleepTailTimer) {
+        clearTimeout(this._sleepTailTimer);
+        this._sleepTailTimer = null;
+      }
+      if (this._spatial8dTimer && typeof cancelAnimationFrame === 'function') {
+        try { cancelAnimationFrame(this._spatial8dTimer); } catch (_) {}
+        this._spatial8dTimer = null;
+      }
+
+      for (const el of [this._attachedElement, this._auxAudioElement]) {
+        try {
+          if (el && typeof el.pause === 'function') el.pause();
+        } catch (_) {}
+      }
+
+      const nodes = [
+        this.mediaSource,
+        this.auxMediaSource,
+        this.deckAGain,
+        this.deckBGain,
+        this.eqPreGain,
+        this.stdInput,
+        this.hqInput,
+        this.hqCompressor,
+        this.hqBass,
+        this.hqVocal,
+        this.hqAir,
+        this.hqSaturation,
+        this.hqLimiter,
+        this.dryGain,
+        this.distortionNode,
+        this.distortionGain,
+        this.delayNode,
+        this.delayTap2Node,
+        this.delayFeedbackGain,
+        this.delayWetGain,
+        this.delayDryGain,
+        this.convolverNode,
+        this.reverbGain,
+        this.eqLow,
+        this.eqMid,
+        this.eqHigh,
+        ...(Array.isArray(this.eqBands) ? this.eqBands : []),
+        this.bus,
+        this.masterGain,
+        this.normGain,
+        this.normLimiter,
+        this.analyserNode,
+        this.levelAnalyser,
+        this.spatialPanner,
+        this.fadeGain,
+        this.sleepFadeGain
+      ];
+
+      for (const node of nodes) {
+        try {
+          if (node && typeof node.disconnect === 'function') node.disconnect();
+        } catch (_) {}
+      }
+
+      this.graphInitialized = false;
+      this._analyserConnected = false;
+
+      const ctx = this.ctx;
+      if (ctx && ctx.state !== 'closed' && typeof ctx.close === 'function') {
+        this._disposePromise = Promise.resolve()
+          .then(() => ctx.close())
+          .catch(() => {});
+        return this._disposePromise;
+      }
+
+      this._disposePromise = Promise.resolve();
+      return this._disposePromise;
     }
   }
 

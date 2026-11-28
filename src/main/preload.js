@@ -66,6 +66,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setDownloadDir: (dir) => ipcRenderer.invoke('set-download-dir', { dir }),
   resetDownloadDir: () => ipcRenderer.invoke('set-download-dir', { reset: true }),
   restartApp: () => ipcRenderer.send('restart-app'),
+  onPrepareQuit: (cb) => ipcRenderer.on('prepare-quit', () => cb()),
+  notifyQuitReady: () => ipcRenderer.send('prepare-quit-ack'),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   checkForUpdates: () => ipcRenderer.invoke('update-check'),
   cleanOldVersions: () => ipcRenderer.invoke('clean-old-versions'),
