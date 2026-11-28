@@ -2146,6 +2146,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.applyTrackRenames = applyTrackRenames;
   window.isTrackPreloadValid = isTrackPreloadValid;
   window.preloadNextTrackStream = preloadNextTrackStream;
+  function prefetchNextQueueTrack() {
+    if (typeof preloadNextTrackStream === 'function') {
+      preloadNextTrackStream();
+    }
+  }
+  window.prefetchNextQueueTrack = prefetchNextQueueTrack;
   window.togglePlayPause = togglePlayPause;
   window.recordSearchTrack = recordSearchTrack;
   window.recordSearchArtist = recordSearchArtist;
@@ -2173,6 +2179,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.renderSpotifyHome = renderSpotifyHome;
   window.applySearchFilter = applySearchFilter;
   window.updateNavIndicator = updateNavIndicator;
+  function getReliableTrackDuration() {
+    const metaDur = (state.currentTrack && Number.isFinite(state.currentTrack.duration) && state.currentTrack.duration > 0) ? state.currentTrack.duration : 0;
+    const audioDur = (!state.audioDurationStale && el.nativeAudio && Number.isFinite(el.nativeAudio.duration) && el.nativeAudio.duration > 1) ? el.nativeAudio.duration : 0;
+    if (metaDur > 45 && audioDur < 32) return metaDur;
+    if (audioDur > 1) return audioDur;
+    return metaDur;
+  }
   window.getReliableTrackDuration = getReliableTrackDuration;
   window.defaultPresets = defaultPresets;
   window.SF_FONT_STACK = SF_FONT_STACK;
@@ -4921,12 +4934,6 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       postNetworkDiagnostics({ playbackBuffering: true });
     });
 
-    function prefetchNextQueueTrack() {
-      if (typeof preloadNextTrackStream === 'function') {
-        preloadNextTrackStream();
-      }
-    }
-
     el.nativeAudio.addEventListener('playing', () => {
       clearPlaybackStallTimer();
       state._consecutiveErrors = 0;
@@ -5080,14 +5087,6 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       }
       if (typeof applyM3Cover === 'function') applyM3Cover();
     });
-
-    function getReliableTrackDuration() {
-      const metaDur = (state.currentTrack && Number.isFinite(state.currentTrack.duration) && state.currentTrack.duration > 0) ? state.currentTrack.duration : 0;
-      const audioDur = (!state.audioDurationStale && el.nativeAudio && Number.isFinite(el.nativeAudio.duration) && el.nativeAudio.duration > 1) ? el.nativeAudio.duration : 0;
-      if (metaDur > 45 && audioDur < 32) return metaDur;
-      if (audioDur > 1) return audioDur;
-      return metaDur;
-    }
 
     el.nativeAudio.addEventListener('ended', () => {
       clearPlaybackStallTimer();
