@@ -5538,14 +5538,11 @@ async function handleAudioProxy(req, res, targetUrl, redirectsLeft = 5, origUrl 
     }
 
     if (isGv && (req.method === 'GET' || req.method === 'HEAD')) {
-      const needsChunked = !req.headers.range || !parsedReqRangeForPriority || parsedReqRangeForPriority.openEnded || (parsedReqRangeForPriority.end - parsedReqRangeForPriority.start + 1) > 512 * 1024;
-      if (needsChunked) {
-        return handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, {
-          ...options,
-          pinnedIp,
-          forwardHeaders: forward
-        });
-      }
+      return handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, {
+        ...options,
+        pinnedIp,
+        forwardHeaders: forward
+      });
     }
 
     const requestOptions = {
