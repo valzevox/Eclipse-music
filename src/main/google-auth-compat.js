@@ -381,43 +381,140 @@ function buildCdpBrowserLaunchArgs({ port, userDataDir, loginUrl }) {
   ];
 }
 
-function createCdpSessionCleanup({ proc, userDataDir, getWs, clearTimers, fsImpl = require('fs') }) {
-  let cleaned = false;
+function createCdpSessionCleanup({
+  proc,
+  userDataDir,
+  getWs,
+  clearTimers,
+  fsImpl = require('fs'),
+  softTimeoutMs = 800,
+  forceTimeoutMs = 800,
+  platform = process.platform,
+  execFileImpl = require('child_process').execFile
+} = {}) {
+  let cleanupPromise = null;
+  let dirRemoved = false;
+  let exited = !proc || (proc.exitCode != null) || (proc.signalCode != null);
+
+  const isProcAlive = () => Boolean(proc) && !exited && proc.exitCode == null && proc.signalCode == null;
+
   const removeUserDataDir = () => {
-    if (!userDataDir) return;
+    if (dirRemoved || !userDataDir || isProcAlive()) return;
+    dirRemoved = true;
     try {
       fsImpl.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch (_) {}
   };
 
-  return () => {
-    if (cleaned) return;
-    cleaned = true;
-    try { if (typeof clearTimers === 'function') clearTimers(); } catch (_) {}
+  const onEarlyExit = () => {
+    exited = true;
+  };
+
+  if (proc && typeof proc.once === 'function' && !exited) {
+    proc.once('exit', onEarlyExit);
+    proc.once('error', onEarlyExit);
+  }
+
+  const detachEarlyListeners = () => {
+    if (!proc) return;
     try {
-      const ws = typeof getWs === 'function' ? getWs() : null;
-      if (ws) {
-        if (typeof ws.terminate === 'function') ws.terminate();
-        else if (typeof ws.close === 'function') ws.close();
+      if (typeof proc.removeListener === 'function') {
+        proc.removeListener('exit', onEarlyExit);
+        proc.removeListener('error', onEarlyExit);
+      } else if (typeof proc.off === 'function') {
+        proc.off('exit', onEarlyExit);
+        proc.off('error', onEarlyExit);
       }
     } catch (_) {}
-    try {
+  };
+
+  const waitForExit = (timeoutMs) => {
+    if (!isProcAlive()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const done = (didExit) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (proc) {
+          try {
+            if (typeof proc.removeListener === 'function') {
+              proc.removeListener('exit', onDone);
+              proc.removeListener('error', onDone);
+            } else if (typeof proc.off === 'function') {
+              proc.off('exit', onDone);
+              proc.off('error', onDone);
+            }
+          } catch (_) {}
+        }
+        resolve(didExit);
+      };
+      const onDone = () => {
+        exited = true;
+        done(true);
+      };
       if (proc && typeof proc.once === 'function') {
-        proc.once('exit', removeUserDataDir);
+        proc.once('exit', onDone);
+        proc.once('error', onDone);
       }
-      if (proc && typeof proc.kill === 'function') {
-        proc.kill();
-      }
-    } catch (_) {}
-    const forceTimer = setTimeout(() => {
+      timer = setTimeout(() => done(!isProcAlive()), timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+  };
+
+  return () => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      try { if (typeof clearTimers === 'function') clearTimers(); } catch (_) {}
       try {
-        if (proc && proc.exitCode === null && !proc.killed && typeof proc.kill === 'function') {
-          proc.kill('SIGKILL');
+        const ws = typeof getWs === 'function' ? getWs() : null;
+        if (ws) {
+          if (typeof ws.terminate === 'function') ws.terminate();
+          else if (typeof ws.close === 'function') ws.close();
         }
       } catch (_) {}
-      removeUserDataDir();
-    }, 800);
-    if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+      try {
+        if (isProcAlive()) {
+          try {
+            if (typeof proc.kill === 'function') {
+              proc.kill('SIGTERM');
+            }
+          } catch (_) {}
+
+          await waitForExit(softTimeoutMs);
+
+          if (isProcAlive()) {
+            try {
+              if (typeof proc.kill === 'function') {
+                proc.kill('SIGKILL');
+              }
+            } catch (_) {}
+
+            if (platform === 'win32' && Number.isInteger(proc.pid) && proc.pid > 0 && typeof execFileImpl === 'function') {
+              try {
+                execFileImpl('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, () => {});
+              } catch (_) {}
+            }
+
+            await waitForExit(forceTimeoutMs);
+          }
+        }
+      } finally {
+        detachEarlyListeners();
+      }
+
+      if (!isProcAlive()) {
+        removeUserDataDir();
+      } else if (proc && typeof proc.once === 'function') {
+        proc.once('exit', () => {
+          exited = true;
+          removeUserDataDir();
+        });
+      }
+    })();
+    return cleanupPromise;
   };
 }
 

@@ -248,9 +248,10 @@ test('buildCdpBrowserLaunchArgs binds loopback 127.0.0.1 and omits wildcard remo
   assert.throws(() => buildCdpBrowserLaunchArgs({ port: 0, userDataDir: 'x', loginUrl: 'https://a' }));
 });
 
-test('createCdpSessionCleanup is idempotent, closes ws, kills proc, and removes userDataDir', () => {
+test('createCdpSessionCleanup is idempotent, closes ws, kills proc, and removes userDataDir', async () => {
   const proc = new EventEmitter();
   proc.exitCode = null;
+  proc.signalCode = null;
   proc.killed = false;
   let killCalls = 0;
   proc.kill = () => {
@@ -273,11 +274,15 @@ test('createCdpSessionCleanup is idempotent, closes ws, kills proc, and removes 
     userDataDir: '/tmp/eclipse-yt-login-test',
     getWs: () => ws,
     clearTimers: () => { timersCleared += 1; },
-    fsImpl: fakeFs
+    fsImpl: fakeFs,
+    softTimeoutMs: 20,
+    forceTimeoutMs: 20
   });
 
-  cleanup();
-  cleanup();
+  const p1 = cleanup();
+  const p2 = cleanup();
+  assert.equal(p1, p2);
+  await p1;
 
   assert.equal(timersCleared, 1);
   assert.equal(wsTerminated, 1);
@@ -286,4 +291,120 @@ test('createCdpSessionCleanup is idempotent, closes ws, kills proc, and removes 
   assert.equal(removedDirs[0].dir, '/tmp/eclipse-yt-login-test');
   assert.equal(removedDirs[0].opts.recursive, true);
   assert.equal(removedDirs[0].opts.force, true);
+});
+
+test('createCdpSessionCleanup escalates to SIGKILL when kill() sets killed=true without exit and does not delete profile while alive', async () => {
+  const proc = new EventEmitter();
+  proc.pid = 4242;
+  proc.exitCode = null;
+  proc.signalCode = null;
+  proc.killed = false;
+  const signals = [];
+  proc.kill = (sig) => {
+    signals.push(sig);
+    proc.killed = true;
+  };
+
+  const taskkillCalls = [];
+  const removedDirs = [];
+  const cleanup = createCdpSessionCleanup({
+    proc,
+    userDataDir: '/tmp/eclipse-yt-login-stuck',
+    getWs: () => null,
+    clearTimers: () => {},
+    fsImpl: { rmSync: (dir) => removedDirs.push(dir) },
+    softTimeoutMs: 15,
+    forceTimeoutMs: 15,
+    platform: 'win32',
+    execFileImpl: (cmd, args, _opts, cb) => {
+      taskkillCalls.push({ cmd, args });
+      if (typeof cb === 'function') cb(null);
+    }
+  });
+
+  await cleanup();
+
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(taskkillCalls.length, 1);
+  assert.equal(taskkillCalls[0].cmd, 'taskkill');
+  assert.deepEqual(taskkillCalls[0].args, ['/PID', '4242', '/T', '/F']);
+  assert.equal(removedDirs.length, 0);
+
+  proc.exitCode = 1;
+  proc.emit('exit', 1);
+  assert.deepEqual(removedDirs, ['/tmp/eclipse-yt-login-stuck']);
+});
+
+test('createCdpSessionCleanup skips SIGKILL when process exits before soft deadline', async () => {
+  const proc = new EventEmitter();
+  proc.exitCode = null;
+  proc.signalCode = null;
+  proc.killed = false;
+  const signals = [];
+  proc.kill = (sig) => {
+    signals.push(sig);
+    proc.killed = true;
+    setTimeout(() => {
+      proc.exitCode = 0;
+      proc.emit('exit', 0);
+    }, 5);
+  };
+
+  const removedDirs = [];
+  const cleanup = createCdpSessionCleanup({
+    proc,
+    userDataDir: '/tmp/eclipse-yt-login-graceful',
+    getWs: () => null,
+    clearTimers: () => {},
+    fsImpl: { rmSync: (dir) => removedDirs.push(dir) },
+    softTimeoutMs: 100,
+    forceTimeoutMs: 50
+  });
+
+  await cleanup();
+
+  assert.deepEqual(signals, ['SIGTERM']);
+  assert.deepEqual(removedDirs, ['/tmp/eclipse-yt-login-graceful']);
+});
+
+test('createCdpSessionCleanup handles error event and browser launch failure cleanly', async () => {
+  const proc = new EventEmitter();
+  proc.exitCode = null;
+  proc.signalCode = null;
+  const signals = [];
+  proc.kill = (sig) => {
+    signals.push(sig);
+    proc.emit('error', new Error('spawn ENOENT'));
+  };
+
+  const removedDirs = [];
+  const cleanupWithError = createCdpSessionCleanup({
+    proc,
+    userDataDir: '/tmp/eclipse-yt-login-err',
+    getWs: () => null,
+    clearTimers: () => {},
+    fsImpl: { rmSync: (dir) => removedDirs.push(dir) },
+    softTimeoutMs: 50,
+    forceTimeoutMs: 50
+  });
+
+  await cleanupWithError();
+  assert.deepEqual(signals, ['SIGTERM']);
+  assert.deepEqual(removedDirs, ['/tmp/eclipse-yt-login-err']);
+
+  let wsClosed = 0;
+  let timersCleared = 0;
+  const removedNullDirs = [];
+  const cleanupNoProc = createCdpSessionCleanup({
+    proc: null,
+    userDataDir: '/tmp/eclipse-yt-login-nolaunch',
+    getWs: () => ({ close: () => { wsClosed += 1; } }),
+    clearTimers: () => { timersCleared += 1; },
+    fsImpl: { rmSync: (dir) => removedNullDirs.push(dir) }
+  });
+
+  await cleanupNoProc();
+  assert.equal(wsClosed, 1);
+  assert.equal(timersCleared, 1);
+  assert.deepEqual(removedNullDirs, ['/tmp/eclipse-yt-login-nolaunch']);
 });
