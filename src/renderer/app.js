@@ -4134,7 +4134,20 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   let frozenCurTime = 0;
   let smoothFadeToken = 0;
   let isAppClosing = false;
-  window.addEventListener('beforeunload', () => { isAppClosing = true; });
+  const handleAppTeardown = () => {
+    isAppClosing = true;
+    try { stopVisualizers(); } catch (_) {}
+    try { return audioEngine?.dispose?.(); } catch (_) {}
+  };
+  window.addEventListener('beforeunload', () => {
+    handleAppTeardown();
+  });
+  if (window.electronAPI && typeof window.electronAPI.onPrepareQuit === 'function') {
+    window.electronAPI.onPrepareQuit(async () => {
+      try { await handleAppTeardown(); } catch (_) {}
+      try { window.electronAPI.notifyQuitReady?.(); } catch (_) {}
+    });
+  }
 
   function abortAutoMixIfActive(reason = 'manual') {
     if (window.autoMixDjInstance && typeof window.autoMixDjInstance.abortCrossfade === 'function') {
@@ -6007,7 +6020,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     };
 
     const refresh = () => {
-      if (!panel.classList.contains('open')) return;
+      if (document.hidden || !panel.classList.contains('open')) return;
       const sig = currentSignature();
       if (sig === signature) return;
       signature = sig;
@@ -6036,9 +6049,91 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (localStorage.getItem('eclipse_queue_panel_open') === '1') setOpen(true);
   }
 
+  let _searchPrefetchTimer = null;
+  let _searchPrefetchAbortController = null;
+
+  function cancelSearchPrefetch(reason = 'new_search') {
+    if (_searchPrefetchTimer) {
+      clearTimeout(_searchPrefetchTimer);
+      _searchPrefetchTimer = null;
+    }
+    if (_searchPrefetchAbortController) {
+      try { _searchPrefetchAbortController.abort(reason); } catch (_) {}
+      _searchPrefetchAbortController = null;
+    }
+  }
+
+  function isSearchPrefetchAllowed() {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    if (typeof document !== 'undefined' && (document.hidden || document.body.classList.contains('perf'))) return false;
+    if (typeof localStorage !== 'undefined') {
+      if (localStorage.getItem('eclipse_perf_mode') === '1') return false;
+      if (localStorage.getItem('eclipse_data_saver') === '1') return false;
+    }
+    return true;
+  }
+
+  function scheduleSearchPrefetch(tracks, searchToken) {
+    cancelSearchPrefetch('superseded');
+    if (!Array.isArray(tracks) || tracks.length === 0) return;
+    if (!isSearchPrefetchAllowed()) return;
+
+    const candidates = tracks.slice(0, 4);
+    _searchPrefetchTimer = setTimeout(async () => {
+      _searchPrefetchTimer = null;
+      if (state.searchToken !== searchToken || !isSearchPrefetchAllowed()) return;
+
+      const controller = new AbortController();
+      _searchPrefetchAbortController = controller;
+      const curQuality = getConfiguredAudioQuality();
+      const tokenParam = (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
+
+      try {
+        for (const track of candidates) {
+          if (controller.signal.aborted || state.searchToken !== searchToken || !isSearchPrefetchAllowed()) break;
+          if (!track || track.isCached || track.platform === 'local') continue;
+          if (isTrackPreloadValid(track, curQuality)) continue;
+          if (_nextPreloadAbortController) continue;
+          if (state.currentTrack && (typeof isSameTrack === 'function' ? isSameTrack(state.currentTrack, track) : state.currentTrack.id === track.id)) continue;
+          const reservedTrack = nextTrackCoordinator && nextTrackCoordinator.activeReservation ? nextTrackCoordinator.activeReservation.track : null;
+          if (reservedTrack && (typeof isSameTrack === 'function' ? isSameTrack(reservedTrack, track) : reservedTrack.id === track.id)) continue;
+
+          const reqController = new AbortController();
+          const onParentAbort = () => reqController.abort(controller.signal.reason);
+          controller.signal.addEventListener('abort', onParentAbort, { once: true });
+          const timeoutId = setTimeout(() => reqController.abort('timeout'), 4000);
+
+          try {
+            const qFallback = encodeURIComponent(track.searchQuery || ((track.artist ? track.artist + ' - ' : '') + (track.title || '')));
+            const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?id=${encodeURIComponent(track.id || '')}&url=${encodeURIComponent(track.url || '')}&platform=${encodeURIComponent(track.platform || 'ytmusic')}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&q=${qFallback}&quality=${encodeURIComponent(curQuality)}&prefetch=1&token=${encodeURIComponent(tokenParam)}`;
+            const res = await fetch(fetchUrl, { signal: reqController.signal });
+            const data = await res.json();
+            if (controller.signal.aborted || state.searchToken !== searchToken) break;
+            if (data && data.success && (data.proxyUrl || data.streamUrl)) {
+              track._preloadedStreamUrl = data.proxyUrl || data.streamUrl;
+              track._preloadedAt = Date.now();
+              track._preloadedStreamQuality = (data.resolvedQuality ? String(data.resolvedQuality).trim().toLowerCase() : curQuality);
+              track._preloadedStreamPlatform = String(track.platform || 'ytmusic').trim().toLowerCase();
+              track._preloadedStreamUrlExpires = Date.now() + 3600 * 1000;
+            }
+          } catch (_) {
+          } finally {
+            clearTimeout(timeoutId);
+            controller.signal.removeEventListener('abort', onParentAbort);
+          }
+        }
+      } finally {
+        if (_searchPrefetchAbortController === controller) {
+          _searchPrefetchAbortController = null;
+        }
+      }
+    }, 250);
+  }
+
   async function performSearch(query) {
     if (!query || !query.trim()) return;
 
+    cancelSearchPrefetch('new_search');
     const searchToken = (state.searchToken || 0) + 1;
     state.searchToken = searchToken;
 
@@ -6105,6 +6200,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           if (typeof applySearchFilter === 'function') applySearchFilter(currentSearchFilter);
         }
       });
+
+      scheduleSearchPrefetch(data.tracks, searchToken);
 
       const showArtists = localStorage.getItem('eclipse_search_artists') !== '0';
       if (showArtists && trimmedQuery.length >= 3) {
@@ -6405,28 +6502,44 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
   }
   let stackRetry = false;
+  let _refreshingStacks = false;
   function refreshStacks() {
-    const sNav = document.querySelector('.sidebar-nav');
-    if (sNav) {
-      const all = [...sNav.querySelectorAll('.nav-item')];
-      const visible = all.filter((n) => n.getBoundingClientRect().height > 1 && getComputedStyle(n).display !== 'none');
-      if (all.length > 0 && visible.length === 0) {
-        if (!stackRetry) {
-          stackRetry = true;
-          requestAnimationFrame(() => { stackRetry = false; refreshStacks(); });
+    if (_refreshingStacks) return;
+    _refreshingStacks = true;
+    try {
+      const sNav = document.querySelector('.sidebar-nav');
+      if (sNav) {
+        const all = [...sNav.querySelectorAll('.nav-item')];
+        const visible = all.filter((n) => n.getBoundingClientRect().height > 1 && getComputedStyle(n).display !== 'none');
+        if (all.length > 0 && visible.length === 0) {
+          if (!stackRetry) {
+            stackRetry = true;
+            requestAnimationFrame(() => { stackRetry = false; refreshStacks(); });
+          }
+          return;
         }
-        return;
+        const stackClasses = ['stack-only', 'stack-first', 'stack-mid', 'stack-last', 'stack-h'];
+        all.forEach((n) => {
+          if (!visible.includes(n)) {
+            stackClasses.forEach((cls) => {
+              if (n.classList.contains(cls)) n.classList.remove(cls);
+            });
+          }
+        });
+        applyStackedRadius(visible, null, false);
       }
-      sNav.querySelectorAll('.nav-item').forEach((n) => {
-        n.classList.remove('stack-only', 'stack-first', 'stack-mid', 'stack-last', 'stack-h');
-      });
+      applyStackedRadius(document.querySelector('.settings-nav'), '.settings-nav-btn', false);
+      applyStackedRadius(document.getElementById('audio-tabs'), '.audio-tab', false);
+    } finally {
+      if (typeof stackObserver !== 'undefined' && stackObserver && typeof stackObserver.takeRecords === 'function') {
+        stackObserver.takeRecords();
+      }
+      _refreshingStacks = false;
     }
-    applyStackedRadius(document.querySelector('.settings-nav'), '.settings-nav-btn', false);
-    applyStackedRadius(document.getElementById('audio-tabs'), '.audio-tab', false);
   }
 
   let stackRaf = 0;
-  const stackObserver = new MutationObserver(() => { if (stackRaf) return; stackRaf = requestAnimationFrame(() => { stackRaf = 0; refreshStacks(); }); });
+  const stackObserver = new MutationObserver(() => { if (_refreshingStacks || stackRaf) return; stackRaf = requestAnimationFrame(() => { stackRaf = 0; refreshStacks(); }); });
   ['.sidebar-nav', '.settings-nav', '#audio-tabs'].forEach((s) => { const n = document.querySelector(s); if (n) stackObserver.observe(n, { attributes: true, attributeFilter: ['class', 'style'], childList: true, subtree: true }); });
 
 let navIndicatorAnimId = 0;
@@ -13829,7 +13942,7 @@ function bindCoverHoldZoom(wrapEl) {
     heroWrap.onmouseleave = () => { isHovered = false; };
 
     trendingHeroTimer = setInterval(() => {
-      if (isHovered || !heroWrap.isConnected) return;
+      if (document.hidden || isHovered || !heroWrap.isConnected || heroWrap.offsetParent === null) return;
       trendingHeroIndex = (trendingHeroIndex + 1) % spotlightTracks.length;
       renderSlide(trendingHeroIndex);
     }, 5500);

@@ -1084,8 +1084,18 @@ function ensureM3cCoverAnimation() {
 }
 
 function setCoverRotationRate(isPlaying) {
-  if (m3c) m3c.targetRate = isPlaying ? 1 : 0.25;
-  if (typeof m3cEnabled === 'function' && m3cEnabled()) m3cStart();
+  if (m3c) {
+    m3c.targetRate = isPlaying ? 1 : 0.25;
+    m3c._pausedFrameDrawn = false;
+  }
+  if (typeof m3cEnabled === 'function' && m3cEnabled()) {
+    if (isPlaying || (m3c && m3c.isHovered)) {
+      m3cStart();
+    } else if (m3c && m3c.ctx) {
+      m3cDraw(performance.now());
+      m3c._pausedFrameDrawn = true;
+    }
+  }
 }
 
 function updateCoverAnimVisibility() {
@@ -1098,7 +1108,12 @@ function updateCoverAnimVisibility() {
       m3c.raf = 0;
     }
   } else if (typeof m3cEnabled === 'function' && m3cEnabled()) {
-    m3cStart();
+    if (state.isPlaying || (m3c && m3c.isHovered)) {
+      m3cStart();
+    } else if (m3c && m3c.ctx && !m3c._pausedFrameDrawn) {
+      m3cDraw(performance.now());
+      m3c._pausedFrameDrawn = true;
+    }
   }
 }
 
@@ -1153,6 +1168,16 @@ function m3cShapeRadii(now) {
   return { a: S.profile(m3c.from), b: S.profile(m3c.to), e: S.ease(t) };
 }
 
+function m3cGetCachedColors(now) {
+  if (!m3c._colorCacheAt || (now - m3c._colorCacheAt) > 2000) {
+    const cs = getComputedStyle(document.documentElement);
+    m3c._cachedSurfaceColor = (cs.getPropertyValue('--md-sys-color-surface-container-highest-solid') || '#444').trim() || '#444';
+    m3c._cachedPrimaryColor = (cs.getPropertyValue('--md-sys-color-primary') || '#d0bcff').trim() || '#d0bcff';
+    m3c._colorCacheAt = now;
+  }
+  return { surface: m3c._cachedSurfaceColor, primary: m3c._cachedPrimaryColor };
+}
+
 function m3cDraw(now) {
   const ctx = m3c.ctx;
   const S = window.RiffShapes;
@@ -1203,6 +1228,7 @@ function m3cDraw(now) {
     }
     heroPath.setAttribute('d', heroD + ' Z');
   }
+  const colors = m3cGetCachedColors(now);
   if (m3c.imgReady) {
     const iw = m3c.img.naturalWidth;
     const ih = m3c.img.naturalHeight;
@@ -1210,14 +1236,14 @@ function m3cDraw(now) {
     const imgSize = Math.ceil(currentCover * 1.06);
     ctx.drawImage(m3c.img, (iw - side) / 2, (ih - side) / 2, side, side, cx - imgSize / 2, cy - imgSize / 2, imgSize, imgSize);
   } else {
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--md-sys-color-surface-container-highest-solid') || '#444';
+    ctx.fillStyle = colors.surface;
     ctx.fillRect(0, 0, CANVAS_PX, CANVAS_PX);
   }
   ctx.restore();
   const audio = el.nativeAudio;
   const dur = audio && isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
   const p = dur ? Math.min(1, Math.max(0, audio.currentTime / dur)) : 0;
-  const primary = (getComputedStyle(document.documentElement).getPropertyValue('--md-sys-color-primary') || '#d0bcff').trim();
+  const primary = colors.primary;
   const STEPS = 240;
   const ringPoint = (phi, wave) => {
     const r = radiusAt(phi - rot) + RING_GAP + RING_W / 2 + wave;
@@ -1265,12 +1291,23 @@ function m3cLoop(now) {
   }
 
   const rateDiff = m3c.targetRate - m3c.rotRate;
-  if (Math.abs(rateDiff) > 0.01) {
+  const isRateAnimating = Math.abs(rateDiff) > 0.01;
+  if (isRateAnimating) {
     m3c.rotRate += rateDiff * 0.1;
   } else {
     m3c.rotRate = m3c.targetRate;
   }
 
+  if (!state.isPlaying && !isHoverAnimating && !isRateAnimating) {
+    if (!m3c._pausedFrameDrawn) {
+      m3cDraw(now);
+      m3c._pausedFrameDrawn = true;
+    }
+    m3c.last = 0;
+    return;
+  }
+
+  m3c._pausedFrameDrawn = false;
   if (!m3c.last) m3c.last = now;
   const delta = Math.min(64, Math.max(0, now - m3c.last));
   m3c.last = now;
@@ -1285,7 +1322,14 @@ function m3cLoop(now) {
 }
 
 function m3cStart() {
-  if (m3c && !m3c.raf) m3c.raf = requestAnimationFrame(m3cLoop);
+  if (m3c && !m3c.raf && m3cEnabled() && !document.hidden) {
+    if (state.isPlaying || m3c.isHovered || Math.abs((m3c.targetRate || 0) - (m3c.rotRate || 0)) > 0.01 || Math.abs((m3c.isHovered ? 1 : 0) - (m3c.hoverProgress || 0)) > 0.002) {
+      m3c.raf = requestAnimationFrame(m3cLoop);
+    } else if (!m3c._pausedFrameDrawn && m3c.ctx) {
+      m3cDraw(performance.now());
+      m3c._pausedFrameDrawn = true;
+    }
+  }
 }
 
 function applyM3Cover() {
@@ -1293,9 +1337,12 @@ function applyM3Cover() {
   document.body.classList.toggle('m3-cover-on', on);
   ensureM3cCoverAnimation();
   if (on) {
+    m3c._colorCacheAt = 0;
+    m3c._pausedFrameDrawn = false;
     m3c.targetRate = state.isPlaying ? 1 : 0.25;
     m3cDraw(performance.now());
-    m3cStart();
+    m3c._pausedFrameDrawn = !state.isPlaying;
+    if (state.isPlaying || m3c.isHovered) m3cStart();
   } else {
     if (m3c.raf) {
       cancelAnimationFrame(m3c.raf);
