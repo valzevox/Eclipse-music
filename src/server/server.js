@@ -8048,6 +8048,7 @@ const TOKEN_PROTECTED_ROUTES = new Set([
   '/api/encode',
   '/api/yandex-import',
   '/api/ytm/mv',
+  '/api/ytm/mv-stream',
   '/api/ytm/mv/override',
   '/api/ytm/mv/invalidate',
   '/api/track-source',
@@ -11219,6 +11220,34 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (parsedUrl.pathname === '/api/ytm/mv-stream' && req.method === 'GET') {
+    const videoId = (parsedUrl.query.videoId || '').toString().trim();
+    const quality = (parsedUrl.query.quality || '720p').toString().trim();
+    if (!ytmMv.VIDEO_ID_RE.test(videoId)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Invalid videoId' }));
+    }
+    try {
+      const resolved = await ytmMv.resolveMvVideoStreams(videoId, { quality });
+      const { selected, availableQualities } = resolved;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        success: true,
+        videoId: resolved.videoId,
+        streamUrl: '/proxy?url=' + encodeURIComponent(selected.url),
+        mimeType: selected.mimeType,
+        qualityLabel: selected.qualityLabel,
+        height: selected.height,
+        itag: selected.itag,
+        availableQualities
+      }));
+    } catch (e) {
+      const status = e && e.status === 400 ? 400 : (e && e.code === 'NO_VIDEO_STREAM' ? 404 : 502);
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: e?.message || 'Stream resolution failed' }));
+    }
+  }
+
   if (parsedUrl.pathname === '/api/ytm/mv/override' && req.method === 'POST') {
     let body = '';
     req.on('data', chunk => {
@@ -12304,7 +12333,7 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
     });
   }
 
-  if (parsedUrl.pathname === '/api/audio-proxy') {
+  if (parsedUrl.pathname === '/api/audio-proxy' || parsedUrl.pathname === '/proxy') {
     const targetUrl = parsedUrl.query.url || '';
     return handleAudioProxy(req, res, targetUrl);
   }

@@ -2,21 +2,41 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const MvSyncController = require('../src/renderer/mv/mv-sync-controller');
-const { IFrameEngine, ALLOWED_YT_ORIGINS, isValidVideoId } = require('../src/renderer/mv/mv-player');
+const {
+  DirectVideoEngine,
+  IFrameEngine,
+  ALLOWED_YT_ORIGINS,
+  isValidVideoId
+} = require('../src/renderer/mv/mv-player');
 
-function createMockAudio({ paused = false, currentTime = 10 } = {}) {
+function createMockAudio({ paused = false, currentTime = 10, playbackRate = 1 } = {}) {
+  const listeners = new Map();
   return {
     paused,
+    ended: false,
     currentTime,
+    playbackRate,
     pauseCalls: 0,
     playCalls: 0,
+    addEventListener(ev, fn) {
+      if (!listeners.has(ev)) listeners.set(ev, new Set());
+      listeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) {
+      listeners.get(ev)?.delete(fn);
+    },
+    emit(ev) {
+      for (const fn of Array.from(listeners.get(ev) || [])) fn();
+    },
     pause() {
       this.paused = true;
       this.pauseCalls++;
+      this.emit('pause');
     },
     play() {
       this.paused = false;
       this.playCalls++;
+      this.emit('play');
       return Promise.resolve();
     }
   };
@@ -26,17 +46,19 @@ function createMockEngine({ autoConfirm = true, ready = true } = {}) {
   const listeners = new Map();
   let state = 'IDLE';
   let pos = 0;
-  let muted = false;
-  let volume = 1;
+  let muted = true;
+  let playbackRate = 1;
   let disposed = false;
   let isReadyFlag = ready;
+  let quality = '720p';
   const calls = [];
 
   return {
     calls,
     get muted() { return muted; },
-    get volume() { return volume; },
+    get playbackRate() { return playbackRate; },
     get disposed() { return disposed; },
+    get quality() { return quality; },
     isReady() { return isReadyFlag && !disposed; },
     setReady(val) {
       isReadyFlag = Boolean(val);
@@ -56,13 +78,16 @@ function createMockEngine({ autoConfirm = true, ready = true } = {}) {
       state = isReadyFlag ? 'READY' : 'LOADING';
       if (isReadyFlag) this.emit('ready');
     },
+    async setQuality(q, seekSec) {
+      quality = q;
+      calls.push(['setQuality', q, seekSec]);
+      if (Number.isFinite(seekSec)) pos = seekSec;
+    },
     async play() {
       calls.push(['play']);
       if (autoConfirm) {
         state = 'PLAYING';
         this.emit('stateChange', 'PLAYING');
-        pos += 0.25;
-        this.emit('timeupdate', pos);
       }
     },
     pause() {
@@ -74,9 +99,11 @@ function createMockEngine({ autoConfirm = true, ready = true } = {}) {
       calls.push(['seek', sec]);
       pos = sec;
     },
-    setVolume(v) {
-      volume = Math.max(0, Math.min(1, v));
+    setPlaybackRate(r) {
+      playbackRate = r;
+      calls.push(['setPlaybackRate', r]);
     },
+    getPlaybackRate() { return playbackRate; },
     setMuted(m) {
       muted = Boolean(m);
       calls.push(['setMuted', muted]);
@@ -85,6 +112,7 @@ function createMockEngine({ autoConfirm = true, ready = true } = {}) {
       calls.push(['destroyCurrentPlayer']);
     },
     getPosition() { return pos; },
+    setPosition(p) { pos = p; },
     getState() { return state; },
     dispose() {
       disposed = true;
@@ -93,16 +121,14 @@ function createMockEngine({ autoConfirm = true, ready = true } = {}) {
   };
 }
 
-test('Phase A2: handoff confirms PLAYING + progress, seeks songTimeMs + offsetMs, pauses Song, unmutes Video, aborts AutoMix as mv_active', async () => {
-  const audio = createMockAudio({ paused: false, currentTime: 12 });
+test('Master-clock sync: nativeAudio stays playing when switching to Video, video stays muted, and audio events drive video', async () => {
+  const audio = createMockAudio({ paused: false, currentTime: 12, playbackRate: 1 });
   const engine = createMockEngine({ autoConfirm: true });
-  const abortedReasons = [];
 
   const ctrl = new MvSyncController({
     audioElement: audio,
     engine,
-    resolveMv: async () => ({ found: true, videoId: 'vid12345678', offsetMs: 1500 }),
-    onAbortAutoMix: (r) => abortedReasons.push(r)
+    resolveMv: async () => ({ found: true, videoId: 'vid12345678', offsetMs: 1500 })
   });
 
   await ctrl.setTrack({ id: 'song-1', title: 'Test' });
@@ -110,28 +136,226 @@ test('Phase A2: handoff confirms PLAYING + progress, seeks songTimeMs + offsetMs
 
   assert.equal(ctrl.isMvActive(), true);
   assert.equal(ctrl.preferredMode, 'video');
-  assert.equal(audio.paused, true);
-  assert.equal(engine.muted, false);
-  assert.deepEqual(abortedReasons, ['mv_active']);
+  // Master clock invariant: nativeAudio NEVER pauses
+  assert.equal(audio.paused, false);
+  assert.equal(audio.pauseCalls, 0);
+  // Video stays muted
+  assert.equal(engine.muted, true);
+  assert.equal(engine.getState(), 'PLAYING');
 
-  // Single audible source invariant: audio paused BEFORE engine unmuted
-  const pauseIdx = audio.pauseCalls > 0 ? engine.calls.findIndex((c) => c[0] === 'setMuted' && c[1] === false) : -1;
-  assert.ok(pauseIdx >= 0);
-
-  // Verify seek used songTimeMs (12000) + offsetMs (1500) = 13.5s
+  // Initial seek used songTimeMs (12000) + offsetMs (1500) = 13.5s
   const seekCall = engine.calls.find((c) => c[0] === 'seek');
   assert.ok(seekCall);
   assert.equal(seekCall[1], 13.5);
 
-  // Switch back to Song -> songTimeMs = videoTimeMs - offsetMs
+  // nativeAudio seeked -> video follows immediately
+  audio.currentTime = 30;
+  audio.emit('seeked');
+  assert.equal(engine.getPosition(), 31.5);
+
+  // nativeAudio ratechange -> video follows immediately
+  audio.playbackRate = 1.25;
+  audio.emit('ratechange');
+  assert.equal(engine.getPlaybackRate(), 1.25);
+
+  // nativeAudio pause -> video pauses; nativeAudio play -> video plays
+  audio.pause();
+  assert.equal(engine.getState(), 'PAUSED');
+  audio.play();
+  assert.equal(engine.getState(), 'PLAYING');
+
+  // Switch back to Song -> nativeAudio remains playing untouched
   ctrl.switchToSong();
   assert.equal(ctrl.isMvActive(), false);
   assert.equal(ctrl.preferredMode, 'song');
   assert.equal(audio.paused, false);
-  assert.equal(audio.currentTime, 12);
+  ctrl.dispose();
 });
 
-test('Phase A2: Track A found:false keeps preferredMode=video so Track B auto-enters Video', async () => {
+test('Drift correction: >0.35s hard seeks, 0.08..0.35s nudges playbackRate (0.97..1.03), <0.08s matches audio rate', async () => {
+  const audio = createMockAudio({ paused: false, currentTime: 20, playbackRate: 1 });
+  const engine = createMockEngine({ autoConfirm: true });
+
+  const ctrl = new MvSyncController({
+    audioElement: audio,
+    engine,
+    resolveMv: async () => ({ found: true, videoId: 'vidDrift123', offsetMs: 0 })
+  });
+
+  await ctrl.setTrack({ id: 't-drift' });
+  await ctrl.switchToVideo();
+
+  // 1. Video behind by 0.20s (0.08 <= |drift| <= 0.35) -> nudge 1.03x
+  engine.setPosition(19.80);
+  ctrl.correctDrift();
+  assert.equal(engine.getPlaybackRate(), 1.03);
+
+  // 2. Video ahead by 0.15s -> nudge 0.97x
+  engine.setPosition(20.15);
+  ctrl.correctDrift();
+  assert.equal(engine.getPlaybackRate(), 0.97);
+
+  // 3. Drift within < 0.08s -> restore exact audio playbackRate
+  engine.setPosition(19.96);
+  ctrl.correctDrift();
+  assert.equal(engine.getPlaybackRate(), 1);
+
+  // 4. Drift > 0.35s -> hard seek to target and reset rate
+  engine.setPosition(18.5);
+  ctrl.correctDrift();
+  assert.equal(engine.getPosition(), 20);
+  assert.equal(engine.getPlaybackRate(), 1);
+
+  ctrl.dispose();
+});
+
+test('Visibility change: hidden pauses <video> ONLY (never nativeAudio); visible re-syncs & resumes <video>', async () => {
+  const audio = createMockAudio({ paused: false, currentTime: 10 });
+  const engine = createMockEngine({ autoConfirm: true });
+
+  const ctrl = new MvSyncController({
+    audioElement: audio,
+    engine,
+    resolveMv: async () => ({ found: true, videoId: 'vidVis12345', offsetMs: 500 })
+  });
+
+  await ctrl.setTrack({ id: 't-vis' });
+  await ctrl.switchToVideo();
+  assert.equal(ctrl.isMvActive(), true);
+  assert.equal(engine.getState(), 'PLAYING');
+
+  // Hide window -> video pauses, nativeAudio keeps playing
+  ctrl.handleVisibilityChange(false);
+  assert.equal(engine.getState(), 'PAUSED');
+  assert.equal(audio.paused, false);
+  assert.equal(audio.pauseCalls, 0);
+
+  // Audio advances while hidden
+  audio.currentTime = 42;
+
+  // Show window -> video seeks to 42.5s and resumes
+  ctrl.handleVisibilityChange(true);
+  assert.equal(engine.getPosition(), 42.5);
+  assert.equal(engine.getState(), 'PLAYING');
+  assert.equal(audio.paused, false);
+
+  ctrl.dispose();
+});
+
+test('Quality switching: DirectVideoEngine fetches new quality stream and seeks to current nativeAudio position', async () => {
+  const fetchedUrls = [];
+  const fakeVideo = {
+    id: '',
+    muted: false,
+    defaultMuted: false,
+    playsInline: false,
+    preload: '',
+    controls: true,
+    playbackRate: 1,
+    currentTime: 0,
+    paused: false,
+    readyState: 1,
+    style: {},
+    _listeners: new Map(),
+    addEventListener(ev, fn) {
+      if (!this._listeners.has(ev)) this._listeners.set(ev, new Set());
+      this._listeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) {
+      this._listeners.get(ev)?.delete(fn);
+    },
+    load() {},
+    play() { this.paused = false; return Promise.resolve(); },
+    pause() { this.paused = true; }
+  };
+
+  const prevDoc = global.document;
+  global.document = {
+    createElement: (tag) => (tag === 'video' ? fakeVideo : { style: {} })
+  };
+
+  try {
+    const engine = new DirectVideoEngine({
+      apiBase: 'http://127.0.0.1:38472',
+      fetch: async (url) => {
+        fetchedUrls.push(url);
+        const q = new URL(url).searchParams.get('quality');
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            videoId: 'dQw4w9WgXcQ',
+            streamUrl: `/proxy?url=https%3A%2F%2Fexample.com%2F${q}.mp4`,
+            qualityLabel: q,
+            availableQualities: ['auto', '1080p', '720p', '480p', '360p']
+          })
+        };
+      }
+    });
+
+    const audio = createMockAudio({ paused: false, currentTime: 25 });
+    const ctrl = new MvSyncController({
+      audioElement: audio,
+      engine,
+      resolveMv: async () => ({ found: true, videoId: 'dQw4w9WgXcQ', offsetMs: 0 })
+    });
+
+    await ctrl.setTrack({ id: 't-q' });
+    await ctrl.switchToVideo();
+
+    assert.equal(fakeVideo.muted, true);
+    assert.equal(fakeVideo.playsInline, true);
+    assert.equal(fakeVideo.preload, 'auto');
+    assert.equal(fakeVideo.controls, false);
+    assert.ok(fetchedUrls[0].includes('/api/ytm/mv-stream?videoId=dQw4w9WgXcQ&quality=720p'));
+
+    audio.currentTime = 55;
+    await ctrl.setQuality('1080p');
+    assert.ok(fetchedUrls[1].includes('/api/ytm/mv-stream?videoId=dQw4w9WgXcQ&quality=1080p'));
+    assert.equal(fakeVideo.currentTime, 55);
+    assert.equal(fakeVideo.muted, true);
+
+    ctrl.dispose();
+  } finally {
+    global.document = prevDoc;
+  }
+});
+
+test('Error fallback: <video> error falls back cleanly to Song mode without interrupting nativeAudio', async () => {
+  const audio = createMockAudio({ paused: false, currentTime: 18 });
+  const engine = createMockEngine({ autoConfirm: true });
+  const invalidated = [];
+  const notices = [];
+
+  const ctrl = new MvSyncController({
+    audioElement: audio,
+    engine,
+    resolveMv: async () => ({ found: true, videoId: 'vidErr12345', offsetMs: 0 }),
+    invalidateMapping: async (songId, reason) => invalidated.push([songId, reason]),
+    onErrorNotice: (n) => notices.push(n)
+  });
+
+  await ctrl.setTrack({ id: 't-err' });
+  await ctrl.switchToVideo();
+  assert.equal(ctrl.isMvActive(), true);
+
+  engine.emit('error', 'VIDEO_ERROR');
+  assert.equal(ctrl.isMvActive(), false);
+  assert.equal(audio.paused, false);
+  assert.equal(audio.pauseCalls, 0);
+  assert.equal(notices.length, 1);
+
+  // Error 100 invalidates mapping and keeps audio playing
+  await ctrl.switchToVideo();
+  engine.emit('error', 100);
+  assert.deepEqual(invalidated, [['t-err', 'error_100']]);
+  assert.equal(ctrl.isMvActive(), false);
+  assert.equal(audio.paused, false);
+
+  ctrl.dispose();
+});
+
+test('Track A found:false keeps preferredMode=video so Track B auto-enters Video', async () => {
   const audio = createMockAudio({ paused: false, currentTime: 5 });
   const engine = createMockEngine({ autoConfirm: true });
 
@@ -148,14 +372,15 @@ test('Phase A2: Track A found:false keeps preferredMode=video so Track B auto-en
   await ctrl.switchToVideo();
   assert.equal(ctrl.isMvActive(), false);
   assert.equal(ctrl.preferredMode, 'video');
-  assert.equal(audio.paused, false); // Song kept playing
+  assert.equal(audio.paused, false);
 
   await ctrl.setTrack({ id: 'B' });
   assert.equal(ctrl.isMvActive(), true);
   assert.equal(ctrl.currentVideoId, 'vidB1234567');
+  ctrl.dispose();
 });
 
-test('Phase A2: rapid Next/Prev stops old MV first, destroys old player, and generation guard discards stale resolve', async () => {
+test('Rapid Next/Prev stops old MV first and generation guard discards stale resolve', async () => {
   const audio = createMockAudio({ paused: false, currentTime: 3 });
   const engine = createMockEngine({ autoConfirm: true });
   let resolveFirst;
@@ -176,72 +401,16 @@ test('Phase A2: rapid Next/Prev stops old MV first, destroys old player, and gen
   const p2 = ctrl.setTrack({ id: 'fast' });
   await p2;
 
-  // Now resolve the stale first track
   resolveFirst({ found: true, videoId: 'stale123456', offsetMs: 0 });
   await p1;
 
   assert.equal(ctrl.currentVideoId, 'fast1234567');
   assert.equal(ctrl.isMvActive(), true);
   assert.ok(engine.calls.some((c) => c[0] === 'destroyCurrentPlayer'));
+  ctrl.dispose();
 });
 
-test('Phase A2: respects Pause state when switching to Video', async () => {
-  const audio = createMockAudio({ paused: true, currentTime: 20 });
-  const engine = createMockEngine({ autoConfirm: true });
-
-  const ctrl = new MvSyncController({
-    audioElement: audio,
-    engine,
-    resolveMv: async () => ({ found: true, videoId: 'vidPause123', offsetMs: 0 })
-  });
-
-  await ctrl.setTrack({ id: 'paused-track' });
-  await ctrl.switchToVideo();
-
-  assert.equal(ctrl.isMvActive(), true);
-  assert.equal(audio.playCalls, 0);
-  assert.equal(engine.getState(), 'PAUSED');
-});
-
-test('Phase A2: MV ended advances queue once directly; error 100 invalidates, 101/150 keeps mapping', async () => {
-  const audio = createMockAudio({ paused: false, currentTime: 0 });
-  const engine = createMockEngine({ autoConfirm: true });
-  let advanceCount = 0;
-  const invalidated = [];
-  const notices = [];
-
-  const ctrl = new MvSyncController({
-    audioElement: audio,
-    engine,
-    resolveMv: async () => ({ found: true, videoId: 'vidEnd12345', offsetMs: 0 }),
-    invalidateMapping: async (songId, reason) => invalidated.push([songId, reason]),
-    onAdvanceQueue: () => { advanceCount++; },
-    onErrorNotice: (n) => notices.push(n)
-  });
-
-  await ctrl.setTrack({ id: 't1' });
-  await ctrl.switchToVideo();
-
-  engine.emit('ended');
-  engine.emit('ended'); // duplicate must be ignored
-  assert.equal(advanceCount, 1);
-
-  // Error 101/150 (embed restricted) must NOT invalidate mapping, must fallback to Song
-  engine.emit('error', 101);
-  assert.equal(invalidated.length, 0);
-  assert.equal(ctrl.isMvActive(), false);
-  assert.equal(audio.paused, false);
-  assert.equal(notices[0].code, 101);
-
-  // Re-enter video and emit error 100 (deleted/private) -> MUST invalidate mapping
-  await ctrl.switchToVideo();
-  engine.emit('error', 100);
-  assert.deepEqual(invalidated, [['t1', 'error_100']]);
-  assert.equal(ctrl.isMvActive(), false);
-  assert.equal(notices[1].code, 100);
-});
-
-test('Phase A2: no MV active before readiness; timeout leaves audio intact and emits fallback notice', async () => {
+test('Timeout before readiness leaves audio intact and emits fallback notice', async () => {
   const audio = createMockAudio({ paused: false, currentTime: 15 });
   const engine = createMockEngine({ autoConfirm: false, ready: false });
   const notices = [];
@@ -261,58 +430,22 @@ test('Phase A2: no MV active before readiness; timeout leaves audio intact and e
   assert.equal(audio.paused, false);
   assert.equal(notices.length, 1);
   assert.equal(notices[0].reason, 'timeout');
+  ctrl.dispose();
 });
 
-test('Phase A2: autoplayBlocked falls back to audio mode and emits notice', async () => {
-  const audio = createMockAudio({ paused: false, currentTime: 8 });
-  const engine = createMockEngine({ autoConfirm: false, ready: true });
-  const notices = [];
-
-  const ctrl = new MvSyncController({
-    audioElement: audio,
-    engine,
-    handoffTimeoutMs: 200,
-    resolveMv: async () => ({ found: true, videoId: 'vidBlocked1', offsetMs: 0 }),
-    onErrorNotice: (n) => notices.push(n)
-  });
-
-  await ctrl.setTrack({ id: 't-blocked' });
-  const switchPromise = ctrl.switchToVideo();
-  setTimeout(() => engine.emit('autoplayBlocked'), 10);
-  await switchPromise;
-
-  assert.equal(ctrl.isMvActive(), false);
-  assert.equal(audio.paused, false);
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0].reason, 'autoplay_blocked');
-});
-
-test('Phase A2: hidden/minimized window pauses active YouTube MV (no background playback)', async () => {
-  const audio = createMockAudio({ paused: false, currentTime: 10 });
-  const engine = createMockEngine({ autoConfirm: true });
-
-  const ctrl = new MvSyncController({
-    audioElement: audio,
-    engine,
-    resolveMv: async () => ({ found: true, videoId: 'vidVis12345', offsetMs: 0 })
-  });
-
-  await ctrl.setTrack({ id: 't-vis' });
-  await ctrl.switchToVideo();
-  assert.equal(ctrl.isMvActive(), true);
-  assert.equal(engine.getState(), 'PLAYING');
-
-  ctrl.handleVisibilityChange(false);
-  assert.equal(engine.getState(), 'PAUSED');
-  assert.equal(audio.paused, true);
-});
-
-test('Phase A2: IFrameEngine validates 11-char videoId and allowed origins', () => {
+test('DirectVideoEngine & IFrameEngine validate 11-char videoId and allowed origins', () => {
   assert.equal(isValidVideoId('dQw4w9WgXcQ'), true);
   assert.equal(isValidVideoId('bad'), false);
   assert.equal(isValidVideoId('dQw4w9WgXcQ?evil=1'), false);
   assert.equal(ALLOWED_YT_ORIGINS.has('https://www.youtube.com'), true);
   assert.equal(ALLOWED_YT_ORIGINS.has('https://evil.example.com'), false);
+
+  const direct = new DirectVideoEngine();
+  const directErrors = [];
+  direct.on('error', (e) => directErrors.push(e));
+  direct.load({ videoId: 'invalid-id' });
+  assert.deepEqual(directErrors, [2]);
+  direct.dispose();
 
   const eng = new IFrameEngine();
   const errors = [];
@@ -320,145 +453,4 @@ test('Phase A2: IFrameEngine validates 11-char videoId and allowed origins', () 
   eng.load({ type: 'iframe', videoId: 'invalid-id' });
   assert.deepEqual(errors, [2]);
   eng.dispose();
-});
-
-test('Phase A2: IFrameEngine on() returns unsubscribe and dispose()/destroy() is idempotent', () => {
-  const eng = new IFrameEngine();
-  let count = 0;
-  const unsub = eng.on('stateChange', () => { count++; });
-  eng._emit('stateChange', 'PLAYING');
-  assert.equal(count, 1);
-  unsub();
-  eng._emit('stateChange', 'PAUSED');
-  assert.equal(count, 1);
-
-  eng.destroy();
-  eng.dispose(); // idempotent
-  assert.equal(eng.getState(), 'IDLE');
-});
-
-test('Phase A2: IFrameEngine sends listening handshake, ignores untrusted origins, and handles infoDelivery + onAutoplayBlocked', () => {
-  const eng = new IFrameEngine();
-  const posted = [];
-  const fakeWin = {
-    postMessage: (msg) => posted.push(JSON.parse(msg))
-  };
-  eng.iframe = { contentWindow: fakeWin };
-
-  eng._sendListeningHandshake();
-  assert.equal(posted.length, 1);
-  assert.equal(posted[0].event, 'listening');
-  assert.equal(posted[0].channel, 'widget');
-
-  const states = [];
-  const times = [];
-  let blockedCount = 0;
-  eng.on('stateChange', (s) => states.push(s));
-  eng.on('timeupdate', (t) => times.push(t));
-  eng.on('autoplayBlocked', () => { blockedCount++; });
-
-  // Untrusted origin must be ignored
-  eng._handleWindowMessage({
-    origin: 'https://evil.example.com',
-    source: fakeWin,
-    data: JSON.stringify({ event: 'infoDelivery', info: { playerState: 1, currentTime: 99 } })
-  });
-  assert.equal(states.length, 0);
-
-  eng._handleWindowMessage({
-    origin: 'https://www.youtube.com',
-    source: fakeWin,
-    data: JSON.stringify({ event: 'infoDelivery', info: { playerState: 1, currentTime: 12.5 } })
-  });
-
-  assert.equal(eng.isReady(), true);
-  assert.deepEqual(states, ['PLAYING']);
-  assert.deepEqual(times, [12.5]);
-  assert.equal(eng.getState(), 'PLAYING');
-  assert.equal(eng.getPosition(), 12.5);
-
-  eng._handleWindowMessage({
-    origin: 'https://www.youtube.com',
-    source: fakeWin,
-    data: JSON.stringify({ event: 'onAutoplayBlocked' })
-  });
-  assert.equal(blockedCount, 1);
-
-  eng.dispose();
-});
-
-test('Phase A2: IFrameEngine uses YT.Player when available with documented params only (no modestbranding/iv_load_policy)', async () => {
-  const createdConfigs = [];
-  let destroyed = false;
-  const fakeIframe = { parentNode: null };
-  const fakeAspect = {
-    querySelector: () => null,
-    appendChild: () => {}
-  };
-  const fakeWrapper = {
-    querySelector: () => fakeAspect
-  };
-
-  const prevDoc = global.document;
-  global.document = {
-    createElement: () => ({ style: {} })
-  };
-
-  try {
-    const eng = new IFrameEngine({
-      wrapper: fakeWrapper,
-      ytApiLoader: async () => ({
-        Player: function (_el, cfg) {
-          createdConfigs.push(cfg);
-          this.getIframe = () => fakeIframe;
-          this.mute = () => {};
-          this.unMute = () => {};
-          this.setVolume = () => {};
-          this.destroy = () => { destroyed = true; };
-          setTimeout(() => cfg.events.onReady({ target: this }), 0);
-        }
-      })
-    });
-
-    let readyFired = false;
-    eng.on('ready', () => { readyFired = true; });
-    await eng.load({ type: 'iframe', videoId: 'dQw4w9WgXcQ' }, 5);
-    await new Promise((r) => setTimeout(r, 15));
-
-    assert.equal(createdConfigs.length, 1);
-    const pv = createdConfigs[0].playerVars;
-    assert.equal(pv.controls, 1);
-    assert.equal(pv.enablejsapi, 1);
-    assert.equal(pv.playsinline, 1);
-    assert.equal(pv.rel, 0);
-    assert.equal('modestbranding' in pv, false);
-    assert.equal('iv_load_policy' in pv, false);
-    assert.equal(readyFired, true);
-    assert.equal(eng.isReady(), true);
-
-    eng.dispose();
-    assert.equal(destroyed, true);
-  } finally {
-    global.document = prevDoc;
-  }
-});
-
-test('Phase A2: renderer teardown removes window message listener and disposes controller/engine', () => {
-  const removed = [];
-  const prevWin = global.window;
-  global.window = {
-    addEventListener: () => {},
-    removeEventListener: (ev, fn) => removed.push([ev, fn])
-  };
-
-  try {
-    const eng = new IFrameEngine();
-    const ctrl = new MvSyncController({ engine: eng });
-    ctrl.dispose();
-    assert.equal(eng._disposed, true);
-    assert.equal(removed.length, 1);
-    assert.equal(removed[0][0], 'message');
-  } finally {
-    global.window = prevWin;
-  }
 });

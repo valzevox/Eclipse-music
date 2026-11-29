@@ -4400,6 +4400,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       btnVideo: el.btnAvVideo,
       btnToggleMv: el.btnToggleMv,
       loadingOverlay: el.mvLoadingOverlay,
+      qualitySelect: document.getElementById('mv-quality-select'),
+      statusBadge: document.getElementById('mv-status-badge'),
       apiBase: `http://127.0.0.1:${port}`,
       apiToken: token,
       onAdvanceQueue: () => { try { playNext(); } catch (_) {} },
@@ -4410,37 +4412,6 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         }
       }
     });
-    if (_eclipseMvPlayer.engine && typeof _eclipseMvPlayer.engine.on === 'function') {
-      _eclipseMvPlayer.engine.on('timeupdate', (videoSec) => {
-        if (!_eclipseMvPlayer || !_eclipseMvPlayer.isMvActive() || isDraggingScrubber) return;
-        const songSec = Math.max(0, (Number(videoSec) || 0) - ((_eclipseMvPlayer.sync?.offsetMs || 0) / 1000));
-        const dur = getReliableTrackDuration();
-        if (dur > 0 && el.scrubberFill) {
-          const pct = Math.max(0, Math.min(100, (songSec / dur) * 100));
-          el.scrubberFill.style.width = `${pct}%`;
-          if (el.scrubberThumb) el.scrubberThumb.style.left = `${pct}%`;
-        }
-        const curText = formatDuration(songSec);
-        if (el.timeCurrent) el.timeCurrent.textContent = curText;
-        syncTvkTimeDisplay(curText, undefined);
-        if (el.tvkSeekSlider && !isDraggingTvkSeek && dur > 0) {
-          el.tvkSeekSlider.value = Math.round((songSec / dur) * 1000);
-        }
-        if (state.isRightPanelOpen || state.isTvKaraokeOpen) {
-          updateSyncedLyricsHighlight(songSec);
-        }
-      });
-      _eclipseMvPlayer.engine.on('stateChange', (st) => {
-        if (!_eclipseMvPlayer || !_eclipseMvPlayer.isMvActive()) return;
-        if (st === 'PLAYING') {
-          state.isPlaying = true;
-          updatePlayPauseButton(true, false);
-        } else if (st === 'PAUSED') {
-          state.isPlaying = false;
-          updatePlayPauseButton(false, false);
-        }
-      });
-    }
     window.eclipseMvPlayer = _eclipseMvPlayer;
     return _eclipseMvPlayer;
   }
@@ -4502,23 +4473,6 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       hideAudioLoadingState();
       updatePlayPauseButton(false, false);
       showToast('Đã dừng kết nối bài hát', 'info');
-      return;
-    }
-    if (!state.currentTrack) {
-      startWaveIfIdle();
-      return;
-    }
-    if (mvController && mvController.active) {
-      if (state.isPlaying) {
-        state.isPlaying = false;
-        mvController.onPause();
-        updatePlayPauseButton(false, false);
-      } else {
-        state.isPlaying = true;
-        mvController.onPlay();
-        updatePlayPauseButton(true, false);
-      try { updateTopMomentPin(); prefetchUpcomingQueueStreams(); } catch (_) {}
-      }
       return;
     }
     if (!state.currentTrack) {

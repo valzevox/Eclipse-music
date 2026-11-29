@@ -11,11 +11,29 @@ const DEFAULT_REGION = 'VN';
 const DEFAULT_LANGUAGE = 'vi';
 const POSITIVE_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const NEGATIVE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const STREAM_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_CACHE_ENTRIES = 200;
 const API_TIMEOUT_MS = 8000;
 
+const VISIONOS_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+const QUALITY_HEIGHT_MAP = {
+  auto: Infinity,
+  '1080p': 1080,
+  '720p': 720,
+  '480p': 480,
+  '360p': 360
+};
+const STANDARD_QUALITY_BUCKETS = [
+  { label: '1080p', height: 1080 },
+  { label: '720p', height: 720 },
+  { label: '480p', height: 480 },
+  { label: '360p', height: 360 }
+];
+
 const discoveryCache = new Map();
 const inflightLookups = new Map();
+const streamCache = new Map();
+const inflightStreamLookups = new Map();
 
 let innertubePromise = null;
 async function getInnertube() {
@@ -121,6 +139,8 @@ function setCachedDiscovery(key, value, ttlMs, now = Date.now()) {
 function clearCache() {
   discoveryCache.clear();
   inflightLookups.clear();
+  streamCache.clear();
+  inflightStreamLookups.clear();
 }
 
 function scoreCandidate(candidate, track = {}) {
@@ -613,10 +633,273 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
   return successResult;
 }
 
+function getCachedStreamFormats(videoId, now = Date.now()) {
+  const entry = streamCache.get(videoId);
+  if (!entry) return null;
+  if (now > entry.expiresAt) {
+    streamCache.delete(videoId);
+    return null;
+  }
+  streamCache.delete(videoId);
+  streamCache.set(videoId, entry);
+  return entry.value;
+}
+
+function setCachedStreamFormats(videoId, value, ttlMs = STREAM_CACHE_TTL_MS, now = Date.now()) {
+  if (!videoId) return;
+  if (streamCache.has(videoId)) {
+    streamCache.delete(videoId);
+  } else if (streamCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = streamCache.keys().next().value;
+    if (oldestKey !== undefined) streamCache.delete(oldestKey);
+  }
+  streamCache.set(videoId, { value, expiresAt: now + ttlMs });
+}
+
+function normalizeVideoFormat(f, isMuxed = false) {
+  if (!f || typeof f !== 'object') return null;
+  if (f.signatureCipher || f.cipher) return null;
+  const url = typeof f.url === 'string' ? f.url.trim() : '';
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  const mimeType = String(f.mimeType || f.mime_type || '').trim();
+  if (!mimeType.toLowerCase().startsWith('video/')) return null;
+  const height = Number(f.height);
+  if (!Number.isFinite(height) || height <= 0) return null;
+  const itag = Number(f.itag);
+  const fps = Number(f.fps);
+  const bitrate = Number(f.bitrate || f.averageBitrate || 0);
+  const qualityLabel = String(f.qualityLabel || f.quality_label || `${height}p`).trim();
+  return {
+    url,
+    mimeType,
+    qualityLabel,
+    height,
+    itag: Number.isFinite(itag) ? itag : null,
+    fps: Number.isFinite(fps) && fps > 0 ? fps : 30,
+    bitrate: Number.isFinite(bitrate) ? bitrate : 0,
+    isMuxed: Boolean(isMuxed)
+  };
+}
+
+function extractUsableVideoFormats(playerData) {
+  const sd = playerData?.streamingData || playerData?.streaming_data || {};
+  const adaptive = Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats
+    : Array.isArray(sd.adaptive_formats) ? sd.adaptive_formats : [];
+  const muxed = Array.isArray(sd.formats) ? sd.formats : [];
+
+  const out = [];
+  for (const f of adaptive) {
+    const norm = normalizeVideoFormat(f, false);
+    if (norm) out.push(norm);
+  }
+  for (const f of muxed) {
+    const norm = normalizeVideoFormat(f, true);
+    if (norm) out.push(norm);
+  }
+  return out;
+}
+
+function pickBestFromPool(pool, maxHeight) {
+  if (!Array.isArray(pool) || pool.length === 0) return null;
+  const withinCap = pool.filter((f) => f.height <= maxHeight);
+  const candidates = withinCap.length > 0 ? withinCap : pool;
+  const sorted = [...candidates].sort((a, b) => {
+    if (withinCap.length > 0) {
+      if (b.height !== a.height) return b.height - a.height;
+    } else {
+      if (a.height !== b.height) return a.height - b.height;
+    }
+    if (a.fps !== b.fps) return a.fps - b.fps;
+    return b.bitrate - a.bitrate;
+  });
+  return sorted[0] || null;
+}
+
+function selectVideoFormat(formats, quality = '720p') {
+  const qKey = String(quality || '720p').trim().toLowerCase();
+  const maxHeight = Object.prototype.hasOwnProperty.call(QUALITY_HEIGHT_MAP, qKey)
+    ? QUALITY_HEIGHT_MAP[qKey]
+    : QUALITY_HEIGHT_MAP['720p'];
+
+  const h264VideoOnly = formats.filter((f) =>
+    !f.isMuxed &&
+    /^video\/mp4/i.test(f.mimeType) &&
+    /avc1/i.test(f.mimeType)
+  );
+  const vp9OrWebmVideoOnly = formats.filter((f) =>
+    !f.isMuxed &&
+    (/^video\/webm/i.test(f.mimeType) || /vp9|vp09/i.test(f.mimeType))
+  );
+  const otherVideoOnly = formats.filter((f) => !f.isMuxed);
+  const muxedMp4 = formats.filter((f) => f.isMuxed && /^video\/mp4/i.test(f.mimeType));
+
+  const selected =
+    pickBestFromPool(h264VideoOnly, maxHeight) ||
+    pickBestFromPool(vp9OrWebmVideoOnly, maxHeight) ||
+    pickBestFromPool(otherVideoOnly, maxHeight) ||
+    pickBestFromPool(muxedMp4, maxHeight) ||
+    pickBestFromPool(formats, maxHeight);
+
+  if (!selected) return null;
+
+  const presentHeights = new Set(formats.map((f) => f.height));
+  const availableQualities = ['auto'];
+  for (const bucket of STANDARD_QUALITY_BUCKETS) {
+    if (presentHeights.has(bucket.height)) {
+      availableQualities.push(bucket.label);
+    }
+  }
+
+  return {
+    selected: {
+      url: selected.url,
+      mimeType: selected.mimeType,
+      qualityLabel: selected.qualityLabel,
+      height: selected.height,
+      itag: selected.itag
+    },
+    availableQualities
+  };
+}
+
+async function fetchPlayerFormatsViaInnertubeHttp(videoId, fetchImpl) {
+  const clients = [
+    {
+      clientName: 'VISIONOS',
+      clientVersion: '1.02',
+      deviceMake: 'Apple',
+      deviceModel: 'RealityDevice17,1',
+      userAgent: VISIONOS_UA,
+      osName: 'visionOS',
+      osVersion: '26.5.23O471',
+      hl: 'en',
+      gl: 'US'
+    },
+    {
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.73.21',
+      deviceMake: 'Pico',
+      deviceModel: 'A8110',
+      userAgent: 'com.google.android.apps.youtube.vr.pico/1.73.21 (Linux; U; Android 10; A8110 Build/QKQ1) gzip',
+      osName: 'Android',
+      osVersion: '10',
+      androidSdkVersion: 29,
+      hl: 'en',
+      gl: 'US'
+    }
+  ];
+
+  let lastErr = null;
+  for (const client of clients) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+    try {
+      const res = await fetchImpl('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': client.userAgent,
+          'X-Goog-Api-Format-Version': '2'
+        },
+        body: JSON.stringify({
+          context: { client },
+          videoId,
+          contentCheckOk: true,
+          racyCheckOk: true
+        }),
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        lastErr = new Error(`InnerTube player HTTP ${res.status}`);
+        continue;
+      }
+      const data = await res.json();
+      if (data?.playabilityStatus?.status && data.playabilityStatus.status !== 'OK') {
+        lastErr = new Error(`Playability ${data.playabilityStatus.status}`);
+        continue;
+      }
+      const formats = extractUsableVideoFormats(data);
+      if (formats.length > 0) return formats;
+      lastErr = new Error('No direct video formats in player response');
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('Failed to resolve video streams');
+}
+
+async function resolveMvVideoStreams(videoId, opts = {}) {
+  const vid = String(videoId || '').trim();
+  if (!VIDEO_ID_RE.test(vid)) {
+    const err = new Error('Invalid videoId');
+    err.code = 'INVALID_VIDEO_ID';
+    err.status = 400;
+    throw err;
+  }
+
+  const quality = opts.quality || '720p';
+  const forceRefresh = Boolean(opts.forceRefresh);
+
+  let formats = !forceRefresh ? getCachedStreamFormats(vid) : null;
+  if (!formats) {
+    let pending = inflightStreamLookups.get(vid);
+    if (!pending) {
+      pending = (async () => {
+        if (opts.innertube) {
+          const info = typeof opts.innertube.getBasicInfo === 'function'
+            ? await opts.innertube.getBasicInfo(vid)
+            : await opts.innertube.getInfo(vid);
+          const extracted = extractUsableVideoFormats(info);
+          if (extracted.length === 0) {
+            throw new Error('No direct video formats available');
+          }
+          return extracted;
+        }
+        const fetchImpl = opts.fetch || globalThis.fetch;
+        try {
+          return await fetchPlayerFormatsViaInnertubeHttp(vid, fetchImpl);
+        } catch (httpErr) {
+          if (opts.fetch) throw httpErr;
+          const yt = await getInnertube();
+          const info = await yt.getBasicInfo(vid);
+          const extracted = extractUsableVideoFormats(info);
+          if (extracted.length === 0) throw httpErr;
+          return extracted;
+        }
+      })();
+      inflightStreamLookups.set(vid, pending);
+      pending.finally(() => {
+        if (inflightStreamLookups.get(vid) === pending) {
+          inflightStreamLookups.delete(vid);
+        }
+      });
+    }
+    formats = await pending;
+    setCachedStreamFormats(vid, formats, STREAM_CACHE_TTL_MS);
+  }
+
+  const picked = selectVideoFormat(formats, quality);
+  if (!picked) {
+    const err = new Error('No compatible video stream found');
+    err.code = 'NO_VIDEO_STREAM';
+    err.status = 404;
+    throw err;
+  }
+
+  return {
+    videoId: vid,
+    selected: picked.selected,
+    availableQualities: picked.availableQualities
+  };
+}
+
 module.exports = {
   CONFIDENCE_THRESHOLD,
   VIDEO_ID_RE,
   resolveMusicVideo,
+  resolveMvVideoStreams,
   scoreCandidate,
   normalizeText,
   parseIsoDurationSec,

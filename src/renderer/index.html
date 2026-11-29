@@ -2417,7 +2417,14 @@
             </div>
           </div>
           <div class="mv-player-bar">
-            <span class="mv-status-badge">YouTube MV • YouTube Auto</span>
+            <span class="mv-status-badge" id="mv-status-badge">Direct MV</span>
+            <select id="mv-quality-select" class="mv-quality-select" title="MV Quality" aria-label="MV Quality" style="background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:2px 6px;font-size:11px;cursor:pointer;outline:none;">
+              <option value="auto">Auto</option>
+              <option value="1080p">1080p</option>
+              <option value="720p" selected>720p</option>
+              <option value="480p">480p</option>
+              <option value="360p">360p</option>
+            </select>
             <button class="mv-action-btn" id="btn-mv-popout" title="Thu phóng kích thước MV">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
             </button>

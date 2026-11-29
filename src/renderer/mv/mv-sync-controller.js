@@ -1,7 +1,11 @@
-// JavaScript / mv-sync-controller.js / Browser & Node / MV Sync & Handoff Controller
+// JavaScript / mv-sync-controller.js / Browser & Node / Master-Clock MV Sync Controller
 // Part of Eclipse Music Player — MIT License
 
 (function () {
+  const HARD_SEEK_DRIFT_SEC = 0.35;
+  const NUDGE_DRIFT_SEC = 0.08;
+  const DRIFT_CHECK_INTERVAL_MS = 250;
+
   class MvSyncController {
     constructor(options = {}) {
       this.preferredMode = 'song'; // 'song' | 'video'
@@ -10,6 +14,7 @@
       this.currentTrack = null;
       this.currentVideoId = null;
       this.offsetMs = 0;
+      this.quality = options.quality || '720p';
       this.handoffTimeoutMs = Number.isFinite(options.handoffTimeoutMs) ? options.handoffTimeoutMs : 8000;
 
       this.audioElement = options.audioElement || null;
@@ -23,8 +28,15 @@
       this.onErrorNotice = options.onErrorNotice || null;
 
       this._unsubEngine = null;
+      this._unsubAudio = null;
+      this._driftTimer = null;
+      this._visible = true;
       this._endedHandledGen = -1;
       this._disposed = false;
+
+      if (this.audioElement) {
+        this._attachAudioListeners();
+      }
     }
 
     isMvActive() {
@@ -32,19 +44,31 @@
     }
 
     setAudioElement(audio) {
+      this._detachAudioListeners();
       this.audioElement = audio;
+      if (this.audioElement && !this._disposed) {
+        this._attachAudioListeners();
+      }
     }
 
     setEngine(engine) {
-      if (this._unsubEngine) {
-        try { this._unsubEngine(); } catch (_) {}
-        this._unsubEngine = null;
-      }
+      this._detachEngineListeners();
       this.engine = engine;
     }
 
     setOffsetMs(offsetMs) {
       this.offsetMs = Number.isFinite(offsetMs) ? offsetMs : 0;
+      if (this.activeMode === 'video' && this.engine) {
+        this.engine.seek?.(this._getTargetVideoSec());
+      }
+    }
+
+    setQuality(quality) {
+      this.quality = quality || '720p';
+      if (this.engine && typeof this.engine.setQuality === 'function') {
+        return this.engine.setQuality(this.quality, this._getTargetVideoSec());
+      }
+      return Promise.resolve();
     }
 
     _emitState() {
@@ -54,6 +78,7 @@
           activeMode: this.activeMode,
           videoId: this.currentVideoId,
           offsetMs: this.offsetMs,
+          quality: this.quality,
           generation: this.generation
         });
       }
@@ -66,11 +91,133 @@
       }
     }
 
+    _detachAudioListeners() {
+      if (this._unsubAudio) {
+        try { this._unsubAudio(); } catch (_) {}
+        this._unsubAudio = null;
+      }
+    }
+
+    _attachAudioListeners() {
+      this._detachAudioListeners();
+      const audio = this.audioElement;
+      if (!audio || typeof audio.addEventListener !== 'function') return;
+
+      const onPlay = () => {
+        if (this._disposed || this.activeMode !== 'video' || !this.engine || !this._visible) return;
+        const target = this._getTargetVideoSec();
+        const pos = Number(this.engine.getPosition?.()) || 0;
+        if (Math.abs(target - pos) > HARD_SEEK_DRIFT_SEC) {
+          this.engine.seek?.(target);
+        }
+        this.engine.setPlaybackRate?.(this._getAudioRate());
+        this.engine.play?.();
+      };
+
+      const onPause = () => {
+        if (this._disposed || this.activeMode !== 'video' || !this.engine) return;
+        this.engine.pause?.();
+      };
+
+      const onSeeked = () => {
+        if (this._disposed || this.activeMode !== 'video' || !this.engine) return;
+        this.engine.seek?.(this._getTargetVideoSec());
+      };
+
+      const onRateChange = () => {
+        if (this._disposed || this.activeMode !== 'video' || !this.engine) return;
+        this.engine.setPlaybackRate?.(this._getAudioRate());
+      };
+
+      const onTimeUpdate = () => {
+        if (this._disposed || this.activeMode !== 'video') return;
+        this.correctDrift();
+      };
+
+      audio.addEventListener('play', onPlay);
+      audio.addEventListener('pause', onPause);
+      audio.addEventListener('seeked', onSeeked);
+      audio.addEventListener('ratechange', onRateChange);
+      audio.addEventListener('timeupdate', onTimeUpdate);
+
+      this._unsubAudio = () => {
+        try { audio.removeEventListener('play', onPlay); } catch (_) {}
+        try { audio.removeEventListener('pause', onPause); } catch (_) {}
+        try { audio.removeEventListener('seeked', onSeeked); } catch (_) {}
+        try { audio.removeEventListener('ratechange', onRateChange); } catch (_) {}
+        try { audio.removeEventListener('timeupdate', onTimeUpdate); } catch (_) {}
+      };
+    }
+
+    _startDriftLoop() {
+      this._stopDriftLoop();
+      this._driftTimer = setInterval(() => {
+        if (this._disposed || this.activeMode !== 'video') {
+          this._stopDriftLoop();
+          return;
+        }
+        this.correctDrift();
+      }, DRIFT_CHECK_INTERVAL_MS);
+    }
+
+    _stopDriftLoop() {
+      if (this._driftTimer) {
+        clearInterval(this._driftTimer);
+        this._driftTimer = null;
+      }
+    }
+
+    _getAudioRate() {
+      const r = Number(this.audioElement?.playbackRate);
+      return Number.isFinite(r) && r > 0 ? r : 1;
+    }
+
+    _getSongTimeMs() {
+      return Math.max(0, (this.audioElement?.currentTime || 0) * 1000);
+    }
+
+    _getTargetVideoSec() {
+      return Math.max(0, (this._getSongTimeMs() + this.offsetMs) / 1000);
+    }
+
+    _isAudioPlaying() {
+      return Boolean(this.audioElement && !this.audioElement.paused);
+    }
+
+    correctDrift() {
+      if (this._disposed || !this._visible || this.activeMode !== 'video' || !this.engine || !this.audioElement) {
+        return;
+      }
+      if (this.audioElement.paused) {
+        if (this.engine.getState?.() === 'PLAYING') {
+          try { this.engine.pause?.(); } catch (_) {}
+        }
+        return;
+      }
+
+      const baseRate = this._getAudioRate();
+      const targetSec = this._getTargetVideoSec();
+      const videoSec = Number(this.engine.getPosition?.()) || 0;
+      const drift = targetSec - videoSec;
+      const absDrift = Math.abs(drift);
+
+      if (absDrift > HARD_SEEK_DRIFT_SEC) {
+        this.engine.seek?.(targetSec);
+        this.engine.setPlaybackRate?.(baseRate);
+      } else if (absDrift >= NUDGE_DRIFT_SEC) {
+        const nudge = drift > 0 ? 1.03 : 0.97;
+        this.engine.setPlaybackRate?.(baseRate * nudge);
+      } else {
+        this.engine.setPlaybackRate?.(baseRate);
+      }
+    }
+
     _stopOldEngine() {
+      this._stopDriftLoop();
       this._detachEngineListeners();
       if (this.engine) {
-        try { this.engine.setMuted(true); } catch (_) {}
-        try { this.engine.pause(); } catch (_) {}
+        try { this.engine.setMuted?.(true); } catch (_) {}
+        try { this.engine.pause?.(); } catch (_) {}
         if (typeof this.engine._destroyCurrentPlayer === 'function') {
           try { this.engine._destroyCurrentPlayer(); } catch (_) {}
         }
@@ -79,18 +226,22 @@
       this.currentVideoId = null;
     }
 
-    _isAudioPlaying() {
-      return Boolean(this.audioElement && !this.audioElement.paused);
-    }
-
-    _getSongTimeMs() {
-      return Math.max(0, (this.audioElement?.currentTime || 0) * 1000);
-    }
-
     handleVisibilityChange(visible) {
       if (this._disposed) return;
-      if (!visible && this.activeMode === 'video' && this.engine) {
-        try { this.engine.pause(); } catch (_) {}
+      this._visible = Boolean(visible);
+      if (this.activeMode !== 'video' || !this.engine) return;
+
+      if (!this._visible) {
+        // Pause <video> ONLY; NEVER pause nativeAudio!
+        try { this.engine.pause?.(); } catch (_) {}
+      } else {
+        // Resume & re-sync <video> to nativeAudio master clock
+        const targetSec = this._getTargetVideoSec();
+        try { this.engine.seek?.(targetSec); } catch (_) {}
+        try { this.engine.setPlaybackRate?.(this._getAudioRate()); } catch (_) {}
+        if (this._isAudioPlaying()) {
+          try { this.engine.play?.(); } catch (_) {}
+        }
       }
     }
 
@@ -99,8 +250,6 @@
       const gen = ++this.generation;
       this._endedHandledGen = -1;
 
-      // Rule: On Next/Prev or queue change while Video is active, pause/mute/destroy old MV
-      // and disable old track callbacks BEFORE new track's Song backup plays.
       this._stopOldEngine();
       this.currentTrack = track || null;
       this._emitState();
@@ -123,35 +272,14 @@
       await this._resolveAndHandoff(this.currentTrack, gen, shouldPlay);
     }
 
-    switchToSong({ keepPreferred = false, resumePlayback } = {}) {
+    switchToSong({ keepPreferred = false } = {}) {
       if (!keepPreferred) {
         this.preferredMode = 'song';
       }
       const gen = ++this.generation;
-      const wasVideoActive = this.activeMode === 'video';
-      const wasEnginePlaying = this.engine && typeof this.engine.getState === 'function'
-        ? this.engine.getState() === 'PLAYING'
-        : false;
-
-      let resumeSec = this._getSongTimeMs() / 1000;
-      if (wasVideoActive && this.engine && typeof this.engine.getPosition === 'function') {
-        const videoTimeMs = (this.engine.getPosition() || 0) * 1000;
-        resumeSec = Math.max(0, (videoTimeMs - this.offsetMs) / 1000);
-      }
-
       this._stopOldEngine();
       this._emitState();
-
-      if (this.audioElement && wasVideoActive) {
-        try {
-          this.audioElement.currentTime = resumeSec;
-          const shouldResume = resumePlayback !== undefined ? Boolean(resumePlayback) : wasEnginePlaying;
-          if (shouldResume) {
-            const p = this.audioElement.play();
-            if (p && typeof p.catch === 'function') p.catch(() => {});
-          }
-        } catch (_) {}
-      }
+      // nativeAudio is master clock and was never paused; keep it running untouched.
       return gen;
     }
 
@@ -183,7 +311,6 @@
       this.currentVideoId = resolved.videoId;
       this.offsetMs = Number.isFinite(resolved.offsetMs) ? resolved.offsetMs : 0;
 
-      // Attach engine listeners for this generation
       this._detachEngineListeners();
       const unsubs = [];
       let autoplayBlocked = false;
@@ -191,7 +318,9 @@
         unsubs.push(this.engine.on('ended', () => {
           if (this._disposed || gen !== this.generation || this._endedHandledGen === gen) return;
           this._endedHandledGen = gen;
-          if (typeof this.onAdvanceQueue === 'function') {
+          // Master clock nativeAudio drives queue advancement when playing;
+          // only advance if no audioElement is attached or audioElement is already ended.
+          if ((!this.audioElement || this.audioElement.ended) && typeof this.onAdvanceQueue === 'function') {
             this.onAdvanceQueue();
           }
         }));
@@ -215,17 +344,14 @@
         }
       };
 
-      // Handoff rule (single audible source invariant):
-      // 1. Song keeps playing during resolve.
-      // 2. Initialize Video muted and wait for confirmed readiness.
-      // 3. If shouldPlay, start playback and wait for PLAYING + position advancing.
-      // 4. Read latest songTimeMs, seek Video to songTimeMs + offsetMs.
-      // 5. Pause Song BEFORE unmuting Video, then declare activeMode = 'video' and abort AutoMix ('mv_active').
-      const initialStartSec = Math.max(0, (this._getSongTimeMs() + this.offsetMs) / 1000);
+      // Master-clock invariant:
+      // 1. nativeAudio NEVER pauses when switching to Video.
+      // 2. <video> stays muted and syncs to nativeAudio.currentTime + offsetMs / 1000.
+      const initialStartSec = this._getTargetVideoSec();
       try {
-        this.engine.setMuted(true);
+        this.engine.setMuted?.(true);
         const readyPromise = this._waitForReady(gen);
-        await this.engine.load({ type: 'iframe', videoId: resolved.videoId }, initialStartSec);
+        await this.engine.load({ type: 'direct', videoId: resolved.videoId, quality: this.quality }, initialStartSec);
         if (this._disposed || gen !== this.generation || autoplayBlocked) return;
 
         const isReady = await readyPromise;
@@ -240,41 +366,23 @@
           return;
         }
 
-        if (shouldPlay) {
-          const prePlayPos = this.engine.getPosition?.() ?? 0;
-          const waitPromise = this._waitForPlayingAndProgress(gen, prePlayPos);
-          await this.engine.play();
-          const confirmed = await waitPromise;
-          if (!confirmed || this._disposed || gen !== this.generation || autoplayBlocked) {
-            if (!autoplayBlocked && gen === this.generation) {
-              this._stopOldEngine();
-              this._emitState();
-              if (typeof this.onErrorNotice === 'function') {
-                this.onErrorNotice({ code: 'NOT_READY_TIMEOUT', reason: 'timeout', track, resolved });
-              }
-            }
-            return;
-          }
+        const targetVideoSec = this._getTargetVideoSec();
+        this.engine.seek?.(targetVideoSec);
+        this.engine.setPlaybackRate?.(this._getAudioRate());
+        this.engine.setMuted?.(true);
+
+        const audioPlaying = this.audioElement ? this._isAudioPlaying() : shouldPlay;
+        if (audioPlaying && this._visible) {
+          await this.engine.play?.();
         } else {
-          this.engine.pause();
+          this.engine.pause?.();
         }
 
-        const latestSongMs = this._getSongTimeMs();
-        const targetVideoSec = Math.max(0, (latestSongMs + this.offsetMs) / 1000);
-        if (typeof this.engine.seek === 'function') {
-          this.engine.seek(targetVideoSec);
-        }
+        if (this._disposed || gen !== this.generation || autoplayBlocked) return;
 
-        if (this.audioElement) {
-          try { this.audioElement.pause(); } catch (_) {}
-        }
-        this.engine.setMuted(false);
         this.activeMode = 'video';
+        this._startDriftLoop();
         this._emitState();
-
-        if (typeof this.onAbortAutoMix === 'function') {
-          this.onAbortAutoMix('mv_active');
-        }
       } catch (_) {
         if (gen === this.generation) {
           this._stopOldEngine();
@@ -289,7 +397,6 @@
         if (typeof this.engine.isReady === 'function') {
           if (this.engine.isReady()) return resolve(true);
         } else {
-          // Mock engines without isReady() are treated as ready once load() resolves
           return resolve(true);
         }
 
@@ -326,62 +433,16 @@
       });
     }
 
-    _waitForPlayingAndProgress(gen, prePlayPos) {
-      return new Promise((resolve) => {
-        if (!this.engine || gen !== this.generation) return resolve(false);
-
-        let settled = false;
-        let sawPlaying = this.engine.getState?.() === 'PLAYING';
-        let initialPos = Number.isFinite(prePlayPos) ? prePlayPos : (this.engine.getPosition?.() ?? 0);
-        let unsubState = null;
-        let unsubTime = null;
-
-        const finish = (ok) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          try { if (unsubState) unsubState(); } catch (_) {}
-          try { if (unsubTime) unsubTime(); } catch (_) {}
-          resolve(ok);
-        };
-
-        const check = () => {
-          if (this._disposed || gen !== this.generation) return finish(false);
-          const state = this.engine.getState?.();
-          const pos = this.engine.getPosition?.() ?? 0;
-          if (state === 'PLAYING') sawPlaying = true;
-          if (sawPlaying && pos > initialPos) {
-            return finish(true);
-          }
-        };
-
-        const timer = setTimeout(() => finish(false), this.handoffTimeoutMs);
-
-        if (typeof this.engine.on === 'function') {
-          unsubState = this.engine.on('stateChange', (st) => {
-            if (st === 'PLAYING') {
-              sawPlaying = true;
-              initialPos = this.engine.getPosition?.() ?? initialPos;
-            }
-            check();
-          });
-          unsubTime = this.engine.on('timeupdate', () => check());
-        }
-        check();
-      });
-    }
-
     _handleEngineError(code, track, resolved) {
       const numCode = Number(code);
       const songId = track?.id || track?.songId || '';
       if (numCode === 100 && songId && typeof this.invalidateMapping === 'function') {
         Promise.resolve(this.invalidateMapping(songId, 'error_100')).catch(() => {});
       }
-      // 101/150: embed restricted -> keep mapping, fallback to Song
-      // 2/5: player/param error -> keep mapping, fallback to Song
-      this.switchToSong({ keepPreferred: true, resumePlayback: true });
+      // Fall back cleanly to Song mode without interrupting nativeAudio
+      this.switchToSong({ keepPreferred: true });
       if (typeof this.onErrorNotice === 'function') {
-        this.onErrorNotice({ code: numCode, track, resolved });
+        this.onErrorNotice({ code: Number.isFinite(numCode) ? numCode : code, track, resolved });
       }
     }
 
@@ -389,6 +450,7 @@
       if (this._disposed) return;
       this._disposed = true;
       this.generation++;
+      this._detachAudioListeners();
       this._stopOldEngine();
       if (this.engine && typeof this.engine.dispose === 'function') {
         try { this.engine.dispose(); } catch (_) {}

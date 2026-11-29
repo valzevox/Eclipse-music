@@ -511,3 +511,158 @@ test('Phase MV-A1: handles empty, 403, 429, network errors safely and redacts AP
   ytmMv.clearCache();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('Phase MV-Direct-Server: resolveMvVideoStreams prefers H.264 avc1 MP4 and selects requested quality', async () => {
+  ytmMv.clearCache();
+  const sampleFormats = {
+    playabilityStatus: { status: 'OK' },
+    streamingData: {
+      adaptiveFormats: [
+        { itag: 248, url: 'https://cdn.example/vp9-1080.webm', mimeType: 'video/webm; codecs="vp9"', height: 1080, fps: 30, bitrate: 2500000, qualityLabel: '1080p' },
+        { itag: 137, url: 'https://cdn.example/avc1-1080.mp4', mimeType: 'video/mp4; codecs="avc1.640028"', height: 1080, fps: 30, bitrate: 3000000, qualityLabel: '1080p' },
+        { itag: 298, url: 'https://cdn.example/avc1-720-60.mp4', mimeType: 'video/mp4; codecs="avc1.4d4020"', height: 720, fps: 60, bitrate: 2200000, qualityLabel: '720p60' },
+        { itag: 136, url: 'https://cdn.example/avc1-720-30.mp4', mimeType: 'video/mp4; codecs="avc1.4d401f"', height: 720, fps: 30, bitrate: 1500000, qualityLabel: '720p' },
+        { itag: 135, url: 'https://cdn.example/avc1-480.mp4', mimeType: 'video/mp4; codecs="avc1.4d401e"', height: 480, fps: 30, bitrate: 800000, qualityLabel: '480p' },
+        { itag: 134, url: 'https://cdn.example/avc1-360.mp4', mimeType: 'video/mp4; codecs="avc1.4d401e"', height: 360, fps: 30, bitrate: 400000, qualityLabel: '360p' }
+      ],
+      formats: [
+        { itag: 18, url: 'https://cdn.example/muxed-360.mp4', mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', height: 360, fps: 30, bitrate: 500000, qualityLabel: '360p' }
+      ]
+    }
+  };
+
+  let fetchCalls = 0;
+  const mockFetch = async () => {
+    fetchCalls++;
+    return { ok: true, status: 200, json: async () => sampleFormats };
+  };
+
+  // Default 720p prefers 30fps H.264 over 60fps H.264 and over VP9
+  const res720 = await ytmMv.resolveMvVideoStreams('dQw4w9WgXcQ', { quality: '720p', fetch: mockFetch });
+  assert.equal(res720.videoId, 'dQw4w9WgXcQ');
+  assert.equal(res720.selected.itag, 136);
+  assert.equal(res720.selected.height, 720);
+  assert.deepEqual(res720.availableQualities, ['auto', '1080p', '720p', '480p', '360p']);
+  assert.equal(fetchCalls, 1);
+
+  // Subsequent quality switches hit 15-min cache without extra fetch
+  const res1080 = await ytmMv.resolveMvVideoStreams('dQw4w9WgXcQ', { quality: '1080p', fetch: mockFetch });
+  assert.equal(res1080.selected.itag, 137);
+  const res480 = await ytmMv.resolveMvVideoStreams('dQw4w9WgXcQ', { quality: '480p', fetch: mockFetch });
+  assert.equal(res480.selected.itag, 135);
+  const res360 = await ytmMv.resolveMvVideoStreams('dQw4w9WgXcQ', { quality: '360p', fetch: mockFetch });
+  assert.equal(res360.selected.itag, 134);
+  const resAuto = await ytmMv.resolveMvVideoStreams('dQw4w9WgXcQ', { quality: 'auto', fetch: mockFetch });
+  assert.equal(resAuto.selected.itag, 137);
+  assert.equal(fetchCalls, 1);
+
+  ytmMv.clearCache();
+});
+
+test('Phase MV-Direct-Server: fallback to VP9/WebM and muxed MP4, plus in-flight dedup and invalid videoId rejection', async () => {
+  ytmMv.clearCache();
+
+  // Invalid videoId rejected
+  await assert.rejects(
+    () => ytmMv.resolveMvVideoStreams('bad-id'),
+    (err) => err && err.code === 'INVALID_VIDEO_ID' && err.status === 400
+  );
+
+  // VP9/WebM fallback when no H.264 avc1 exists
+  let vp9Calls = 0;
+  const vp9Fetch = async () => {
+    vp9Calls++;
+    await new Promise((r) => setTimeout(r, 15));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        playabilityStatus: { status: 'OK' },
+        streamingData: {
+          adaptiveFormats: [
+            { itag: 247, url: 'https://cdn.example/vp9-720.webm', mimeType: 'video/webm; codecs="vp9"', height: 720, fps: 30, qualityLabel: '720p' },
+            { itag: 243, url: 'https://cdn.example/vp9-360.webm', mimeType: 'video/webm; codecs="vp9"', height: 360, fps: 30, qualityLabel: '360p' }
+          ]
+        }
+      })
+    };
+  };
+
+  const [a, b] = await Promise.all([
+    ytmMv.resolveMvVideoStreams('vp9Video123', { quality: '720p', fetch: vp9Fetch }),
+    ytmMv.resolveMvVideoStreams('vp9Video123', { quality: '360p', fetch: vp9Fetch })
+  ]);
+  assert.equal(vp9Calls, 1, 'concurrent requests for same videoId must deduplicate');
+  assert.equal(a.selected.itag, 247);
+  assert.equal(b.selected.itag, 243);
+  assert.deepEqual(a.availableQualities, ['auto', '720p', '360p']);
+
+  // Muxed MP4 fallback when no adaptive video-only exists
+  const muxedFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      playabilityStatus: { status: 'OK' },
+      streamingData: {
+        adaptiveFormats: [],
+        formats: [
+          { itag: 18, url: 'https://cdn.example/muxed-360.mp4', mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', height: 360, fps: 30, qualityLabel: '360p' }
+        ]
+      }
+    })
+  });
+  const muxedRes = await ytmMv.resolveMvVideoStreams('muxedVid123', { quality: '720p', fetch: muxedFetch });
+  assert.equal(muxedRes.selected.itag, 18);
+  assert.deepEqual(muxedRes.availableQualities, ['auto', '360p']);
+
+  ytmMv.clearCache();
+});
+
+test('Phase MV-Direct-Server: GET /api/ytm/mv-stream validates videoId and returns proxied streamUrl', async () => {
+  const dir = makeTempDir();
+  const port = await startServer(0, { userDataDir: dir });
+  const token = getServerToken();
+
+  try {
+    // Missing token -> 403
+    const unauth = await httpRequest(port, 'GET', '/api/ytm/mv-stream?videoId=dQw4w9WgXcQ');
+    assert.equal(unauth.status, 403);
+
+    // Invalid videoId -> 400
+    const bad = await httpRequest(port, 'GET', '/api/ytm/mv-stream?videoId=invalid', {
+      headers: { 'X-Eclipse-Token': token }
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.success, false);
+
+    // Valid videoId with stubbed resolver -> 200 with /proxy?url=...
+    const origResolve = ytmMv.resolveMvVideoStreams;
+    ytmMv.resolveMvVideoStreams = async (vid, opts) => ({
+      videoId: vid,
+      selected: {
+        url: 'https://rr1---sn.googlevideo.com/videoplayback?itag=136',
+        mimeType: 'video/mp4; codecs="avc1.4d401f"',
+        qualityLabel: opts.quality || '720p',
+        height: 720,
+        itag: 136
+      },
+      availableQualities: ['auto', '1080p', '720p', '480p', '360p']
+    });
+    try {
+      const ok = await httpRequest(port, 'GET', '/api/ytm/mv-stream?videoId=dQw4w9WgXcQ&quality=720p', {
+        headers: { 'X-Eclipse-Token': token }
+      });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.json.success, true);
+      assert.equal(ok.json.videoId, 'dQw4w9WgXcQ');
+      assert.equal(ok.json.streamUrl, '/proxy?url=' + encodeURIComponent('https://rr1---sn.googlevideo.com/videoplayback?itag=136'));
+      assert.equal(ok.json.qualityLabel, '720p');
+      assert.deepEqual(ok.json.availableQualities, ['auto', '1080p', '720p', '480p', '360p']);
+    } finally {
+      ytmMv.resolveMvVideoStreams = origResolve;
+    }
+  } finally {
+    await stopServer();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
