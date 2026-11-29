@@ -278,8 +278,8 @@ test('Audio Proxy P1-1 (1): valid 206 Content-Range across consecutive chunks + 
 
   try {
     const headRes = await runProxyReq(url, 'bytes=0-', 'HEAD');
-    assert.strictEqual(headRes.statusCode, 206);
-    assert.strictEqual(headRes.headers['Content-Range'], `bytes 0-${totalSize - 1}/${totalSize}`);
+    assert.strictEqual(headRes.statusCode, 200);
+    assert.strictEqual(headRes.headers['Content-Range'], undefined);
     assert.strictEqual(headRes.headers['Content-Length'], String(totalSize));
     assert.strictEqual(headRes.body.length, 0);
 
@@ -620,9 +620,9 @@ test('Audio Proxy P1-1 (7): ?range= returning HTTP 200 exact slice (never 206) h
     // 2. Known total length via clen query param
     const urlWithClen = `http://rr8---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&clen=${totalSize}&id=p1_7_clen`;
 
-    const headWithClen = await runProxyReq(urlWithClen, 'bytes=0-', 'HEAD');
-    assert.strictEqual(headWithClen.statusCode, 206);
-    assert.strictEqual(headWithClen.headers['Content-Range'], `bytes 0-${totalSize - 1}/${totalSize}`);
+    const headWithClen = await runProxyReq(urlWithClen, 'bytes=65536-131071', 'HEAD');
+    assert.strictEqual(headWithClen.statusCode, 200);
+    assert.strictEqual(headWithClen.headers['Content-Range'], undefined);
     assert.strictEqual(headWithClen.headers['Content-Length'], String(totalSize));
     assert.strictEqual(headWithClen.body.length, 0);
 

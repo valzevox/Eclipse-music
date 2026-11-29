@@ -5027,7 +5027,8 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
   const mime = (parsed.searchParams.get('mime') || 'audio/mp4').replace(/%2F/i, '/');
   let total = parseInt(parsed.searchParams.get('clen') || '0', 10) || ytContentLengthByUrl.get(targetUrl) || 0;
 
-  const rm = /bytes=(\d*)-(\d*)/i.exec(req.headers.range || '');
+  const isHead = req.method === 'HEAD';
+  const rm = isHead ? null : /bytes=(\d*)-(\d*)/i.exec(req.headers.range || '');
   let start = rm && rm[1] !== '' ? parseInt(rm[1], 10) : 0;
   let reqEnd = rm && rm[2] !== '' ? parseInt(rm[2], 10) : null;
   const hadRange = Boolean(rm);
@@ -5325,8 +5326,7 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
     };
     if (total) headers['Content-Length'] = String(finalEnd - start + 1);
     if (req.method === 'HEAD') {
-      if (hadRange && total) { headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`; res.writeHead(206, headers); }
-      else res.writeHead(200, headers);
+      res.writeHead(200, headers);
       return res.end();
     }
 
