@@ -5224,7 +5224,7 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
           if (isProbe) {
             return { statusCode: 200, pr, contentLength: cl, fromQuery: useQuery };
           }
-          if (useQuery && cl > 0 && cl <= expectedSliceLen && (total === 0 || (pos === 0 ? cl <= total : cl < total))) {
+          if (useQuery && cl > 0 && (expectedTotal > 0 ? cl === expectedSliceLen : cl <= expectedSliceLen) && (total === 0 || (pos === 0 ? cl <= total : cl < total))) {
             try {
               const buffer = await readExactChunk(pr, cl);
               curPr = null;
@@ -5235,12 +5235,20 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
               continue;
             }
           }
-          if (pos > 0) {
+          if (pos > 0 || useQuery) {
             try { pr.destroy(); } catch (_) {}
             curPr = null;
             continue;
           }
           return { statusCode: 200, pr, contentLength: cl, fromQuery: useQuery };
+        }
+
+        if (pr.statusCode === 416) {
+          try { pr.resume(); } catch (_) {}
+          curPr = null;
+          if (isProbe || pos === start) return { statusCode: 416 };
+          if (!total && pos > start) return { statusCode: 416, eof: true };
+          continue;
         }
 
         if (pr.statusCode === 206) {
@@ -5289,7 +5297,11 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
   try {
     if (!total) {
       const probe = await getChunk(start, start + 1, state, { expectedTotal: 0, isProbe: true });
-      try { probe.pr.destroy(); } catch (_) {}
+      if (probe.statusCode === 416) {
+        res.writeHead(416, { 'Content-Range': 'bytes */*', 'Access-Control-Allow-Origin': '*' });
+        return res.end();
+      }
+      try { probe.pr && probe.pr.destroy(); } catch (_) {}
       curPr = null;
       if (probe.statusCode === 206 && probe.cr && probe.cr.total) {
         total = probe.cr.total;
@@ -5318,9 +5330,24 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
       return res.end();
     }
 
+    const writeBuf = async (buf) => {
+      if (!buf || buf.length === 0 || aborted) return;
+      totalStreamed += buf.length;
+      if (!res.write(buf)) {
+        await new Promise((resolve) => {
+          const onDrain = () => { res.removeListener('close', onClose); resolve(); };
+          const onClose = () => { res.removeListener('drain', onDrain); resolve(); };
+          res.once('drain', onDrain);
+          res.once('close', onClose);
+        });
+      }
+    };
+
     let pos = start;
     let first = true;
     let totalStreamed = 0;
+    const bufferedChunks = [];
+    let bufferedBytes = 0;
     while (pos <= finalEnd && !aborted) {
       const end = Math.min(pos + CHUNK - 1, finalEnd);
       let chunkRes;
@@ -5340,6 +5367,15 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
         return;
       }
 
+      if (chunkRes.statusCode === 416) {
+        if (chunkRes.eof) break;
+        if (first && bufferedBytes === 0) {
+          res.writeHead(416, { 'Content-Range': total ? `bytes */${total}` : 'bytes */*', 'Access-Control-Allow-Origin': '*' });
+          return res.end();
+        }
+        break;
+      }
+
       if (chunkRes.statusCode === 200) {
         const pr = chunkRes.pr;
         if (!total && !chunkRes.fromQuery && chunkRes.contentLength > 0) {
@@ -5349,10 +5385,12 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
           finalEnd = Math.min(reqEnd === null ? total - 1 : reqEnd, total - 1);
         }
         const maxBytesToSend = (total || reqEnd !== null) ? (finalEnd - start + 1) : Infinity;
-        if (first) {
-          if (hadRange && total) {
-            headers['Content-Length'] = String(finalEnd - start + 1);
-            headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`;
+        const mustBuffer200 = first && hadRange && !total && reqEnd === null;
+        if (first && !mustBuffer200) {
+          if (hadRange) {
+            const actualEnd = total ? finalEnd : finalEnd;
+            headers['Content-Length'] = String(actualEnd - start + 1);
+            headers['Content-Range'] = `bytes ${start}-${actualEnd}/${total ? total : '*'}`;
             res.writeHead(206, headers);
           } else {
             if (total) headers['Content-Length'] = String(total);
@@ -5379,8 +5417,13 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
             const remaining = maxBytesToSend - got;
             const slice = d.length > remaining ? d.subarray(0, remaining) : d;
             got += slice.length;
-            totalStreamed += slice.length;
-            if (!res.write(slice)) { pr.pause(); res.once('drain', () => pr.resume()); }
+            if (mustBuffer200) {
+              bufferedChunks.push(slice);
+              bufferedBytes += slice.length;
+            } else {
+              totalStreamed += slice.length;
+              if (!res.write(slice)) { pr.pause(); res.once('drain', () => pr.resume()); }
+            }
             if (got >= maxBytesToSend) {
               ended = true;
               try { pr.destroy(); } catch (_) {}
@@ -5399,6 +5442,11 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
         if (streamError || (Number.isFinite(expected200) && got < expected200)) {
           evictStreamCache(initialUrl);
           evictStreamCache(targetUrl);
+          if (first && !res.headersSent) {
+            res.writeHead(502, { 'Access-Control-Allow-Origin': '*' });
+            res.end('Proxy error');
+            return;
+          }
           try { res.destroy(); } catch (_) {}
           return;
         }
@@ -5411,8 +5459,19 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
         boundMap(ytContentLengthByUrl, 500);
         finalEnd = Math.min(reqEnd === null ? total - 1 : reqEnd, total - 1);
       }
+      const buf = chunkRes.buffer;
+      if (first && hadRange && !total) {
+        if (buf.length > 0) {
+          bufferedChunks.push(buf);
+          bufferedBytes += buf.length;
+        }
+        if (buf.length === 0) { evictStreamCache(initialUrl); evictStreamCache(targetUrl); break; }
+        pos += buf.length;
+        if (buf.length < (end - (pos - buf.length) + 1)) break;
+        continue;
+      }
       if (first) {
-        if (hadRange && total) {
+        if (hadRange) {
           headers['Content-Length'] = String(finalEnd - start + 1);
           headers['Content-Range'] = `bytes ${start}-${finalEnd}/${total}`;
           res.writeHead(206, headers);
@@ -5421,27 +5480,46 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
           res.writeHead(200, headers);
         }
         first = false;
-      }
-      const buf = chunkRes.buffer;
-      if (buf.length > 0) {
-        totalStreamed += buf.length;
-        if (!res.write(buf)) {
-          await new Promise((resolve) => {
-            const onDrain = () => { res.removeListener('close', onClose); resolve(); };
-            const onClose = () => { res.removeListener('drain', onDrain); resolve(); };
-            res.once('drain', onDrain);
-            res.once('close', onClose);
-          });
+        for (const b of bufferedChunks) {
+          await writeBuf(b);
+          if (aborted) return;
         }
+        bufferedChunks.length = 0;
+        bufferedBytes = 0;
       }
+      await writeBuf(buf);
+      if (aborted) return;
       if (buf.length === 0) { evictStreamCache(initialUrl); evictStreamCache(targetUrl); break; }
       pos += buf.length;
       if (!total && buf.length < (end - (pos - buf.length) + 1)) break;
     }
     if (aborted) return;
+    if (first && hadRange) {
+      if (bufferedBytes === 0) {
+        evictStreamCache(initialUrl);
+        evictStreamCache(targetUrl);
+        if (!res.headersSent) {
+          res.writeHead(502, { 'Access-Control-Allow-Origin': '*' });
+          res.end('Proxy error');
+        }
+        return;
+      }
+      const actualEnd = start + bufferedBytes - 1;
+      const totalOrStar = total ? String(total) : '*';
+      headers['Content-Length'] = String(bufferedBytes);
+      headers['Content-Range'] = `bytes ${start}-${actualEnd}/${totalOrStar}`;
+      res.writeHead(206, headers);
+      first = false;
+      for (const b of bufferedChunks) {
+        await writeBuf(b);
+        if (aborted) return;
+      }
+      bufferedChunks.length = 0;
+      bufferedBytes = 0;
+    }
     networkDiagnostics.recordProxyRequest({
       cacheHit: false,
-      upstreamStatus: hadRange && total ? 206 : 200,
+      upstreamStatus: hadRange ? 206 : 200,
       ttfbMs: Date.now() - proxyStartMs,
       bytes: totalStreamed,
       category: req.headers['x-eclipse-prefetch'] ? 'prefetch' : 'playback'
