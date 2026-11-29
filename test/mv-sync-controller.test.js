@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 
 const MvSyncController = require('../src/renderer/mv/mv-sync-controller');
 const {
+  EclipseMvPlayer,
   DirectVideoEngine,
   IFrameEngine,
   ALLOWED_YT_ORIGINS,
@@ -453,4 +454,232 @@ test('DirectVideoEngine & IFrameEngine validate 11-char videoId and allowed orig
   eng.load({ type: 'iframe', videoId: 'invalid-id' });
   assert.deepEqual(errors, [2]);
   eng.dispose();
+});
+
+function createMockElement(tag = 'div', id = '') {
+  const classes = new Set();
+  const listeners = new Map();
+  const attrs = new Map();
+  const children = [];
+  const el = {
+    tagName: tag.toUpperCase(),
+    id,
+    dataset: {},
+    style: {},
+    value: '',
+    textContent: '',
+    disabled: false,
+    children,
+    classList: {
+      add: (...c) => c.forEach((x) => classes.add(x)),
+      remove: (...c) => c.forEach((x) => classes.delete(x)),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+        } else if (force) classes.add(c);
+        else classes.delete(c);
+      },
+      contains: (c) => classes.has(c)
+    },
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    getAttribute: (k) => attrs.get(k) ?? null,
+    addEventListener: (ev, fn) => {
+      if (!listeners.has(ev)) listeners.set(ev, new Set());
+      listeners.get(ev).add(fn);
+    },
+    removeEventListener: (ev, fn) => listeners.get(ev)?.delete(fn),
+    dispatchEvent: (ev) => {
+      for (const fn of Array.from(listeners.get(ev.type) || [])) fn(ev);
+    },
+    click: () => {
+      const ev = { type: 'click', target: el, stopPropagation() {} };
+      for (const fn of Array.from(listeners.get('click') || [])) fn(ev);
+      if (typeof el.onclick === 'function') el.onclick(ev);
+    },
+    appendChild: (child) => {
+      children.push(child);
+      return child;
+    },
+    contains: (target) => target === el || children.some((c) => c.contains?.(target)),
+    querySelector: (sel) => el.querySelectorAll(sel)[0] || null,
+    querySelectorAll: (sel) => {
+      const parts = sel.split(',').map((s) => s.trim());
+      const out = [];
+      const walk = (node) => {
+        for (const ch of node.children || []) {
+          const match = parts.some((p) => {
+            if (p.startsWith('#')) return ch.id === p.slice(1);
+            if (p.startsWith('.')) return ch.classList?.contains(p.slice(1));
+            return false;
+          });
+          if (match) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(el);
+      return out;
+    },
+    set innerHTML(v) {
+      if (v === '') children.length = 0;
+    }
+  };
+  return el;
+}
+
+test('LOW_CONFIDENCE with candidates opens candidate picker modal without error toast and supports searchMvCandidates', async () => {
+  const prevDoc = global.document;
+  const prevWin = global.window;
+  const byId = new Map();
+  const body = createMockElement('body');
+  const toasts = [];
+
+  global.document = {
+    body,
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => {
+      const el = createMockElement(tag);
+      const origAppend = body.appendChild;
+      return new Proxy(el, {
+        set(target, prop, val) {
+          target[prop] = val;
+          if (prop === 'id' && val) byId.set(val, target);
+          return true;
+        }
+      });
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  global.window = {
+    MvSyncController,
+    showToast: (msg) => toasts.push(msg)
+  };
+
+  try {
+    const fetched = [];
+    const audio = createMockAudio({ paused: false, currentTime: 10 });
+    const engine = createMockEngine({ autoConfirm: true });
+    const player = new EclipseMvPlayer({
+      audioElement: audio,
+      engine,
+      apiBase: 'http://127.0.0.1:38472',
+      fetch: async (url) => {
+        fetched.push(url);
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            candidates: [
+              { videoId: 'kar12345678', title: 'Test Song Karaoke', channelTitle: 'Karaoke Channel', score: 0.92 }
+            ]
+          })
+        };
+      }
+    });
+
+    player._showCandidatePicker({
+      candidates: [{ videoId: 'cand1234567', title: 'Official MV', channelTitle: 'Artist', score: 0.65 }],
+      track: { id: 'song-low', title: 'Test Song', artist: 'Artist' }
+    });
+
+    const modal = byId.get('mv-candidate-picker-modal');
+    assert.ok(modal);
+    assert.equal(modal.classList.contains('hidden'), false);
+    assert.equal(toasts.length, 0);
+
+    const results = await player.searchMvCandidates('Test Song Karaoke');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].videoId, 'kar12345678');
+    assert.ok(fetched[0].includes('/api/ytm/mv?q=Test%20Song%20Karaoke'));
+
+    player.dispose();
+  } finally {
+    global.document = prevDoc;
+    global.window = prevWin;
+  }
+});
+
+test('Custom quality dropdown keeps all 5 options clickable, shows fallback badge, and updates quality', async () => {
+  const prevDoc = global.document;
+  const prevWin = global.window;
+
+  const dropdown = createMockElement('div', 'mv-quality-select');
+  dropdown.classList.add('mv-quality-dropdown');
+  dropdown.dataset.value = '720p';
+
+  const trigger = createMockElement('button', 'mv-quality-trigger');
+  trigger.classList.add('mv-quality-trigger');
+  const label = createMockElement('span', 'mv-quality-label');
+  label.classList.add('mv-quality-label');
+  label.textContent = '720p';
+  const fallbackBadge = createMockElement('span', 'mv-quality-fallback-badge');
+  fallbackBadge.classList.add('mv-quality-fallback-badge', 'hidden');
+  trigger.appendChild(label);
+  trigger.appendChild(fallbackBadge);
+
+  const menu = createMockElement('div', 'mv-quality-menu');
+  menu.classList.add('mv-quality-menu', 'hidden');
+
+  const optEls = ['auto', '1080p', '720p', '480p', '360p'].map((q) => {
+    const opt = createMockElement('button');
+    opt.classList.add('mv-quality-option');
+    if (q === '720p') opt.classList.add('active');
+    opt.dataset.value = q;
+    const badge = createMockElement('span');
+    badge.classList.add('mv-quality-opt-badge');
+    opt.appendChild(badge);
+    menu.appendChild(opt);
+    return opt;
+  });
+
+  dropdown.appendChild(trigger);
+  dropdown.appendChild(menu);
+
+  global.document = {
+    getElementById: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  global.window = { MvSyncController };
+
+  try {
+    const audio = createMockAudio({ paused: false, currentTime: 10 });
+    const engine = createMockEngine({ autoConfirm: true });
+    const statusBadge = createMockElement('span', 'mv-status-badge');
+
+    const player = new EclipseMvPlayer({
+      audioElement: audio,
+      engine,
+      qualitySelect: dropdown,
+      statusBadge
+    });
+
+    // Simulate backend returning 720p when 1080p is requested
+    player._syncQualityUi({
+      quality: '1080p',
+      qualityLabel: '720p',
+      availableQualities: ['auto', '720p', '360p']
+    });
+
+    // All 5 options remain clickable (never disabled)
+    assert.equal(optEls.every((o) => o.disabled === false), true);
+    assert.equal(fallbackBadge.classList.contains('hidden'), false);
+    assert.equal(fallbackBadge.textContent, '→ 720p');
+    assert.equal(statusBadge.textContent, 'Direct MV • 720p');
+
+    // Click 480p option
+    trigger.click();
+    assert.equal(menu.classList.contains('hidden'), false);
+    optEls[3].click();
+    assert.equal(menu.classList.contains('hidden'), true);
+    assert.equal(dropdown.dataset.value, '480p');
+    assert.equal(label.textContent, '480p');
+    assert.ok(engine.calls.some((c) => c[0] === 'setQuality' && c[1] === '480p'));
+
+    player.dispose();
+  } finally {
+    global.document = prevDoc;
+    global.window = prevWin;
+  }
 });

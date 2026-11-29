@@ -10797,9 +10797,192 @@ body:not(.perf) #np-queue-panel.open .np-queue-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 10px;
-  background: rgba(18, 18, 18, 0.95);
+  gap: 8px;
+  padding: 6px 10px;
+  background: rgba(14, 14, 22, 0.82);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+  position: relative;
+  z-index: 4;
+}
+.mv-bar-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mv-search-btn {
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.86);
+}
+.mv-search-btn:hover {
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(167, 139, 250, 0.45);
+  box-shadow: 0 0 12px rgba(139, 92, 246, 0.28);
+  color: #fff;
+}
+.mv-quality-dropdown {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.mv-quality-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.mv-quality-trigger:hover,
+.mv-quality-dropdown.open .mv-quality-trigger {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(167, 139, 250, 0.55);
+  box-shadow: 0 0 14px rgba(139, 92, 246, 0.35);
+}
+.mv-quality-chevron {
+  opacity: 0.75;
+  transition: transform 0.18s ease;
+}
+.mv-quality-dropdown.open .mv-quality-chevron {
+  transform: rotate(180deg);
+}
+.mv-quality-fallback-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(167, 139, 250, 0.22);
+  color: #ddd6fe;
+  border: 1px solid rgba(167, 139, 250, 0.35);
+}
+.mv-quality-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 132px;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(16, 16, 26, 0.92);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 18px rgba(139, 92, 246, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 20;
+  animation: mvPopoverIn 0.14s ease-out;
+}
+.mv-quality-menu.hidden {
+  display: none !important;
+}
+@keyframes mvPopoverIn {
+  from { opacity: 0; transform: translateY(4px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.mv-quality-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.mv-quality-option:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.mv-quality-option.active {
+  background: rgba(139, 92, 246, 0.26);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.45);
+}
+.mv-quality-opt-badge {
+  font-size: 9.5px;
+  color: rgba(221, 214, 254, 0.75);
+}
+.mv-candidate-picker-modal {
+  position: fixed;
+  right: 24px;
+  bottom: 96px;
+  z-index: 9999;
+  width: 360px;
+  max-height: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(16, 16, 26, 0.9);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6), 0 0 24px rgba(139, 92, 246, 0.18);
+  color: #fff;
+}
+.mv-candidate-picker-modal.hidden {
+  display: none !important;
+}
+.mv-candidate-search-row {
+  display: flex;
+  gap: 6px;
+}
+.mv-candidate-search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 12px;
+  outline: none;
+}
+.mv-candidate-search-input:focus {
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 0 12px rgba(139, 92, 246, 0.28);
+}
+.mv-candidate-search-submit {
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  background: rgba(139, 92, 246, 0.28);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mv-candidate-list {
+  overflow-y: auto;
+  max-height: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .mv-status-badge {
   font-size: 10.5px;

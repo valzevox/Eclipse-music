@@ -4401,6 +4401,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       btnToggleMv: el.btnToggleMv,
       loadingOverlay: el.mvLoadingOverlay,
       qualitySelect: document.getElementById('mv-quality-select'),
+      btnSearch: document.getElementById('btn-mv-search'),
       statusBadge: document.getElementById('mv-status-badge'),
       apiBase: `http://127.0.0.1:${port}`,
       apiToken: token,

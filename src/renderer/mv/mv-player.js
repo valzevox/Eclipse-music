@@ -869,9 +869,13 @@
       this.btnToggleMv = options.btnToggleMv || getEl(options.btnToggleMvId || 'btn-toggle-mv');
       this.loadingOverlay = options.loadingOverlay || getEl(options.loadingOverlayId || 'mv-loading-overlay');
       this.qualitySelect = options.qualitySelect || getEl(options.qualitySelectId || 'mv-quality-select');
+      this.btnSearch = options.btnSearch || getEl(options.btnSearchId || 'btn-mv-search');
       this.statusBadge = options.statusBadge || getEl(options.statusBadgeId || 'mv-status-badge');
       this.apiBase = options.apiBase || '';
       this.apiToken = options.apiToken || '';
+      this.fetchImpl = typeof options.fetch === 'function'
+        ? options.fetch
+        : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
       this.onOpenPanel = options.onOpenPanel || null;
       this._disposed = false;
       this._boundHandlers = [];
@@ -941,11 +945,84 @@
       bind(this.btnSong, 'click', () => this.switchToSong());
       bind(this.btnVideo, 'click', () => this.switchToVideo());
       bind(this.btnToggleMv, 'click', () => this.toggle());
-      bind(this.qualitySelect, 'change', () => {
-        if (this.qualitySelect) {
-          this.setQuality(this.qualitySelect.value);
-        }
+      bind(this.btnSearch, 'click', () => this.openCandidateSearch());
+      this._initQualityDropdown(bind);
+    }
+
+    _initQualityDropdown(bind) {
+      const qs = this.qualitySelect;
+      if (!qs) return;
+      if (qs.tagName === 'SELECT') {
+        bind(qs, 'change', () => this.setQuality(qs.value));
+        return;
+      }
+      const trigger = qs.querySelector?.('#mv-quality-trigger, .mv-quality-trigger');
+      const menu = qs.querySelector?.('#mv-quality-menu, .mv-quality-menu');
+      const closeMenu = () => {
+        qs.classList?.remove('open');
+        qs.setAttribute?.('aria-expanded', 'false');
+        menu?.classList?.add('hidden');
+      };
+      const openMenu = () => {
+        qs.classList?.add('open');
+        qs.setAttribute?.('aria-expanded', 'true');
+        menu?.classList?.remove('hidden');
+      };
+      bind(trigger, 'click', (e) => {
+        e?.stopPropagation?.();
+        if (qs.classList?.contains('open')) closeMenu();
+        else openMenu();
       });
+      const options = Array.from(qs.querySelectorAll?.('.mv-quality-option') || []);
+      for (const opt of options) {
+        bind(opt, 'click', (e) => {
+          e?.stopPropagation?.();
+          const val = normalizeQuality(opt.dataset?.value || opt.getAttribute?.('data-value') || '720p');
+          this._applyQualityDropdownSelection(val);
+          closeMenu();
+          this.setQuality(val);
+        });
+      }
+      if (typeof document !== 'undefined') {
+        bind(document, 'click', (e) => {
+          if (qs.contains && !qs.contains(e?.target)) {
+            closeMenu();
+          }
+        });
+      }
+    }
+
+    _applyQualityDropdownSelection(quality, qualityLabel = null) {
+      const qs = this.qualitySelect;
+      if (!qs) return;
+      const q = normalizeQuality(quality);
+      if (qs.tagName === 'SELECT') {
+        qs.value = q;
+        return;
+      }
+      if (qs.dataset) qs.dataset.value = q;
+      const labelEl = qs.querySelector?.('#mv-quality-label, .mv-quality-label');
+      if (labelEl) {
+        labelEl.textContent = q === 'auto' ? 'Auto' : q;
+      }
+      const fallbackBadge = qs.querySelector?.('#mv-quality-fallback-badge, .mv-quality-fallback-badge');
+      if (fallbackBadge) {
+        const lbl = String(qualityLabel || '').trim();
+        if (lbl && q !== 'auto' && lbl.toLowerCase() !== q.toLowerCase()) {
+          fallbackBadge.textContent = `→ ${lbl}`;
+          fallbackBadge.classList?.remove('hidden');
+        } else {
+          fallbackBadge.textContent = '';
+          fallbackBadge.classList?.add('hidden');
+        }
+      }
+      const options = Array.from(qs.querySelectorAll?.('.mv-quality-option') || []);
+      for (const opt of options) {
+        const val = String(opt.dataset?.value || opt.getAttribute?.('data-value') || '').toLowerCase();
+        const isActive = val === q;
+        opt.classList?.toggle('active', isActive);
+        opt.setAttribute?.('aria-selected', isActive ? 'true' : 'false');
+      }
     }
 
     setAudioElement(audio) {
@@ -1036,24 +1113,83 @@
     }
 
     async selectCandidate(songId, mvVideoId, offsetMs = 0) {
-      if (!songId || !mvVideoId) return;
-      await fetch(`${this.apiBase}/api/ytm/mv/override`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...this._authHeaders() },
-        body: JSON.stringify({ songId, mvVideoId, offsetMs, offsetUserOverride: true })
-      });
+      if (!mvVideoId) return;
+      const targetSongId = songId || this.sync.currentTrack?.id || this.sync.currentTrack?.songId || mvVideoId;
+      if (typeof this.fetchImpl === 'function') {
+        await this.fetchImpl(`${this.apiBase}/api/ytm/mv/override`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...this._authHeaders() },
+          body: JSON.stringify({ songId: targetSongId, mvVideoId, offsetMs, offsetUserOverride: true })
+        });
+      }
+      if (!this.sync.currentTrack) {
+        this.sync.currentTrack = { id: targetSongId };
+      }
       await this.sync.switchToVideo();
+    }
+
+    async searchMvCandidates(query) {
+      const q = String(query || '').trim();
+      if (!q || typeof this.fetchImpl !== 'function') return [];
+      const url = `${this.apiBase}/api/ytm/mv?q=${encodeURIComponent(q)}&title=${encodeURIComponent(q)}&forceRefresh=1`;
+      const resp = await this.fetchImpl(url, { headers: this._authHeaders() });
+      if (!resp || !resp.ok) return [];
+      const data = await resp.json();
+      if (Array.isArray(data?.candidates) && data.candidates.length) {
+        return data.candidates;
+      }
+      if (data?.videoId) {
+        return [{
+          videoId: data.videoId,
+          title: data.title || q,
+          channelTitle: data.channelTitle || '',
+          durationSec: data.durationSec,
+          thumbnail: data.thumbnail,
+          score: data.score || 1
+        }];
+      }
+      return [];
+    }
+
+    async openCandidateSearch(initialQuery = '') {
+      const track = this.sync.currentTrack || null;
+      const defaultQuery = String(
+        initialQuery ||
+        [track?.title, track?.artist || (track?.artists && track.artists[0]?.name)].filter(Boolean).join(' ')
+      ).trim();
+      this._showCandidatePicker({ candidates: [], track, forceOpen: true, query: defaultQuery });
+      if (defaultQuery) {
+        try {
+          const results = await this.searchMvCandidates(defaultQuery);
+          this._renderCandidateList(results, track);
+        } catch (_) {}
+      }
     }
 
     _syncQualityUi(info) {
       if (!info) return;
-      if (this.qualitySelect && Array.isArray(info.availableQualities)) {
-        const avail = new Set(info.availableQualities.map((q) => String(q).toLowerCase()));
-        for (const opt of Array.from(this.qualitySelect.options || [])) {
-          opt.disabled = !avail.has(String(opt.value).toLowerCase());
-        }
-        if (info.quality) {
-          this.qualitySelect.value = info.quality;
+      if (this.qualitySelect) {
+        const avail = Array.isArray(info.availableQualities)
+          ? new Set(info.availableQualities.map((q) => String(q).toLowerCase()))
+          : null;
+        if (this.qualitySelect.tagName === 'SELECT') {
+          for (const opt of Array.from(this.qualitySelect.options || [])) {
+            opt.disabled = false;
+          }
+          if (info.quality) {
+            this.qualitySelect.value = info.quality;
+          }
+        } else {
+          const options = Array.from(this.qualitySelect.querySelectorAll?.('.mv-quality-option') || []);
+          for (const opt of options) {
+            opt.disabled = false;
+            const val = String(opt.dataset?.value || opt.getAttribute?.('data-value') || '').toLowerCase();
+            const badge = opt.querySelector?.('.mv-quality-opt-badge');
+            if (badge) {
+              badge.textContent = (avail && val !== 'auto' && !avail.has(val)) ? '~' : '';
+            }
+          }
+          this._applyQualityDropdownSelection(info.quality || this.sync.quality, info.qualityLabel);
         }
       }
       if (this.statusBadge && info.qualityLabel) {
@@ -1070,33 +1206,24 @@
       if (this.wrapper) this.wrapper.classList.toggle('hidden', !isVideo);
     }
 
-    _showCandidatePicker({ candidates = [], track }) {
-      if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-        window.showToast('No confident MV match found — keeping audio playing', 'info');
+    _renderCandidateList(candidates, track) {
+      if (typeof document === 'undefined') return;
+      const listEl = document.getElementById('mv-candidate-list');
+      const modal = document.getElementById('mv-candidate-picker-modal');
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      if (!candidates || !candidates.length) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:12px;opacity:0.65;padding:12px 4px;text-align:center;';
+        empty.textContent = 'Nhập tên bài hát hoặc Karaoke để tìm video';
+        listEl.appendChild(empty);
+        return;
       }
-      if (typeof document === 'undefined' || !candidates.length) return;
-      let modal = document.getElementById('mv-candidate-picker-modal');
-      if (!modal) {
-        modal = document.createElement('div');
-        modal.id = 'mv-candidate-picker-modal';
-        modal.className = 'mv-candidate-picker-modal hidden';
-        modal.style.cssText = 'position:fixed;right:24px;bottom:96px;z-index:9999;width:340px;max-height:360px;overflow:auto;padding:14px;border-radius:16px;background:rgba(18,18,28,0.88);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,0.12);color:#fff;';
-        document.body.appendChild(modal);
-      }
-      modal.innerHTML = '';
-      const header = document.createElement('div');
-      header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-weight:600;font-size:13px;';
-      header.textContent = 'Select Music Video';
-      const closeBtn = document.createElement('button');
-      closeBtn.textContent = '×';
-      closeBtn.style.cssText = 'background:none;border:none;color:#fff;font-size:18px;cursor:pointer;';
-      closeBtn.onclick = () => modal.classList.add('hidden');
-      header.appendChild(closeBtn);
-      modal.appendChild(header);
-
       for (const c of candidates) {
         const row = document.createElement('button');
-        row.style.cssText = 'display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:8px 10px;margin-bottom:6px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.08);color:#fff;cursor:pointer;';
+        row.type = 'button';
+        row.className = 'mv-candidate-row';
+        row.style.cssText = 'display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.08);color:#fff;cursor:pointer;';
         if (c.thumbnail) {
           const img = document.createElement('img');
           img.src = c.thumbnail;
@@ -1114,16 +1241,87 @@
         const durText = Number.isFinite(c.durationSec) && c.durationSec > 0
           ? ` • ${Math.floor(c.durationSec / 60)}:${String(Math.floor(c.durationSec % 60)).padStart(2, '0')}`
           : '';
-        sub.textContent = `${c.channelTitle || c.artist || ''}${durText} • ${Math.round((c.score || 0) * 100)}%`;
+        const scoreText = Number.isFinite(c.score) ? ` • ${Math.round(c.score * 100)}%` : '';
+        sub.textContent = `${c.channelTitle || c.artist || ''}${durText}${scoreText}`;
         info.appendChild(t);
         info.appendChild(sub);
         row.appendChild(info);
         row.onclick = () => {
-          modal.classList.add('hidden');
+          modal?.classList?.add('hidden');
           this.selectCandidate(track?.id || track?.songId, c.videoId, 0);
         };
-        modal.appendChild(row);
+        listEl.appendChild(row);
       }
+    }
+
+    _showCandidatePicker({ candidates = [], track, forceOpen = false, query = '' }) {
+      if (!candidates.length && !forceOpen) {
+        if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+          window.showToast('No confident MV match found — keeping audio playing', 'info');
+        }
+        return;
+      }
+      if (typeof document === 'undefined') return;
+      let modal = document.getElementById('mv-candidate-picker-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'mv-candidate-picker-modal';
+        modal.className = 'mv-candidate-picker-modal hidden';
+        document.body.appendChild(modal);
+      }
+      modal.innerHTML = '';
+      const header = document.createElement('div');
+      header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:13px;';
+      header.textContent = 'Tìm MV / Karaoke';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = '×';
+      closeBtn.style.cssText = 'background:none;border:none;color:#fff;font-size:18px;cursor:pointer;';
+      closeBtn.onclick = () => modal.classList.add('hidden');
+      header.appendChild(closeBtn);
+      modal.appendChild(header);
+
+      const searchRow = document.createElement('div');
+      searchRow.className = 'mv-candidate-search-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.id = 'mv-candidate-search-input';
+      input.className = 'mv-candidate-search-input';
+      input.placeholder = 'Tìm MV hoặc Karaoke...';
+      input.value = query || [track?.title, track?.artist || (track?.artists && track.artists[0]?.name)].filter(Boolean).join(' ');
+      const searchBtn = document.createElement('button');
+      searchBtn.type = 'button';
+      searchBtn.id = 'mv-candidate-search-submit';
+      searchBtn.className = 'mv-candidate-search-submit';
+      searchBtn.textContent = 'Tìm';
+      const runSearch = async () => {
+        const q = input.value.trim();
+        if (!q) return;
+        searchBtn.disabled = true;
+        try {
+          const results = await this.searchMvCandidates(q);
+          this._renderCandidateList(results, track);
+        } finally {
+          searchBtn.disabled = false;
+        }
+      };
+      searchBtn.onclick = runSearch;
+      input.onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          runSearch();
+        }
+      };
+      searchRow.appendChild(input);
+      searchRow.appendChild(searchBtn);
+      modal.appendChild(searchRow);
+
+      const listEl = document.createElement('div');
+      listEl.id = 'mv-candidate-list';
+      listEl.className = 'mv-candidate-list';
+      modal.appendChild(listEl);
+
+      this._renderCandidateList(candidates, track);
       modal.classList.remove('hidden');
     }
   }

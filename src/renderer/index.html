@@ -2418,16 +2418,29 @@
           </div>
           <div class="mv-player-bar">
             <span class="mv-status-badge" id="mv-status-badge">Direct MV</span>
-            <select id="mv-quality-select" class="mv-quality-select" title="MV Quality" aria-label="MV Quality" style="background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:2px 6px;font-size:11px;cursor:pointer;outline:none;">
-              <option value="auto">Auto</option>
-              <option value="1080p">1080p</option>
-              <option value="720p" selected>720p</option>
-              <option value="480p">480p</option>
-              <option value="360p">360p</option>
-            </select>
-            <button class="mv-action-btn" id="btn-mv-popout" title="Thu phóng kích thước MV">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
-            </button>
+            <div class="mv-bar-controls">
+              <button type="button" class="mv-action-btn mv-search-btn" id="btn-mv-search" title="Tìm MV / Karaoke" aria-label="Tìm MV / Karaoke">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <span>Tìm MV / Karaoke</span>
+              </button>
+              <div id="mv-quality-select" class="mv-quality-dropdown" data-value="720p" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-label="MV Quality">
+                <button type="button" class="mv-quality-trigger" id="mv-quality-trigger" title="MV Quality">
+                  <span class="mv-quality-label" id="mv-quality-label">720p</span>
+                  <span class="mv-quality-fallback-badge hidden" id="mv-quality-fallback-badge"></span>
+                  <svg class="mv-quality-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
+                <div class="mv-quality-menu hidden" id="mv-quality-menu" role="listbox">
+                  <button type="button" class="mv-quality-option" data-value="auto" role="option" aria-selected="false"><span>Auto</span><span class="mv-quality-opt-badge"></span></button>
+                  <button type="button" class="mv-quality-option" data-value="1080p" role="option" aria-selected="false"><span>1080p</span><span class="mv-quality-opt-badge"></span></button>
+                  <button type="button" class="mv-quality-option active" data-value="720p" role="option" aria-selected="true"><span>720p</span><span class="mv-quality-opt-badge"></span></button>
+                  <button type="button" class="mv-quality-option" data-value="480p" role="option" aria-selected="false"><span>480p</span><span class="mv-quality-opt-badge"></span></button>
+                  <button type="button" class="mv-quality-option" data-value="360p" role="option" aria-selected="false"><span>360p</span><span class="mv-quality-opt-badge"></span></button>
+                </div>
+              </div>
+              <button class="mv-action-btn" id="btn-mv-popout" title="Thu phóng kích thước MV">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+              </button>
+            </div>
           </div>
         </div>
         <div class="right-panel-meta">
