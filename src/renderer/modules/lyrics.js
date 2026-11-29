@@ -2795,7 +2795,7 @@ function renderSyncLines() {
 function handleSyncLineClick(idx) {
   if (!syncState.active || !el.nativeAudio) return;
 
-  const currentTime = el.nativeAudio.currentTime || 0;
+  const currentTime = Math.max(0, (el.nativeAudio.currentTime || 0) - 0.18);
   syncState.lines[idx].time = currentTime;
 
   let next = -1;
