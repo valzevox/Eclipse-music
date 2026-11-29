@@ -1142,6 +1142,22 @@ function backgroundActive() {
   return !!localStorage.getItem('eclipse_bg_url') || getAdv('cover_bg', true);
 }
 
+function applyCanvasUiAlpha(active, _isVideo) {
+  if (document.body.classList.contains('light') || document.body.getAttribute('data-theme') === 'light') return;
+  const autoEnabled = localStorage.getItem('eclipse_canvas_auto_alpha') !== '0';
+  if (active && autoEnabled) {
+    const rawTarget = parseInt(localStorage.getItem('eclipse_canvas_ui_alpha') || '25', 10);
+    const targetAlpha = Math.max(0, Math.min(100, isNaN(rawTarget) ? 25 : rawTarget));
+    document.documentElement.style.setProperty('--ui-alpha', `${targetAlpha}%`);
+  } else {
+    const rawUi = parseInt(localStorage.getItem('eclipse_ui_alpha') || '20', 10);
+    const uiAlpha = Math.max(0, Math.min(100, isNaN(rawUi) ? 20 : rawUi));
+    document.documentElement.style.setProperty('--ui-alpha', `${uiAlpha}%`);
+  }
+  if (typeof refreshCachedThemeColors === 'function') refreshCachedThemeColors();
+}
+if (typeof window !== 'undefined') window.applyCanvasUiAlpha = applyCanvasUiAlpha;
+
 function onBackgroundChanged(kind, enabled) {
   if (document.body.classList.contains('light') || document.body.getAttribute('data-theme') === 'light') return;
   if (!getAdv('ui_alpha_auto', true)) return;

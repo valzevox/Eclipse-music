@@ -9,7 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { PassThrough } = require('node:stream');
 
-const { startServer, stopServer, getServerToken } = require('../src/server/server');
+const { startServer, stopServer, getServerToken, streamUrlCache, fetchCanvasForTrack, handleStreamInfo, fetchYoutubePlaylistDirect } = require('../src/server/server');
 
 function request(port, path, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -219,5 +219,82 @@ test('POST /api/romanize preserves Latin and normal lines unchanged', async () =
     assert.deepStrictEqual(data.romanized, inputLines);
   } finally {
     await stopServer();
+  }
+});
+
+test('fetchCanvasForTrack falls back to upgraded iTunes artwork and YouTube thumbnail', async () => {
+  const origGet = https.get;
+  let mode = 'artwork';
+  https.get = (url, opts, cb) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    const req = new PassThrough();
+    req.destroy = () => {};
+    process.nextTick(() => {
+      const resp = new PassThrough();
+      resp.statusCode = 200;
+      callback(resp);
+      if (mode === 'artwork') {
+        resp.end(JSON.stringify({
+          results: [{ artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/100x100bb.jpg' }]
+        }));
+      } else {
+        resp.end(JSON.stringify({ results: [] }));
+      }
+    });
+    return req;
+  };
+
+  try {
+    mode = 'artwork';
+    const artRes = await fetchCanvasForTrack('Static Canvas Song', 'Test Artist', 'dQw4w9WgXcQ');
+    assert.strictEqual(artRes.success, true);
+    assert.strictEqual(artRes.isVideo, false);
+    assert.strictEqual(artRes.canvasUrl, 'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/1000x1000bb.jpg');
+
+    mode = 'empty';
+    const ytRes = await fetchCanvasForTrack('No Artwork Song', 'Test Artist', 'sABVNz31WA0');
+    assert.strictEqual(ytRes.success, true);
+    assert.strictEqual(ytRes.isVideo, false);
+    assert.strictEqual(ytRes.canvasUrl, 'https://i.ytimg.com/vi/sABVNz31WA0/hqdefault.jpg');
+
+    const noneRes = await fetchCanvasForTrack('No Artwork Invalid Id', 'Test Artist', 'invalid_id');
+    assert.strictEqual(noneRes.success, true);
+    assert.strictEqual(noneRes.isVideo, false);
+    assert.strictEqual(noneRes.canvasUrl, null);
+  } finally {
+    https.get = origGet;
+  }
+});
+
+test('handleStreamInfo clears stale streamUrlCache when forceRefresh=1', async () => {
+  const cacheKey = 'dqw4w9wgxcq_medium';
+  streamUrlCache.set(cacheKey, {
+    timestamp: Date.now(),
+    expiresAt: Date.now() + 60000,
+    data: { success: true, streamUrl: 'https://stale.googlevideo.com/videoplayback' }
+  });
+  assert.strictEqual(streamUrlCache.has(cacheKey), true);
+
+  const { EventEmitter } = require('node:events');
+  const req = new EventEmitter();
+  req.url = '/api/stream-info?id=dQw4w9WgXcQ&platform=youtube&forceRefresh=1';
+  const res = new EventEmitter();
+  res.writableEnded = false;
+  res.writeHead = () => {};
+  res.end = () => { res.writableEnded = true; };
+
+  await handleStreamInfo(req, res, '', 'dQw4w9WgXcQ', 'youtube', '', '', 0, '', 1);
+  assert.strictEqual(streamUrlCache.has(cacheKey), false);
+});
+
+test('fetchYoutubePlaylistDirect resolves valid 11-char YouTube tracks via InnerTube', async () => {
+  const pl = await fetchYoutubePlaylistDirect('PLtwslSk3cGoQBFMKIqqEPj1Lc8505GYgm', 'youtube');
+  assert.ok(pl && Array.isArray(pl.tracks) && pl.tracks.length > 0, 'expected non-empty playlist tracks');
+  for (const t of pl.tracks) {
+    assert.match(t.id, /^[a-zA-Z0-9_-]{11}$/);
+    assert.ok(t.url.startsWith('https://www.youtube.com/watch?v='));
+    assert.ok(typeof t.title === 'string' && t.title.length > 0);
+    assert.ok(typeof t.artist === 'string' && t.artist.length > 0);
+    assert.strictEqual(t.platform, 'youtube');
   }
 });

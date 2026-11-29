@@ -1838,7 +1838,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   function applyUiOpacity() {
     const rawUi = parseInt(localStorage.getItem('eclipse_ui_alpha') || '20', 10);
     const rawText = parseInt(localStorage.getItem('eclipse_text_alpha') || '100', 10);
-    const uiAlpha = Math.max(20, Math.min(100, isNaN(rawUi) ? 100 : rawUi));
+    const uiAlpha = Math.max(0, Math.min(100, isNaN(rawUi) ? 100 : rawUi));
     const textAlpha = Math.max(1, Math.min(100, isNaN(rawText) ? 100 : rawText));
 
     document.documentElement.style.setProperty('--ui-alpha', `${uiAlpha}%`);
@@ -3060,55 +3060,133 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function syncCanvasVideoBgVisibility() {
     const vidEl = document.getElementById('canvas-video-bg');
-    if (!vidEl) return;
-    if (_eclipseMvPlayer?.isMvActive()) {
-      vidEl.classList.remove('active');
-      vidEl.classList.add('hidden');
-      try { vidEl.pause(); } catch (_) {}
-    } else if (vidEl.src && localStorage.getItem('eclipse_canvas_enabled') !== '0') {
+    const staticEl = document.getElementById('canvas-static-bg');
+    const mvActive = Boolean(_eclipseMvPlayer?.isMvActive());
+    const canvasEnabled = localStorage.getItem('eclipse_canvas_enabled') !== '0';
+
+    if (mvActive || !canvasEnabled) {
+      if (vidEl) {
+        vidEl.classList.remove('active');
+        vidEl.classList.add('hidden');
+        try { vidEl.pause(); } catch (_) {}
+      }
+      if (staticEl) {
+        staticEl.classList.remove('active');
+        staticEl.classList.add('hidden');
+      }
+      window.applyCanvasUiAlpha?.(false, false);
+      return;
+    }
+
+    if (vidEl && vidEl.src) {
       vidEl.classList.remove('hidden');
       vidEl.classList.add('active');
       if (!document.hidden) vidEl.play().catch(() => {});
+      if (staticEl) {
+        staticEl.classList.remove('active');
+        staticEl.classList.add('hidden');
+      }
+      window.applyCanvasUiAlpha?.(true, true);
+    } else if (staticEl && staticEl.getAttribute('src')) {
+      if (vidEl) {
+        vidEl.classList.remove('active');
+        vidEl.classList.add('hidden');
+        try { vidEl.pause(); } catch (_) {}
+      }
+      staticEl.classList.remove('hidden');
+      staticEl.classList.add('active');
+      window.applyCanvasUiAlpha?.(true, false);
+    } else {
+      window.applyCanvasUiAlpha?.(false, false);
     }
   }
 
-    async function loadCanvasForTrack(track) {
+  async function loadCanvasForTrack(track) {
     const vidEl = document.getElementById('canvas-video-bg');
-    if (!vidEl) return;
+    const staticEl = document.getElementById('canvas-static-bg');
+    if (!vidEl && !staticEl) return;
+
+    const hideAllCanvas = () => {
+      if (vidEl) {
+        vidEl.classList.remove('active');
+        vidEl.classList.add('hidden');
+        try { vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load(); } catch (_) {}
+      }
+      if (staticEl) {
+        staticEl.classList.remove('active');
+        staticEl.classList.add('hidden');
+        try { staticEl.removeAttribute('src'); } catch (_) {}
+      }
+      window.applyCanvasUiAlpha?.(false, false);
+    };
+
     if (localStorage.getItem('eclipse_canvas_enabled') === '0' || !track) {
-      vidEl.classList.remove('active');
-      vidEl.classList.add('hidden');
-      try { vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load(); } catch (_) {}
+      hideAllCanvas();
       return;
     }
+
     const vid = track.id || track.videoId || '';
     const title = track.title || '';
     const artist = track.artist || '';
+    const showStaticCanvas = (imgUrl) => {
+      if (vidEl) {
+        vidEl.classList.remove('active');
+        vidEl.classList.add('hidden');
+        try { vidEl.pause(); vidEl.removeAttribute('src'); vidEl.load(); } catch (_) {}
+      }
+      if (staticEl && imgUrl) {
+        if (staticEl.getAttribute('src') !== imgUrl) {
+          staticEl.src = imgUrl;
+        }
+        if (_eclipseMvPlayer?.isMvActive()) {
+          staticEl.classList.remove('active');
+          staticEl.classList.add('hidden');
+          window.applyCanvasUiAlpha?.(false, false);
+        } else {
+          staticEl.classList.remove('hidden');
+          staticEl.classList.add('active');
+          window.applyCanvasUiAlpha?.(true, false);
+        }
+      } else {
+        if (staticEl) {
+          staticEl.classList.remove('active');
+          staticEl.classList.add('hidden');
+          try { staticEl.removeAttribute('src'); } catch (_) {}
+        }
+        window.applyCanvasUiAlpha?.(false, false);
+      }
+    };
+
     try {
       const origin = typeof state !== 'undefined' && state.serverPort ? `http://127.0.0.1:${state.serverPort}` : (window.location && window.location.origin ? window.location.origin : 'http://127.0.0.1:3000');
       const res = await fetch(`${origin}/api/canvas?videoId=${encodeURIComponent(vid)}&title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}`);
       const data = await res.json();
-      if (data && data.success && data.canvasUrl && data.isVideo) {
+      if (data && data.success && data.canvasUrl && data.isVideo && vidEl) {
         if (vidEl.src !== data.canvasUrl) {
           vidEl.src = data.canvasUrl;
+        }
+        if (staticEl) {
+          staticEl.classList.remove('active');
+          staticEl.classList.add('hidden');
+          try { staticEl.removeAttribute('src'); } catch (_) {}
         }
         if (_eclipseMvPlayer?.isMvActive()) {
           vidEl.classList.remove('active');
           vidEl.classList.add('hidden');
           try { vidEl.pause(); } catch (_) {}
+          window.applyCanvasUiAlpha?.(false, false);
         } else {
           vidEl.classList.remove('hidden');
           vidEl.classList.add('active');
           vidEl.play().catch(() => {});
+          window.applyCanvasUiAlpha?.(true, true);
         }
       } else {
-        vidEl.classList.remove('active');
-        vidEl.classList.add('hidden');
-        try { vidEl.pause(); } catch (_) {}
+        const fallbackImg = (data && data.success && data.canvasUrl) ? data.canvasUrl : (track.thumbnail || '');
+        showStaticCanvas(fallbackImg);
       }
     } catch (_) {
-      vidEl.classList.remove('active');
-      vidEl.classList.add('hidden');
+      showStaticCanvas(track.thumbnail || '');
     }
   }
 
@@ -4910,7 +4988,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         const forceYtDlpParam = (cur._retryCount >= 2) ? '&forceYtDlp=1' : '';
         const retryTimeoutMs = (cur._retryCount >= 2) ? 25000 : 12000;
         const tokenParam = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
-        const retryUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(retryTrackUrl)}&id=${encodeURIComponent(retryYtId)}&platform=${encodeURIComponent(cur.platform || state.platform)}&title=${encodeURIComponent(cur.title || '')}&artist=${encodeURIComponent(cur.artist || '')}&duration=${encodeURIComponent(cur.duration || 0)}&quality=${qQuality}&q=${qSearch}${forceYtDlpParam}&token=${encodeURIComponent(tokenParam)}&bust=${Date.now()}`;
+        const retryUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(retryTrackUrl)}&id=${encodeURIComponent(retryYtId)}&platform=${encodeURIComponent(cur.platform || state.platform)}&title=${encodeURIComponent(cur.title || '')}&artist=${encodeURIComponent(cur.artist || '')}&duration=${encodeURIComponent(cur.duration || 0)}&quality=${qQuality}&q=${qSearch}&forceRefresh=1${forceYtDlpParam}&token=${encodeURIComponent(tokenParam)}&bust=${Date.now()}`;
         const r = await fetch(retryUrl, { signal: AbortSignal.timeout(retryTimeoutMs) });
         d = await r.json();
         if (myToken !== state.loadToken) return;
@@ -4955,6 +5033,10 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           return;
         }
       } catch (_) {}
+
+      if (cur._retryCount < 2 && myToken === state.loadToken) {
+        return recoverCurrentStreamOnce(resumePos, myToken);
+      }
 
       cur._gaveUp = true;
       cur._unavailNotice = true;
@@ -5028,8 +5110,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         return;
       }
 
-      if (retryStage <= 1) {
-        cur._errorRetryStage = 2;
+      if (retryStage <= 2) {
+        cur._errorRetryStage = retryStage + 1;
         const pos = (el.nativeAudio && Number.isFinite(el.nativeAudio.currentTime)) ? el.nativeAudio.currentTime : 0;
         await recoverCurrentStream(pos);
         if (myToken !== state.loadToken || !cur._gaveUp) return;
@@ -8709,10 +8791,47 @@ function bindCoverHoldZoom(wrapEl) {
 
   if (el.sliderUiAlpha) {
     el.sliderUiAlpha.addEventListener('input', (e) => {
-      const val = Math.max(20, Math.min(100, parseInt(e.target.value, 10) || 100));
+      const parsed = parseInt(e.target.value, 10);
+      const val = Math.max(0, Math.min(100, isNaN(parsed) ? 100 : parsed));
       if (el.valUiAlpha) el.valUiAlpha.textContent = `${val}%`;
       document.documentElement.style.setProperty('--ui-alpha', `${val}%`);
       localStorage.setItem('eclipse_ui_alpha', val.toString());
+      refreshCachedThemeColors();
+    });
+  }
+
+  const sliderCanvasUiAlpha = document.getElementById('slider-canvas-ui-alpha');
+  const valCanvasUiAlpha = document.getElementById('val-canvas-ui-alpha');
+  const chkCanvasAutoAlpha = document.getElementById('chk-canvas-auto-alpha');
+
+  if (sliderCanvasUiAlpha) {
+    const rawCanvasAlpha = parseInt(localStorage.getItem('eclipse_canvas_ui_alpha') ?? '25', 10);
+    const initCanvasAlpha = Math.max(0, Math.min(100, isNaN(rawCanvasAlpha) ? 25 : rawCanvasAlpha));
+    sliderCanvasUiAlpha.value = initCanvasAlpha;
+    if (valCanvasUiAlpha) valCanvasUiAlpha.textContent = `${initCanvasAlpha}%`;
+    sliderCanvasUiAlpha.addEventListener('input', (e) => {
+      const parsed = parseInt(e.target.value, 10);
+      const val = Math.max(0, Math.min(100, isNaN(parsed) ? 25 : parsed));
+      if (valCanvasUiAlpha) valCanvasUiAlpha.textContent = `${val}%`;
+      localStorage.setItem('eclipse_canvas_ui_alpha', val.toString());
+      const vidEl = document.getElementById('canvas-video-bg');
+      const staticEl = document.getElementById('canvas-static-bg');
+      const isVideo = Boolean(vidEl && vidEl.classList.contains('active'));
+      const hasCanvas = isVideo || Boolean(staticEl && staticEl.classList.contains('active'));
+      window.applyCanvasUiAlpha?.(hasCanvas, isVideo);
+      refreshCachedThemeColors();
+    });
+  }
+
+  if (chkCanvasAutoAlpha) {
+    chkCanvasAutoAlpha.checked = localStorage.getItem('eclipse_canvas_auto_alpha') !== '0';
+    chkCanvasAutoAlpha.addEventListener('change', (e) => {
+      localStorage.setItem('eclipse_canvas_auto_alpha', e.target.checked ? '1' : '0');
+      const vidEl = document.getElementById('canvas-video-bg');
+      const staticEl = document.getElementById('canvas-static-bg');
+      const isVideo = Boolean(vidEl && vidEl.classList.contains('active'));
+      const hasCanvas = isVideo || Boolean(staticEl && staticEl.classList.contains('active'));
+      window.applyCanvasUiAlpha?.(hasCanvas, isVideo);
       refreshCachedThemeColors();
     });
   }
@@ -9262,6 +9381,7 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   const RIFF_APP_ICONS = [
+    { id: 'icon.png', label: 'Default (Eclipse)' },
     { id: '01-default.svg', label: 'Default' },
     { id: '02-editor.svg', label: 'Editor' },
     { id: '03-orbit.svg', label: 'Orbit' },
@@ -9283,12 +9403,12 @@ function bindCoverHoldZoom(wrapEl) {
     { id: '20-vice.svg', label: 'Vice Sunset' }
   ];
   function resolveAppIconSrc(val) {
-    if (!val) return '../../assets/02-editor.svg';
+    if (!val) return '../../assets/icon.png';
     if (val.startsWith('file:') || val.startsWith('http') || val.startsWith('data:')) return val;
     return '../../assets/' + val.replace(/^.*assets\//, '');
   }
   function applyHomeAppIcon(val) {
-    const chosen = val || localStorage.getItem('eclipse_app_icon') || '02-editor.svg';
+    const chosen = val || localStorage.getItem('eclipse_app_icon') || 'icon.png';
     localStorage.setItem('eclipse_app_icon', chosen);
     const homeImg = document.getElementById('nav-home-app-icon');
     if (homeImg) homeImg.src = resolveAppIconSrc(chosen);
@@ -9301,7 +9421,7 @@ function bindCoverHoldZoom(wrapEl) {
   }
   function initAppIconPicker() {
     const grid = document.getElementById('app-icon-picker-grid');
-    const saved = localStorage.getItem('eclipse_app_icon') || '02-editor.svg';
+    const saved = localStorage.getItem('eclipse_app_icon') || 'icon.png';
     if (grid) {
       grid.innerHTML = '';
       RIFF_APP_ICONS.forEach(item => {

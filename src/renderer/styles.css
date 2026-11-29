@@ -11582,9 +11582,11 @@ body:not(.perf) #np-queue-panel.open .np-queue-row {
 .canvas-video-bg.active {
   opacity: 1;
 }
-.canvas-video-bg.hidden {
-  display: none;
-}
+.canvas-video-bg.hidden { display: none; }
+.canvas-static-bg.active { animation: eclipseStaticCanvasDrift 24s ease-in-out infinite alternate; }
+body.perf .canvas-static-bg.active { animation: none; }
+@media (prefers-reduced-motion: reduce) { .canvas-static-bg.active { animation: none; } }
+@keyframes eclipseStaticCanvasDrift { 0% { transform: scale(1.02) translate3d(0, 0, 0); } 100% { transform: scale(1.09) translate3d(-1%, -1%, 0); } }
 
 /* --- ECLIPSE TOP MOMENT PIN & LYRIC GAP NOTE FILL --- */
 .top-moment-pin {
