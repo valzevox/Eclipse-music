@@ -410,9 +410,14 @@ function createCdpSessionCleanup({
     exited = true;
   };
 
+  const onEarlyError = () => {
+    if (!proc.pid) exited = true;
+  };
+
   if (proc && typeof proc.once === 'function' && !exited) {
     proc.once('exit', onEarlyExit);
-    proc.once('error', onEarlyExit);
+    proc.once('close', onEarlyExit);
+    proc.once('error', onEarlyError);
   }
 
   const detachEarlyListeners = () => {
@@ -420,10 +425,12 @@ function createCdpSessionCleanup({
     try {
       if (typeof proc.removeListener === 'function') {
         proc.removeListener('exit', onEarlyExit);
-        proc.removeListener('error', onEarlyExit);
+        proc.removeListener('close', onEarlyExit);
+        proc.removeListener('error', onEarlyError);
       } else if (typeof proc.off === 'function') {
         proc.off('exit', onEarlyExit);
-        proc.off('error', onEarlyExit);
+        proc.off('close', onEarlyExit);
+        proc.off('error', onEarlyError);
       }
     } catch (_) {}
   };
@@ -441,10 +448,12 @@ function createCdpSessionCleanup({
           try {
             if (typeof proc.removeListener === 'function') {
               proc.removeListener('exit', onDone);
-              proc.removeListener('error', onDone);
+              proc.removeListener('close', onDone);
+              proc.removeListener('error', onError);
             } else if (typeof proc.off === 'function') {
               proc.off('exit', onDone);
-              proc.off('error', onDone);
+              proc.off('close', onDone);
+              proc.off('error', onError);
             }
           } catch (_) {}
         }
@@ -454,9 +463,16 @@ function createCdpSessionCleanup({
         exited = true;
         done(true);
       };
+      const onError = () => {
+        if (!proc.pid) {
+          exited = true;
+          done(true);
+        }
+      };
       if (proc && typeof proc.once === 'function') {
         proc.once('exit', onDone);
-        proc.once('error', onDone);
+        proc.once('close', onDone);
+        proc.once('error', onError);
       }
       timer = setTimeout(() => done(!isProcAlive()), timeoutMs);
       if (typeof timer.unref === 'function') timer.unref();

@@ -367,7 +367,7 @@ test('createCdpSessionCleanup skips SIGKILL when process exits before soft deadl
   assert.deepEqual(removedDirs, ['/tmp/eclipse-yt-login-graceful']);
 });
 
-test('createCdpSessionCleanup handles error event and browser launch failure cleanly', async () => {
+test('createCdpSessionCleanup handles spawn-failure error (!proc.pid) and browser launch failure cleanly', async () => {
   const proc = new EventEmitter();
   proc.exitCode = null;
   proc.signalCode = null;
@@ -407,4 +407,45 @@ test('createCdpSessionCleanup handles error event and browser launch failure cle
   assert.equal(wsClosed, 1);
   assert.equal(timersCleared, 1);
   assert.deepEqual(removedNullDirs, ['/tmp/eclipse-yt-login-nolaunch']);
+});
+
+test('createCdpSessionCleanup does not treat error on running proc (with pid) as exit and still escalates', async () => {
+  const proc = new EventEmitter();
+  proc.pid = 12345;
+  proc.exitCode = null;
+  proc.signalCode = null;
+  const signals = [];
+  proc.kill = (sig) => {
+    signals.push(sig);
+    proc.emit('error', new Error('kill EPERM'));
+  };
+
+  const taskkillCalls = [];
+  const removedDirs = [];
+  const cleanup = createCdpSessionCleanup({
+    proc,
+    userDataDir: '/tmp/eclipse-yt-login-running-err',
+    getWs: () => null,
+    clearTimers: () => {},
+    fsImpl: { rmSync: (dir) => removedDirs.push(dir) },
+    softTimeoutMs: 15,
+    forceTimeoutMs: 15,
+    platform: 'win32',
+    execFileImpl: (cmd, args, _opts, cb) => {
+      taskkillCalls.push({ cmd, args });
+      if (typeof cb === 'function') cb(null);
+    }
+  });
+
+  await cleanup();
+
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(taskkillCalls.length, 1);
+  assert.equal(taskkillCalls[0].cmd, 'taskkill');
+  assert.deepEqual(taskkillCalls[0].args, ['/PID', '12345', '/T', '/F']);
+  assert.equal(removedDirs.length, 0);
+
+  proc.exitCode = 0;
+  proc.emit('exit', 0);
+  assert.deepEqual(removedDirs, ['/tmp/eclipse-yt-login-running-err']);
 });
