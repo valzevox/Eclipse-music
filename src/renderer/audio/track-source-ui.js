@@ -9,6 +9,46 @@
   let activeResetAbortController = null;
   let modalSearchAbortController = null;
   const pendingCacheCleanups = new Set();
+  const pendingCleanupTimers = new Map();
+  const PENDING_CACHE_CLEANUPS_KEY = 'eclipse_pending_cache_cleanups';
+  const DEFAULT_CLEANUP_RETRY_DELAYS_MS = [2000, 8000, 30000];
+  const DEFAULT_CLEANUP_MAX_RETRIES = 3;
+
+  function getCleanupStorage(options = {}) {
+    if (options && options.storage) return options.storage;
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+    } catch (_) {}
+    return null;
+  }
+
+  function loadPersistedCleanups(storage) {
+    if (!storage || typeof storage.getItem !== 'function') return [];
+    try {
+      const raw = storage.getItem(PENDING_CACHE_CLEANUPS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map((id) => String(id || '').trim()).filter(Boolean) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function savePersistedCleanups(storage) {
+    if (!storage || typeof storage.setItem !== 'function') return;
+    try {
+      const list = Array.from(pendingCacheCleanups);
+      if (list.length === 0 && typeof storage.removeItem === 'function') {
+        storage.removeItem(PENDING_CACHE_CLEANUPS_KEY);
+      } else {
+        storage.setItem(PENDING_CACHE_CLEANUPS_KEY, JSON.stringify(list));
+      }
+    } catch (_) {}
+  }
+
+  for (const id of loadPersistedCleanups(getCleanupStorage())) {
+    pendingCacheCleanups.add(id);
+  }
 
   const DEFAULT_PLATFORM_ORDER = ['ytmusic', 'soundcloud', 'youtube'];
   const MIN_CANDIDATE_CONFIDENCE = 1.5;
@@ -397,35 +437,123 @@
     return false;
   }
 
-  function scheduleOfflineCacheCleanup(prevId, newId, track, options = {}) {
-    if (!prevId || !newId || String(prevId) === String(newId)) return false;
-    if (isLocalTrack(track) || String(prevId).startsWith('local_')) return false;
-    if (isTrackIdReferencedElsewhere(prevId, track, options)) return false;
+  function clearCleanupTimer(idStr) {
+    const existing = pendingCleanupTimers.get(idStr);
+    if (existing) {
+      clearTimeout(existing);
+      pendingCleanupTimers.delete(idStr);
+    }
+  }
+
+  async function executeOfflineDeleteWithRetry(idStr, track, options = {}, attemptIndex = 0) {
+    const storage = getCleanupStorage(options);
+    if (!idStr || idStr.startsWith('local_') || isTrackIdReferencedElsewhere(idStr, track, options)) {
+      clearCleanupTimer(idStr);
+      pendingCacheCleanups.delete(idStr);
+      savePersistedCleanups(storage);
+      return { status: 'skipped' };
+    }
 
     const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
-    if (!fetchFn) return false;
+    if (!fetchFn) return { status: 'failed' };
     const { apiBase, token } = options.apiBase
       ? { apiBase: options.apiBase, token: options.token || '' }
       : getApiConfig();
 
-    pendingCacheCleanups.add(String(prevId));
-    Promise.resolve()
-      .then(() => fetchFn(`${apiBase}/api/offline-delete?id=${encodeURIComponent(prevId)}`, {
+    try {
+      const resp = await fetchFn(`${apiBase}/api/offline-delete?id=${encodeURIComponent(idStr)}`, {
         method: 'POST',
         headers: authHeaders(token)
-      }))
-      .then((resp) => {
-        if (resp && resp.ok === false) {
-          throw new Error(`offline-delete failed (${resp.status})`);
-        }
-        pendingCacheCleanups.delete(String(prevId));
-      })
-      .catch((err) => {
-        if (typeof options.onCacheCleanupError === 'function') {
-          options.onCacheCleanupError(prevId, err);
-        }
       });
+      if (resp && resp.ok === false) {
+        throw new Error(`offline-delete failed (${resp.status})`);
+      }
+      clearCleanupTimer(idStr);
+      pendingCacheCleanups.delete(idStr);
+      savePersistedCleanups(storage);
+      return { status: 'succeeded' };
+    } catch (err) {
+      if (typeof options.onCacheCleanupError === 'function') {
+        options.onCacheCleanupError(idStr, err);
+      }
+      const retryDelays = Array.isArray(options.retryDelaysMs)
+        ? options.retryDelaysMs
+        : DEFAULT_CLEANUP_RETRY_DELAYS_MS;
+      const maxRetries = Number.isFinite(options.maxRetries)
+        ? Math.max(0, options.maxRetries)
+        : DEFAULT_CLEANUP_MAX_RETRIES;
+
+      if (attemptIndex < maxRetries) {
+        const delay = retryDelays.length > 0
+          ? Math.max(0, Number(retryDelays[Math.min(attemptIndex, retryDelays.length - 1)]) || 0)
+          : 0;
+        if (options.awaitRetries) {
+          await new Promise((r) => setTimeout(r, delay));
+          return executeOfflineDeleteWithRetry(idStr, track, options, attemptIndex + 1);
+        }
+        clearCleanupTimer(idStr);
+        const timer = setTimeout(() => {
+          pendingCleanupTimers.delete(idStr);
+          executeOfflineDeleteWithRetry(idStr, track, options, attemptIndex + 1);
+        }, delay);
+        if (timer && typeof timer.unref === 'function') timer.unref();
+        pendingCleanupTimers.set(idStr, timer);
+        return { status: 'retrying' };
+      }
+
+      clearCleanupTimer(idStr);
+      savePersistedCleanups(storage);
+      return { status: 'failed' };
+    }
+  }
+
+  function scheduleOfflineCacheCleanup(prevId, newId, track, options = {}) {
+    if (!prevId || !newId || String(prevId) === String(newId)) return false;
+    const idStr = String(prevId);
+    if (isLocalTrack(track) || idStr.startsWith('local_')) return false;
+    if (isTrackIdReferencedElsewhere(idStr, track, options)) return false;
+
+    const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
+    if (!fetchFn) return false;
+
+    const storage = getCleanupStorage(options);
+    pendingCacheCleanups.add(idStr);
+    savePersistedCleanups(storage);
+    clearCleanupTimer(idStr);
+
+    Promise.resolve().then(() => executeOfflineDeleteWithRetry(idStr, track, options, 0));
     return true;
+  }
+
+  async function flushPendingCacheCleanups(options = {}) {
+    const storage = getCleanupStorage(options);
+    for (const id of loadPersistedCleanups(storage)) {
+      pendingCacheCleanups.add(id);
+    }
+    const ids = Array.from(pendingCacheCleanups);
+    if (ids.length === 0) {
+      return { total: 0, succeeded: 0, failed: 0, skipped: 0 };
+    }
+
+    const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
+    if (!fetchFn) {
+      return { total: ids.length, succeeded: 0, failed: 0, skipped: ids.length };
+    }
+
+    let succeeded = 0;
+    let failed = 0;
+    let skipped = 0;
+    const retryOpts = { ...options, awaitRetries: true };
+
+    for (const idStr of ids) {
+      clearCleanupTimer(idStr);
+      const res = await executeOfflineDeleteWithRetry(idStr, null, retryOpts, 0);
+      if (res.status === 'succeeded') succeeded++;
+      else if (res.status === 'skipped') skipped++;
+      else failed++;
+    }
+
+    return { total: ids.length, succeeded, failed, skipped };
   }
 
   function cancelBulkResearch() {
@@ -856,7 +984,9 @@
     buildPlatformOrder,
     searchAcrossPlatforms,
     isTrackIdReferencedElsewhere,
+    PENDING_CACHE_CLEANUPS_KEY,
     scheduleOfflineCacheCleanup,
+    flushPendingCacheCleanups,
     getPendingCacheCleanups: () => Array.from(pendingCacheCleanups),
     restartTrackWithResume,
     cancelBulkResearch,

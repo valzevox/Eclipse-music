@@ -537,7 +537,7 @@ test('P1-5 Scenario 6: Offline cache cleanup ownership -> unreferenced deleted; 
   }
 });
 
-test('P1-5 Scenario 7: Network error on /api/offline-delete -> does not block bulk re-search, records pending/retry state without rolling back new source', async () => {
+test('P1-5 Scenario 7: Network error on /api/offline-delete -> bounded retry succeeds, persists across restart, and exhausts max retries without rolling back new source', async () => {
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-p1-5-neterr-'));
   const port = await startServer(0, { userDataDir: storeDir });
   const token = getServerToken();
@@ -554,41 +554,116 @@ test('P1-5 Scenario 7: Network error on /api/offline-delete -> does not block bu
     res.end();
   });
 
-  const cleanupErrors = [];
-  const failingDeleteFetch = (url, opts) => {
-    const u = new URL(url);
-    if (u.pathname === '/api/offline-delete') {
-      return Promise.reject(new Error('ECONNREFUSED simulated network failure'));
-    }
-    if (u.pathname === '/api/search') {
-      return fetch(`http://127.0.0.1:${mockSearch.port}${u.pathname}${u.search}`, opts);
-    }
-    return fetch(url, opts);
+  const storageMap = new Map();
+  const mockStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k)
   };
 
   try {
-    const tracks = [{ id: 'old_source_666', title: 'Afterglow', artist: 'Wilco', platform: 'youtube' }];
-    const res = await trackSourceUI.bulkResearchPlaylistTracks(tracks, {
+    // Part A: Initial failure -> bounded retry succeeds on 2nd retry -> clears pendingCacheCleanups & storage
+    let deleteAttemptsA = 0;
+    const cleanupErrorsA = [];
+    const retrySuccessFetch = (url, opts) => {
+      const u = new URL(url);
+      if (u.pathname === '/api/offline-delete') {
+        deleteAttemptsA++;
+        if (deleteAttemptsA < 3) {
+          return Promise.reject(new Error(`ECONNREFUSED attempt ${deleteAttemptsA}`));
+        }
+        return Promise.resolve({ ok: true, status: 200 });
+      }
+      if (u.pathname === '/api/search') {
+        return fetch(`http://127.0.0.1:${mockSearch.port}${u.pathname}${u.search}`, opts);
+      }
+      return fetch(url, opts);
+    };
+
+    const tracksA = [{ id: 'old_source_666', title: 'Afterglow', artist: 'Wilco', platform: 'youtube' }];
+    const resA = await trackSourceUI.bulkResearchPlaylistTracks(tracksA, {
       apiBase: `http://127.0.0.1:${port}`,
       token,
-      fetchFn: failingDeleteFetch,
-      onCacheCleanupError: (id, err) => cleanupErrors.push({ id, message: err.message })
+      fetchFn: retrySuccessFetch,
+      storage: mockStorage,
+      retryDelaysMs: [10, 15, 20],
+      maxRetries: 3,
+      onCacheCleanupError: (id, err) => cleanupErrorsA.push({ id, message: err.message })
     });
 
-    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(resA.updated, 1);
+    assert.equal(resA.failed, 0);
+    assert.equal(tracksA[0].id, 'new_source_777', 'new source must NOT be rolled back');
 
-    assert.equal(res.updated, 1);
-    assert.equal(res.failed, 0);
-    assert.equal(tracks[0].id, 'new_source_777', 'new source must NOT be rolled back');
-    assert.equal(cleanupErrors.length, 1);
-    assert.equal(cleanupErrors[0].id, 'old_source_666');
-    assert.ok(trackSourceUI.getPendingCacheCleanups().includes('old_source_666'), 'pending cleanup state must be retained for retry');
+    await new Promise((r) => setTimeout(r, 120));
+
+    assert.equal(deleteAttemptsA, 3, 'expected 1 initial attempt + 2 retries before succeeding');
+    assert.equal(cleanupErrorsA.length, 2);
+    assert.equal(trackSourceUI.getPendingCacheCleanups().includes('old_source_666'), false, 'succeeded retry must clear pendingCacheCleanups');
+    assert.equal(mockStorage.getItem(trackSourceUI.PENDING_CACHE_CLEANUPS_KEY), null, 'succeeded retry must clear persistent storage');
 
     const saved = await httpRequest(port, 'GET', '/api/track-source?artist=Wilco&title=Afterglow', {
       headers: { 'X-Eclipse-Token': token }
     });
     assert.equal(saved.status, 200);
     assert.equal(saved.json.data.selectedSource.sourceId, 'new_source_777');
+
+    // Part B: Max-retries exhaustion retains persisted ID without rolling back, then simulated restart flushes it
+    let deleteAttemptsB = 0;
+    const alwaysFailFetch = (url, opts) => {
+      const u = new URL(url);
+      if (u.pathname === '/api/offline-delete') {
+        deleteAttemptsB++;
+        return Promise.reject(new Error('ECONNREFUSED persistent failure'));
+      }
+      if (u.pathname === '/api/search') {
+        return fetch(`http://127.0.0.1:${mockSearch.port}${u.pathname}${u.search}`, opts);
+      }
+      return fetch(url, opts);
+    };
+
+    const tracksB = [{ id: 'old_source_888', title: 'Afterglow', artist: 'Wilco', platform: 'youtube' }];
+    await trackSourceUI.bulkResearchPlaylistTracks(tracksB, {
+      apiBase: `http://127.0.0.1:${port}`,
+      token,
+      fetchFn: alwaysFailFetch,
+      storage: mockStorage,
+      retryDelaysMs: [10, 10],
+      maxRetries: 2
+    });
+
+    await new Promise((r) => setTimeout(r, 100));
+
+    assert.equal(deleteAttemptsB, 3, 'expected 1 initial attempt + 2 bounded retries');
+    assert.equal(tracksB[0].id, 'new_source_777', 'new source must NOT be rolled back on max-retries exhaustion');
+    assert.ok(trackSourceUI.getPendingCacheCleanups().includes('old_source_888'));
+    const persistedRaw = mockStorage.getItem(trackSourceUI.PENDING_CACHE_CLEANUPS_KEY);
+    assert.ok(persistedRaw && JSON.parse(persistedRaw).includes('old_source_888'), 'failed ID must remain persisted');
+
+    // Simulate app restart by reloading module with persisted storage
+    delete require.cache[require.resolve('../src/renderer/audio/track-source-ui')];
+    const freshTrackSourceUI = require('../src/renderer/audio/track-source-ui');
+    let flushAttempts = 0;
+    const flushRes = await freshTrackSourceUI.flushPendingCacheCleanups({
+      apiBase: `http://127.0.0.1:${port}`,
+      token,
+      storage: mockStorage,
+      retryDelaysMs: [10],
+      maxRetries: 1,
+      fetchFn: (url) => {
+        const u = new URL(url);
+        if (u.pathname === '/api/offline-delete') {
+          flushAttempts++;
+          return Promise.resolve({ ok: true, status: 200 });
+        }
+        return Promise.resolve({ ok: true, status: 200 });
+      }
+    });
+
+    assert.equal(flushAttempts, 1);
+    assert.equal(flushRes.succeeded, 1);
+    assert.equal(freshTrackSourceUI.getPendingCacheCleanups().includes('old_source_888'), false);
+    assert.equal(mockStorage.getItem(freshTrackSourceUI.PENDING_CACHE_CLEANUPS_KEY), null);
   } finally {
     await mockSearch.close();
     await stopServer();
