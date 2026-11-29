@@ -10,6 +10,8 @@
   let modalSearchAbortController = null;
   const pendingCacheCleanups = new Set();
   const pendingCleanupTimers = new Map();
+  const inFlightCleanups = new Map();
+  let activeFlushPromise = null;
   const PENDING_CACHE_CLEANUPS_KEY = 'eclipse_pending_cache_cleanups';
   const DEFAULT_CLEANUP_RETRY_DELAYS_MS = [2000, 8000, 30000];
   const DEFAULT_CLEANUP_MAX_RETRIES = 3;
@@ -494,7 +496,7 @@
         clearCleanupTimer(idStr);
         const timer = setTimeout(() => {
           pendingCleanupTimers.delete(idStr);
-          executeOfflineDeleteWithRetry(idStr, track, options, attemptIndex + 1);
+          runCleanupAttempt(idStr, track, options, attemptIndex + 1);
         }, delay);
         if (timer && typeof timer.unref === 'function') timer.unref();
         pendingCleanupTimers.set(idStr, timer);
@@ -505,6 +507,20 @@
       savePersistedCleanups(storage);
       return { status: 'failed' };
     }
+  }
+
+  function runCleanupAttempt(idStr, track, options = {}, attemptIndex = 0) {
+    if (inFlightCleanups.has(idStr)) {
+      return inFlightCleanups.get(idStr);
+    }
+    const p = executeOfflineDeleteWithRetry(idStr, track, options, attemptIndex)
+      .finally(() => {
+        if (inFlightCleanups.get(idStr) === p) {
+          inFlightCleanups.delete(idStr);
+        }
+      });
+    inFlightCleanups.set(idStr, p);
+    return p;
   }
 
   function scheduleOfflineCacheCleanup(prevId, newId, track, options = {}) {
@@ -521,39 +537,55 @@
     savePersistedCleanups(storage);
     clearCleanupTimer(idStr);
 
-    Promise.resolve().then(() => executeOfflineDeleteWithRetry(idStr, track, options, 0));
+    Promise.resolve().then(() => runCleanupAttempt(idStr, track, options, 0));
     return true;
   }
 
   async function flushPendingCacheCleanups(options = {}) {
-    const storage = getCleanupStorage(options);
-    for (const id of loadPersistedCleanups(storage)) {
-      pendingCacheCleanups.add(id);
-    }
-    const ids = Array.from(pendingCacheCleanups);
-    if (ids.length === 0) {
-      return { total: 0, succeeded: 0, failed: 0, skipped: 0 };
+    if (activeFlushPromise) {
+      return activeFlushPromise;
     }
 
-    const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
-    if (!fetchFn) {
-      return { total: ids.length, succeeded: 0, failed: 0, skipped: ids.length };
+    activeFlushPromise = (async () => {
+      const storage = getCleanupStorage(options);
+      for (const id of loadPersistedCleanups(storage)) {
+        pendingCacheCleanups.add(id);
+      }
+      const ids = Array.from(pendingCacheCleanups);
+      if (ids.length === 0) {
+        return { total: 0, succeeded: 0, failed: 0, skipped: 0 };
+      }
+
+      const fetchFn = options.fetchFn || (typeof fetch === 'function' ? fetch : null);
+      if (!fetchFn) {
+        return { total: ids.length, succeeded: 0, failed: 0, skipped: ids.length };
+      }
+
+      let succeeded = 0;
+      let failed = 0;
+      let skipped = 0;
+      const retryOpts = { ...options, awaitRetries: true };
+
+      for (const idStr of ids) {
+        clearCleanupTimer(idStr);
+        let res = await runCleanupAttempt(idStr, null, retryOpts, 0);
+        if (res && res.status === 'retrying') {
+          clearCleanupTimer(idStr);
+          res = await runCleanupAttempt(idStr, null, retryOpts, 0);
+        }
+        if (res.status === 'succeeded') succeeded++;
+        else if (res.status === 'skipped') skipped++;
+        else failed++;
+      }
+
+      return { total: ids.length, succeeded, failed, skipped };
+    })();
+
+    try {
+      return await activeFlushPromise;
+    } finally {
+      activeFlushPromise = null;
     }
-
-    let succeeded = 0;
-    let failed = 0;
-    let skipped = 0;
-    const retryOpts = { ...options, awaitRetries: true };
-
-    for (const idStr of ids) {
-      clearCleanupTimer(idStr);
-      const res = await executeOfflineDeleteWithRetry(idStr, null, retryOpts, 0);
-      if (res.status === 'succeeded') succeeded++;
-      else if (res.status === 'skipped') skipped++;
-      else failed++;
-    }
-
-    return { total: ids.length, succeeded, failed, skipped };
   }
 
   function cancelBulkResearch() {

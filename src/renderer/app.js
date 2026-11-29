@@ -133,6 +133,7 @@ return 0;
 window.addEventListener('beforeunload', () => {
 try { window.electronAPI.storageSaveSync(diskMap); } catch (_) {}
 });
+window.__eclipseStorageDaemonReady = true;
 })();
 
 const EXCLUDED_PERSONAL_KEYS = new Set([
@@ -1853,6 +1854,30 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   window.state = state;
   window.el = el;
+
+  let startupCacheCleanupTriggered = false;
+  function triggerStartupCacheCleanup() {
+    if (startupCacheCleanupTriggered) return;
+    const storageReady = Boolean(
+      window.__eclipseStorageDaemonReady ||
+      !window.electronAPI ||
+      typeof window.electronAPI.storageInitSync !== 'function'
+    );
+    const port = Number(state && state.serverPort);
+    const serverReady = Number.isFinite(port) && port > 0;
+    if (!storageReady || !serverReady) return;
+    if (!window.EclipseTrackSourceUI || typeof window.EclipseTrackSourceUI.flushPendingCacheCleanups !== 'function') return;
+    startupCacheCleanupTriggered = true;
+    const token = (window.electronAPI && window.electronAPI.serverToken) || state.serverToken || '';
+    Promise.resolve()
+      .then(() => window.EclipseTrackSourceUI.flushPendingCacheCleanups({
+        apiBase: `http://127.0.0.1:${port}`,
+        token
+      }))
+      .catch(() => {});
+  }
+  triggerStartupCacheCleanup();
+
   updateThemeFromState();
 
   if (state.themeMode !== 'auto') {
