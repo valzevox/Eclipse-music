@@ -169,3 +169,55 @@ test('renderer requires consent before importing a partial Spotify library', asy
   await handler();
   assert.strictEqual(imported.skippedPlaylists[0].name, 'Blocked');
 });
+
+test('POST /api/batch-match-tracks succeeds with X-Eclipse-Token and matchExternalTracks sends token', async () => {
+  const appSource = fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8');
+  const fnStart = appSource.indexOf('async function matchExternalTracks(');
+  const fnEnd = appSource.indexOf('const controller = {', fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  assert.match(appSource.slice(fnStart, fnEnd), /'X-Eclipse-Token'/);
+
+  const port = await startServer(0);
+  try {
+    const auth = await fetch(`http://127.0.0.1:${port}/api/batch-match-tracks`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Eclipse-Token': getServerToken()
+      },
+      body: JSON.stringify({ tracks: [] })
+    });
+    assert.strictEqual(auth.status, 200);
+    const data = await auth.json();
+    assert.strictEqual(data.success, true);
+    assert.deepStrictEqual(data.tracks, []);
+  } finally {
+    await stopServer();
+  }
+});
+
+test('POST /api/romanize preserves Latin and normal lines unchanged', async () => {
+  const port = await startServer(0);
+  try {
+    const inputLines = [
+      'Hello world, this is a test',
+      'Café résumé naïve',
+      '12345 !? ()',
+      ''
+    ];
+    const res = await fetch(`http://127.0.0.1:${port}/api/romanize`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Eclipse-Token': getServerToken()
+      },
+      body: JSON.stringify({ texts: inputLines })
+    });
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.strictEqual(data.success, true);
+    assert.deepStrictEqual(data.romanized, inputLines);
+  } finally {
+    await stopServer();
+  }
+});

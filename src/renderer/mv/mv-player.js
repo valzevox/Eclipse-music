@@ -7,6 +7,13 @@
     'https://www.youtube-nocookie.com'
   ]);
 
+  function tr(str) {
+    if (typeof window !== 'undefined' && typeof window.t === 'function') {
+      return window.t(str);
+    }
+    return str;
+  }
+
   const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
   const VALID_QUALITIES = ['auto', '1080p', '720p', '480p', '360p'];
 
@@ -1094,17 +1101,17 @@
         onCandidates: (info) => this._showCandidatePicker(info),
         onErrorNotice: ({ code, reason }) => {
           if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-            let msg = 'Music video unavailable, switched to audio mode';
+            let msg = tr('Music video unavailable, switched to audio mode');
             if (code === 101 || code === 150) {
-              msg = 'Music Video embedding is restricted by the owner, switched to audio mode';
+              msg = tr('Music Video embedding is restricted by the owner, switched to audio mode');
             } else if (code === 100) {
-              msg = 'Music Video is unavailable, private, or deleted, switched to audio mode';
+              msg = tr('Music Video is unavailable, private, or deleted, switched to audio mode');
             } else if (reason === 'autoplay_blocked') {
-              msg = 'Autoplay was blocked for Music Video, switched to audio mode';
+              msg = tr('Autoplay was blocked for Music Video, switched to audio mode');
             } else if (reason === 'timeout' || code === 'NOT_READY_TIMEOUT') {
-              msg = 'Music Video player timed out before becoming ready, keeping audio mode';
+              msg = tr('Music Video player timed out before becoming ready, keeping audio mode');
             } else if (reason === 'offline' || code === 'OFFLINE') {
-              msg = 'Đang phát offline — MV cần kết nối mạng';
+              msg = tr('Playing offline — MV requires an internet connection');
             }
             window.showToast(msg, 'info');
           }
@@ -1196,7 +1203,7 @@
       if (qs.dataset) qs.dataset.value = q;
       const labelEl = qs.querySelector?.('#mv-quality-label, .mv-quality-label');
       if (labelEl) {
-        labelEl.textContent = q === 'auto' ? 'Auto' : q;
+        labelEl.textContent = q === 'auto' ? tr('Auto') : q;
       }
       const fallbackBadge = qs.querySelector?.('#mv-quality-fallback-badge, .mv-quality-fallback-badge');
       if (fallbackBadge) {
@@ -1395,7 +1402,7 @@
         }
       }
       if (this.statusBadge && info.qualityLabel) {
-        this.statusBadge.textContent = `Direct MV • ${info.qualityLabel}`;
+        this.statusBadge.textContent = `${tr('Direct MV')} • ${info.qualityLabel}`;
       }
     }
 
@@ -1417,7 +1424,7 @@
       if (!candidates || !candidates.length) {
         const empty = document.createElement('div');
         empty.style.cssText = 'font-size:12px;opacity:0.65;padding:12px 4px;text-align:center;';
-        empty.textContent = 'Nhập tên bài hát hoặc Karaoke để tìm video';
+        empty.textContent = tr('Enter a song title or Karaoke to search for videos');
         listEl.appendChild(empty);
         return;
       }
@@ -1459,7 +1466,7 @@
     _showCandidatePicker({ candidates = [], track, forceOpen = false, query = '' }) {
       if (!candidates.length && !forceOpen) {
         if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-          window.showToast('No confident MV match found — keeping audio playing', 'info');
+          window.showToast(tr('No confident MV match found — keeping audio playing'), 'info');
         }
         return;
       }
@@ -1474,7 +1481,7 @@
       modal.innerHTML = '';
       const header = document.createElement('div');
       header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:13px;';
-      header.textContent = 'Tìm MV / Karaoke';
+      header.textContent = tr('Find MV / Karaoke');
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.textContent = '×';
@@ -1489,13 +1496,13 @@
       input.type = 'text';
       input.id = 'mv-candidate-search-input';
       input.className = 'mv-candidate-search-input';
-      input.placeholder = 'Tìm MV hoặc Karaoke...';
+      input.placeholder = tr('Search MV or Karaoke...');
       input.value = query || [track?.title, track?.artist || (track?.artists && track.artists[0]?.name)].filter(Boolean).join(' ');
       const searchBtn = document.createElement('button');
       searchBtn.type = 'button';
       searchBtn.id = 'mv-candidate-search-submit';
       searchBtn.className = 'mv-candidate-search-submit';
-      searchBtn.textContent = 'Tìm';
+      searchBtn.textContent = tr('Search');
       const runSearch = async () => {
         const q = input.value.trim();
         if (!q) return;

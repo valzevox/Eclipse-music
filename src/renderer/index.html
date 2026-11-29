@@ -184,7 +184,7 @@
 
         
         
-        <button class="nav-item" id="btn-sidebar-donate" title="Ủng hộ Eclipse (Donate)" style="cursor: pointer;">
+        <button class="nav-item" id="btn-sidebar-donate" title="Support Eclipse (Donate)" style="cursor: pointer;">
           <div class="nav-indicator" style="color: #ff5e5b;">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
@@ -2348,12 +2348,12 @@
                   </div>
                   <div style="display: flex; flex-direction: column;">
                     <span class="setting-name" style="font-weight: 600;">Support Eclipse (Donate)</span>
-                    <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Mời dev một ly cà phê qua VietQR, PayPal hoặc Crypto</span>
+                    <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);" data-i18n>Buy the developer a coffee via VietQR, PayPal, or Crypto</span>
                   </div>
                 </div>
                 <button class="btn-pill-primary" id="btn-settings-open-donate" type="button" style="padding: 6px 16px; background: #ff5e5b; color: #fff; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 6px;">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
-                  <span>Ủng hộ ngay</span>
+                  <span>Donate now</span>
                 </button>
               </div>
             </div>
@@ -2390,13 +2390,13 @@
 
       <div class="right-panel-artwork-box" id="right-panel-artwork-box">
         <div class="av-switcher-container" id="av-switcher-container">
-          <button type="button" class="av-switch-btn active" id="btn-av-song" title="Chế độ Nghe nhạc">
+          <button type="button" class="av-switch-btn active" id="btn-av-song" title="Audio Mode" data-i18n-attr="title">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
-            <span>Bài hát</span>
+            <span data-i18n>Song</span>
           </button>
-          <button type="button" class="av-switch-btn" id="btn-av-video" title="Chế độ Xem MV">
+          <button type="button" class="av-switch-btn" id="btn-av-video" title="MV Mode" data-i18n-attr="title">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
-            <span>MV</span>
+            <span data-i18n>MV</span>
           </button>
         </div>
         <div class="cover-container" id="cover-container">
@@ -2413,31 +2413,31 @@
           <div class="mv-player-aspect">
             <div class="mv-loading-overlay hidden" id="mv-loading-overlay">
               <span class="mv-loading-spinner"></span>
-              <span class="mv-loading-text">Đang kết nối MV...</span>
+              <span class="mv-loading-text" data-i18n>Connecting to MV...</span>
             </div>
           </div>
           <div class="mv-player-bar">
-            <span class="mv-status-badge" id="mv-status-badge">Direct MV</span>
+            <span class="mv-status-badge" id="mv-status-badge" data-i18n>Direct MV</span>
             <div class="mv-bar-controls">
-              <button type="button" class="mv-action-btn mv-search-btn" id="btn-mv-search" title="Tìm MV / Karaoke" aria-label="Tìm MV / Karaoke">
+              <button type="button" class="mv-action-btn mv-search-btn" id="btn-mv-search" title="Find MV / Karaoke" aria-label="Find MV / Karaoke" data-i18n-attr="title">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                <span>Tìm MV / Karaoke</span>
+                <span data-i18n>Find MV / Karaoke</span>
               </button>
               <div id="mv-quality-select" class="mv-quality-dropdown" data-value="720p" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-label="MV Quality">
-                <button type="button" class="mv-quality-trigger" id="mv-quality-trigger" title="MV Quality">
+                <button type="button" class="mv-quality-trigger" id="mv-quality-trigger" title="MV Quality" data-i18n-attr="title">
                   <span class="mv-quality-label" id="mv-quality-label">720p</span>
                   <span class="mv-quality-fallback-badge hidden" id="mv-quality-fallback-badge"></span>
                   <svg class="mv-quality-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
                 <div class="mv-quality-menu hidden" id="mv-quality-menu" role="listbox">
-                  <button type="button" class="mv-quality-option" data-value="auto" role="option" aria-selected="false"><span>Auto</span><span class="mv-quality-opt-badge"></span></button>
+                  <button type="button" class="mv-quality-option" data-value="auto" role="option" aria-selected="false"><span data-i18n>Auto</span><span class="mv-quality-opt-badge"></span></button>
                   <button type="button" class="mv-quality-option" data-value="1080p" role="option" aria-selected="false"><span>1080p</span><span class="mv-quality-opt-badge"></span></button>
                   <button type="button" class="mv-quality-option active" data-value="720p" role="option" aria-selected="true"><span>720p</span><span class="mv-quality-opt-badge"></span></button>
                   <button type="button" class="mv-quality-option" data-value="480p" role="option" aria-selected="false"><span>480p</span><span class="mv-quality-opt-badge"></span></button>
                   <button type="button" class="mv-quality-option" data-value="360p" role="option" aria-selected="false"><span>360p</span><span class="mv-quality-opt-badge"></span></button>
                 </div>
               </div>
-              <button class="mv-action-btn" id="btn-mv-popout" title="Thu phóng kích thước MV">
+              <button class="mv-action-btn" id="btn-mv-popout" title="Toggle MV size" data-i18n-attr="title">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
               </button>
             </div>
@@ -2529,7 +2529,7 @@
         </div>
         <div class="audio-loading-pill hidden" id="audio-loading-pill">
           <span class="loading-spinner-dot"></span>
-          <span class="loading-text" id="audio-loading-text">Đang kết nối luồng nhạc...</span>
+          <span class="loading-text" id="audio-loading-text" data-i18n>Connecting audio stream...</span>
         </div>
       </div>
       <button class="btn-icon-pill" id="btn-toggle-fav" title="Favorite">
@@ -2599,7 +2599,7 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
       </button>
 
-      <button class="btn-icon-pill" id="btn-toggle-mv" title="Xem MV (Video)">
+      <button class="btn-icon-pill" id="btn-toggle-mv" title="Watch MV (Video)" data-i18n-attr="title">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
       </button>
       <button class="btn-icon-pill" id="btn-toggle-lyrics-panel" title="Toggle lyrics">
@@ -3406,10 +3406,10 @@
           </div>
         </div>
         <div id="google-cookie-box" class="hidden" style="margin-bottom: 14px; background: rgba(0,0,0,0.04); padding: 12px; border-radius: 12px; border: 1px solid var(--md-sys-color-outline-variant, #ccc);">
-          <div style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 6px;">Dán chuỗi Cookie từ YouTube / YouTube Music (hoặc file cookies.txt):</div>
-          <textarea id="google-cookie-input" class="pill-text-input" placeholder="Dán cookie header (ví dụ: SAPISID=...; HSID=...) hoặc định dạng cookies.txt vào đây" style="width: 100%; height: 70px; resize: vertical; font-family: monospace; font-size: 11px; padding: 8px; box-sizing: border-box;"></textarea>
+          <div style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 6px;">Paste Cookie string from YouTube / YouTube Music (or cookies.txt file):</div>
+          <textarea id="google-cookie-input" class="pill-text-input" placeholder="Paste cookie header (e.g. SAPISID=...; HSID=...) or cookies.txt format here" style="width: 100%; height: 70px; resize: vertical; font-family: monospace; font-size: 11px; padding: 8px; box-sizing: border-box;"></textarea>
           <div style="display: flex; gap: 8px; margin-top: 8px; align-items: center;">
-            <button type="button" class="btn-outline-pill" id="btn-google-cookie-apply" style="font-size: 12px; padding: 4px 12px;">Áp dụng Cookie</button>
+            <button type="button" class="btn-outline-pill" id="btn-google-cookie-apply" style="font-size: 12px; padding: 4px 12px;">Apply Cookie</button>
             <span id="google-cookie-msg" style="font-size: 12px; color: var(--md-sys-color-outline);"></span>
           </div>
         </div>
@@ -3461,7 +3461,7 @@
 
   <div class="modal-backdrop hidden" id="clear-offline-modal">
     <div class="dialog-card">
-      <h3>Clear offline library</h3>
+      <h3 data-i18n>Clear offline library</h3>
       <p style="margin: 0 0 16px; color: var(--md-sys-color-on-surface-variant); font-size: calc(14px * var(--font-scale, 1));">Delete all cached tracks from offline storage? They will need to be downloaded again when played.</p>
       <div class="dialog-actions">
         <button class="btn-outline-pill" id="btn-cancel-clear-offline">Cancel</button>
@@ -3767,7 +3767,7 @@
           <span class="sync-status-dot"></span>
           <span class="sync-mode-badge">Recording</span>
         </div>
-        <button class="btn-icon-pill" id="btn-cancel-sync" title="Close">
+        <button class="btn-icon-pill" id="btn-cancel-sync" title="Close" data-i18n-attr="title">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -3778,7 +3778,7 @@
 
       <div class="sync-controls-bar">
         <button class="btn-outline-pill" id="btn-restart-sync">Restart</button>
-        <span class="sync-progress-text" id="sync-progress-text">0 / 0 lines synced</span>
+        <span class="sync-progress-text" id="sync-progress-text" data-i18n>0 / 0 lines synced</span>
         <button class="btn-pill-primary" id="btn-save-sync">Save and exit</button>
       </div>
 
@@ -4091,7 +4091,7 @@
       <!-- Tab Pane 2: Browser Profiles -->
       <div class="browser-login-pane sp-pane hidden" id="pane-login-profiles" data-mode="profiles">
         <div class="browser-pane-header">
-          <span class="browser-pane-title">Detected Profiles</span>
+          <span class="browser-pane-title" data-i18n>Detected Profiles</span>
           <button type="button" id="btn-refresh-browser-profiles" class="btn-outline-pill">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px;"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
             Refresh
@@ -4201,7 +4201,7 @@
 
                 <div id="extension-pairing-info" class="pairing-info-box hidden">
                   <div class="pairing-field-row">
-                    <span class="pairing-field-label">Pairing Port:</span>
+                    <span class="pairing-field-label" data-i18n>Pairing Port:</span>
                     <div class="pairing-code-action">
                       <code id="pairing-port-val" class="pairing-code">--</code>
                       <button type="button" id="btn-copy-pairing-port" class="btn-outline-pill" style="padding: 2px 8px; font-size: 11px;">Copy Port</button>
@@ -4290,20 +4290,20 @@
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--md-sys-color-primary);"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           <h3 style="margin: 0;">External Session Connection Center</h3>
         </div>
-        <button class="btn-icon-pill" id="btn-close-external-session" type="button" title="Close">
+        <button class="btn-icon-pill" id="btn-close-external-session" type="button" title="Close" data-i18n-attr="title">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
 
       <!-- Status Badges: Extension Bridge + State Machine -->
       <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px;">
-        <span class="pairing-badge" id="ext-badge-bridge" title="Extension Bridge Status">Eclipse Connect: Not Installed</span>
-        <span class="pairing-badge" id="ext-state-badge" data-state="unpaired">State: unpaired</span>
+        <span class="pairing-badge" id="ext-badge-bridge" title="Extension Bridge Status" data-i18n data-i18n-attr="title">Eclipse Connect: Not Installed</span>
+        <span class="pairing-badge" id="ext-state-badge" data-state="unpaired" data-i18n>State: unpaired</span>
       </div>
 
       <!-- Consent & Privacy Disclosure -->
       <div id="ext-consent-box" class="pairing-card" style="margin-bottom: 12px; padding: 12px 14px;">
-        <div style="font-weight: 600; font-size: 13px; margin-bottom: 6px;">Consent &amp; Privacy Disclosure</div>
+        <div style="font-weight: 600; font-size: 13px; margin-bottom: 6px;" data-i18n>Consent &amp; Privacy Disclosure</div>
         <ul style="margin: 0 0 10px 16px; padding: 0; font-size: 12px; opacity: 0.85; line-height: 1.45;">
           <li><strong>Data accessed:</strong> Read-only external session profile and playlist metadata.</li>
           <li><strong>Purpose:</strong> Syncing your external library and playback context into Eclipse.</li>
@@ -4312,7 +4312,7 @@
         </ul>
         <label class="pairing-checkbox-label" style="margin: 0;">
           <input type="checkbox" id="chk-external-consent" class="pairing-checkbox">
-          <span>I understand and consent to connecting an external session</span>
+          <span data-i18n>I understand and consent to connecting an external session</span>
         </label>
       </div>
 
@@ -4327,12 +4327,12 @@
         <div class="pairing-card">
           <div class="pairing-header">
             <div class="pairing-title-group">
-              <span class="pairing-label">Isolated Login Window</span>
-              <span class="pairing-sublabel">Sandboxed in-app session window</span>
+              <span class="pairing-label" data-i18n>Isolated Login Window</span>
+              <span class="pairing-sublabel" data-i18n>Sandboxed in-app session window</span>
             </div>
-            <span class="pairing-badge">Recommended</span>
+            <span class="pairing-badge" data-i18n>Recommended</span>
           </div>
-          <p class="stage-desc" style="margin: 8px 0 12px;">Opens an isolated session partition inside Eclipse to sign in and sync your external library.</p>
+          <p class="stage-desc" style="margin: 8px 0 12px;" data-i18n>Opens an isolated session partition inside Eclipse to sign in and sync your external library.</p>
           <div class="pairing-actions">
             <button type="button" id="btn-ext-open-login-window" class="btn-pill-primary" disabled>Open Isolated Login Window</button>
           </div>
@@ -4344,8 +4344,8 @@
         <div class="pairing-card">
           <div class="pairing-header">
             <div class="pairing-title-group">
-              <span class="pairing-label">Eclipse Connect Extension</span>
-              <span class="pairing-sublabel">Local loopback pairing with browser extension</span>
+              <span class="pairing-label" data-i18n>Eclipse Connect Extension</span>
+              <span class="pairing-sublabel" data-i18n>Local loopback pairing with browser extension</span>
             </div>
           </div>
           <div id="ext-browser-matrix" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 10px 0; font-size: 12px;">
@@ -4356,11 +4356,11 @@
             <div class="extension-path-box" style="margin: 0; padding: 6px 8px; grid-column: span 2;">Coc Coc: <span data-browser-status="coccoc">Ready</span></div>
           </div>
           <div class="browser-pane-header" style="margin-top: 8px;">
-            <span class="browser-pane-title">Detected Profiles</span>
+            <span class="browser-pane-title" data-i18n>Detected Profiles</span>
             <button type="button" id="btn-ext-refresh-profiles" class="btn-outline-pill">Refresh</button>
           </div>
           <div id="ext-profiles-list" class="browser-profiles-list" style="margin-bottom: 10px;">
-            <div class="browser-profiles-empty">Click Refresh to scan local browser profiles.</div>
+            <div class="browser-profiles-empty" data-i18n>Click Refresh to scan local browser profiles.</div>
           </div>
           <div class="pairing-actions">
             <button type="button" id="btn-ext-start-pairing" class="btn-pill-primary" disabled>Start Extension Pairing</button>
@@ -4368,12 +4368,12 @@
           </div>
           <div id="ext-pairing-info" class="pairing-info-box hidden" style="margin-top: 10px;">
             <div class="pairing-field-row">
-              <span class="pairing-field-label">Pairing Port:</span>
+              <span class="pairing-field-label" data-i18n>Pairing Port:</span>
               <code id="ext-pairing-port" class="pairing-code">--</code>
               <button type="button" id="btn-ext-copy-port" class="btn-outline-pill" style="padding: 2px 8px; font-size: 11px;">Copy Port</button>
             </div>
             <div class="pairing-field-row">
-              <span class="pairing-field-label">Session Code:</span>
+              <span class="pairing-field-label" data-i18n>Session Code:</span>
               <code id="ext-pairing-nonce" class="pairing-code pairing-code-truncate">--</code>
               <button type="button" id="btn-ext-copy-nonce" class="btn-outline-pill" style="padding: 2px 8px; font-size: 11px;">Copy Nonce</button>
             </div>
@@ -4393,8 +4393,8 @@
           <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
             <img id="ext-profile-avatar" src="" alt="" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: rgba(255,255,255,0.08); display: none; flex-shrink: 0;">
             <div style="min-width: 0;">
-              <div id="ext-profile-name" style="font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Connected Account</div>
-              <div id="ext-profile-meta" style="font-size: 12px; opacity: 0.75;">Web session active</div>
+              <div id="ext-profile-name" style="font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" data-i18n>Connected Account</div>
+              <div id="ext-profile-meta" style="font-size: 12px; opacity: 0.75;" data-i18n>Web session active</div>
             </div>
           </div>
           <div style="display: flex; gap: 6px; flex-shrink: 0;">
@@ -4405,15 +4405,15 @@
 
         <div id="ext-liked-row" class="extension-path-box" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; padding: 8px 10px;">
           <div style="min-width: 0;">
-            <div style="font-weight: 600; font-size: 13px;">Liked Songs</div>
-            <div id="ext-liked-count" style="font-size: 11px; opacity: 0.75;">Loading...</div>
+            <div style="font-weight: 600; font-size: 13px;" data-i18n>Liked Songs</div>
+            <div id="ext-liked-count" style="font-size: 11px; opacity: 0.75;" data-i18n>Loading...</div>
           </div>
           <button type="button" id="btn-ext-import-liked" class="btn-outline-pill" style="padding: 4px 10px; font-size: 12px; flex-shrink: 0;" disabled>Import to Favorites</button>
         </div>
 
-        <div style="font-size: 12px; font-weight: 600; opacity: 0.85; margin-bottom: 6px;">Playlists</div>
+        <div style="font-size: 12px; font-weight: 600; opacity: 0.85; margin-bottom: 6px;" data-i18n>Playlists</div>
         <div id="ext-playlists-list" class="browser-profiles-list" style="max-height: 220px; overflow-y: auto;">
-          <div class="browser-profiles-empty">Loading playlists...</div>
+          <div class="browser-profiles-empty" data-i18n>Loading playlists...</div>
         </div>
         <div id="ext-import-status" class="hidden" style="margin-top: 8px; font-size: 12px; opacity: 0.85;"></div>
       </div>
@@ -4422,7 +4422,7 @@
       <div id="ext-session-controls" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; justify-content: flex-end;">
         <button type="button" id="btn-ext-manual-fallback" class="btn-outline-pill hidden">Manual Fallback</button>
         <button type="button" id="btn-ext-reconnect" class="btn-outline-pill hidden">Reconnect</button>
-        <button type="button" id="btn-ext-disconnect" class="btn-outline-pill hidden" title="Clears the locally stored credential">Disconnect</button>
+        <button type="button" id="btn-ext-disconnect" class="btn-outline-pill hidden" title="Clears the locally stored credential" data-i18n-attr="title">Disconnect</button>
       </div>
 
       <div id="ext-session-error" class="browser-login-error-box hidden"></div>
@@ -4449,8 +4449,8 @@
               <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
             </div>
             <div>
-              <h3 style="margin: 0; font-size: 18px; font-weight: 700; color: var(--md-sys-color-on-surface);">Ủng hộ Eclipse</h3>
-              <span id="donate-modal-subtitle" style="font-size: 13px; color: var(--md-sys-color-outline);">Mời lập trình viên ly cà phê để tiếp tục duy trì app</span>
+              <h3 style="margin: 0; font-size: 18px; font-weight: 700; color: var(--md-sys-color-on-surface);" data-i18n>Support Eclipse</h3>
+              <span id="donate-modal-subtitle" style="font-size: 13px; color: var(--md-sys-color-outline);" data-i18n>Buy the developer a coffee to keep the app going</span>
             </div>
           </div>
           <button class="btn-text" id="btn-close-donate-modal" type="button" style="padding: 6px; border-radius: 50%; min-width: auto; cursor: pointer;">
@@ -4480,8 +4480,8 @@
             <img id="donate-qr-img" src="../../assets/donate-vietqr.jpg" alt="VietQR MBBank" style="width: 210px; height: auto; border-radius: 8px; display: block;" onerror="this.src='https://img.vietqr.io/image/MB-57995999-compact2.png?accountName=VO%20VAN%20GIA%20MINH'" />
           </div>
           <div style="display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-bottom: 12px; color: var(--md-sys-color-on-surface);">
-            <div><strong>Ngân hàng:</strong> MBBank (Ngân hàng Quân Đội)</div>
-            <div><strong>Chủ tài khoản:</strong> VO VAN GIA MINH</div>
+            <div><strong data-i18n>Bank:</strong> MBBank</div>
+            <div><strong data-i18n>Account holder:</strong> VO VAN GIA MINH</div>
             <div style="display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 6px;">
               <span style="font-family: monospace; font-size: 15px; font-weight: 700; background: var(--bg-surface-2, rgba(255,255,255,0.08)); padding: 4px 12px; border-radius: 8px;">57995999</span>
               <button class="btn-outline-pill" id="btn-copy-stk" type="button" style="padding: 4px 10px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 4px;">
@@ -4490,11 +4490,11 @@
               </button>
               <button class="btn-outline-pill" id="btn-save-qr-img" type="button" style="padding: 4px 10px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 4px;">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                <span>Lưu ảnh QR</span>
+                <span data-i18n>Save QR image</span>
               </button>
             </div>
           </div>
-          <span style="font-size: 11px; color: var(--md-sys-color-outline);">Chuyển nhanh Napas 24/7 từ mọi ứng dụng ngân hàng, MoMo, ZaloPay</span>
+          <span style="font-size: 11px; color: var(--md-sys-color-outline);" data-i18n>Instant Napas 24/7 transfer from any banking app, MoMo, ZaloPay</span>
         </div>
 
         <!-- Tab 2: International -->
@@ -4510,7 +4510,7 @@
                   <div style="font-size: 11px; color: var(--md-sys-color-outline);">giaminhvovan@gmail.com</div>
                 </div>
               </div>
-              <span class="btn-pill-primary" style="padding: 4px 12px; font-size: 12px; pointer-events: none;">Mở link</span>
+              <span class="btn-pill-primary" style="padding: 4px 12px; font-size: 12px; pointer-events: none;" data-i18n>Open link</span>
             </button>
 
             <button type="button" class="btn-outline-pill donate-ext-btn" data-url="https://ko-fi.com/m1n698" style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; width: 100%; border-radius: 14px; cursor: pointer; text-align: left; background: transparent; color: inherit;">
@@ -4523,7 +4523,7 @@
                   <div style="font-size: 11px; color: var(--md-sys-color-outline);">ko-fi.com/m1n698</div>
                 </div>
               </div>
-              <span class="btn-pill-primary" style="padding: 4px 12px; font-size: 12px; pointer-events: none;">Mở link</span>
+              <span class="btn-pill-primary" style="padding: 4px 12px; font-size: 12px; pointer-events: none;" data-i18n>Open link</span>
             </button>
 
             <button type="button" class="btn-outline-pill donate-ext-btn" data-url="https://zypage.com/m1n6" style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; width: 100%; border-radius: 14px; cursor: pointer; text-align: left; background: transparent; color: inherit;">
@@ -4536,7 +4536,7 @@
                   <div style="font-size: 11px; color: var(--md-sys-color-outline);">zypage.com/m1n6</div>
                 </div>
               </div>
-              <span class="btn-pill-primary" style="padding: 4px 12px; font-size: 12px; pointer-events: none;">Mở link</span>
+              <span class="btn-pill-primary" style="padding: 4px 12px; font-size: 12px; pointer-events: none;" data-i18n>Open link</span>
             </button>
           </div>
         </div>
@@ -4552,7 +4552,7 @@
                 </div>
                 <button class="btn-outline-pill" id="btn-copy-bep20" type="button" style="padding: 3px 8px; font-size: 11px; cursor: pointer;">Copy</button>
               </div>
-              <div style="font-size: 11px; color: var(--md-sys-color-outline); margin-bottom: 4px;">Hỗ trợ: LTC, ETH, BTC, BNB, USDT (BEP20)</div>
+              <div style="font-size: 11px; color: var(--md-sys-color-outline); margin-bottom: 4px;" data-i18n>Supported: LTC, ETH, BTC, BNB, USDT (BEP20)</div>
               <div style="font-family: monospace; font-size: 11px; word-break: break-all; color: var(--md-sys-color-primary);">0x37d1e10a2ba7f99ba758b644510c73ef16d5dd77</div>
             </div>
 
@@ -4564,7 +4564,7 @@
                 </div>
                 <button class="btn-outline-pill" id="btn-copy-trc20" type="button" style="padding: 3px 8px; font-size: 11px; cursor: pointer;">Copy</button>
               </div>
-              <div style="font-size: 11px; color: var(--md-sys-color-outline); margin-bottom: 4px;">Hỗ trợ: USDT, TRX (TRC20)</div>
+              <div style="font-size: 11px; color: var(--md-sys-color-outline); margin-bottom: 4px;" data-i18n>Supported: USDT, TRX (TRC20)</div>
               <div style="font-family: monospace; font-size: 11px; word-break: break-all; color: var(--md-sys-color-primary);">TL4eNxibcgmSx3RsnMN3QLZcLnKcXFAS27</div>
             </div>
 
@@ -4582,8 +4582,8 @@
         </div>
 
         <div style="margin-top: 20px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border-color, rgba(255,255,255,0.08)); padding-top: 14px;">
-          <button class="btn-text" id="btn-donate-dismiss-forever" type="button" style="font-size: 12px; color: var(--md-sys-color-outline); cursor: pointer;">Đã ủng hộ / Không nhắc lại</button>
-          <button class="btn-pill-primary" id="btn-close-donate-ok" type="button" style="padding: 6px 18px; font-size: 13px; cursor: pointer;">Đóng</button>
+          <button class="btn-text" id="btn-donate-dismiss-forever" type="button" style="font-size: 12px; color: var(--md-sys-color-outline); cursor: pointer;">Already donated / Don't remind again</button>
+          <button class="btn-pill-primary" id="btn-close-donate-ok" type="button" style="padding: 6px 18px; font-size: 13px; cursor: pointer;">Close</button>
         </div>
       </div>
     </div>
@@ -4596,15 +4596,15 @@
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
           </div>
           <div style="min-width: 0;">
-            <h3 class="comments-header-title" id="comments-modal-title">Bình luận bài hát</h3>
-            <span class="comments-header-subtitle" id="comments-modal-subtitle">Đang tải thông tin...</span>
+            <h3 class="comments-header-title" id="comments-modal-title" data-i18n>Track Comments</h3>
+            <span class="comments-header-subtitle" id="comments-modal-subtitle" data-i18n>Loading info...</span>
           </div>
         </div>
         <div class="comments-header-actions">
-          <button class="btn-icon-pill" id="btn-refresh-comments" type="button" title="Làm mới bình luận">
+          <button class="btn-icon-pill" id="btn-refresh-comments" type="button" title="Refresh comments" data-i18n-attr="title">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path></svg>
           </button>
-          <button class="btn-icon-pill" id="btn-close-comments-modal" type="button" title="Đóng">
+          <button class="btn-icon-pill" id="btn-close-comments-modal" type="button" title="Close" data-i18n-attr="title">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
@@ -4612,7 +4612,7 @@
       <div class="comments-body" id="comments-container">
         <div class="comments-loading-state">
           <span class="mv-loading-spinner" style="width: 28px; height: 28px;"></span>
-          <span>Đang kết nối bình luận YouTube Music...</span>
+          <span data-i18n>Connecting to YouTube Music comments...</span>
         </div>
       </div>
     </div>

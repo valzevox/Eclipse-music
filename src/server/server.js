@@ -3529,8 +3529,8 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   if (!cleanId && trackUrl && trackUrl.includes('v=')) {
     cleanId = cleanTrackId(trackUrl.split('v=')[1].split('&')[0]);
   }
-  const isRealYtId = /^[a-zA-Z0-9_-]{11}$/.test(cleanId) && !/^(cand_|dz_|it_|sp_|ym_)/i.test(cleanId);
-  if (!isRealYtId && trackUrl && /cand_|dz_|it_|sp_|ym_/i.test(trackUrl)) {
+  const isRealYtId = /^[a-zA-Z0-9_-]{11}$/.test(cleanId) && !/^(cand_|dz_|it_|sp_|ym_|ext_)/i.test(cleanId);
+  if (!isRealYtId && trackUrl && !/youtube\.com|youtu\.be|soundcloud\.com/i.test(trackUrl)) {
     trackUrl = '';
   }
 
@@ -9842,11 +9842,13 @@ function callTranslate(text, to) {
   });
 }
 
+const NON_LATIN_SCRIPT_RE = /[\u0370-\u03ff\u0400-\u04ff\u0530-\u058f\u0590-\u05ff\u0600-\u06ff\u0750-\u077f\u0900-\u0dff\u0e00-\u0e7f\u10a0-\u10ff\u1100-\u11ff\u1200-\u137f\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+
 function callRomanizeLine(line) {
   return new Promise((resolve) => {
     if (!line || !line.trim()) return resolve('');
-    // Only romanize lines containing non-Latin scripts (Japanese, Korean, Chinese, Thai, etc.)
-    if (!/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\u0e00-\u0e7f\u0400-\u04ff]/.test(line)) {
+    // Only romanize lines containing non-Latin scripts (Japanese, Korean, Chinese, Cyrillic, Thai, Arabic, Devanagari, etc.)
+    if (!NON_LATIN_SCRIPT_RE.test(line)) {
       return resolve('');
     }
     const u = 'https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=auto&tl=en&dt=t&dt=rm&q=' + encodeURIComponent(line);
@@ -9896,6 +9898,33 @@ async function callRomanizeLines(lines, concurrency = 5) {
   }
   await Promise.all(workers);
   return results;
+}
+
+async function handleRomanize(req, res, texts) {
+  if (!Array.isArray(texts) || texts.length === 0) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ success: true, romanized: [] }));
+  }
+  const romanized = new Array(texts.length);
+  const nonLatinIndices = [];
+  for (let i = 0; i < texts.length; i++) {
+    const line = typeof texts[i] === 'string' ? texts[i] : (texts[i] == null ? '' : String(texts[i]));
+    if (!line || !line.trim() || !NON_LATIN_SCRIPT_RE.test(line)) {
+      romanized[i] = line;
+    } else {
+      nonLatinIndices.push(i);
+    }
+  }
+  if (nonLatinIndices.length > 0) {
+    const toRomanize = nonLatinIndices.map((idx) => texts[idx]);
+    const converted = await callRomanizeLines(toRomanize);
+    for (let j = 0; j < nonLatinIndices.length; j++) {
+      const idx = nonLatinIndices[j];
+      romanized[idx] = (converted[j] && converted[j].trim()) ? converted[j] : texts[idx];
+    }
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  return res.end(JSON.stringify({ success: true, romanized }));
 }
 
 async function handleTranslate(req, res, lines, to = 'en') {

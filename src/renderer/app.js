@@ -3486,12 +3486,19 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
       let resolvedUrl = track.url;
       let resolvedId = track._matchedYtId || track.id;
+      const isRealYtId = /^[a-zA-Z0-9_-]{11}$/.test(String(resolvedId || '')) && !/^(cand_|dz_|it_|sp_|ym_|ext_)/i.test(String(resolvedId || ''));
       if (!resolvedUrl && track._matchedYtId) {
         resolvedUrl = 'https://www.youtube.com/watch?v=' + track._matchedYtId;
       }
+      if (!isRealYtId && resolvedUrl && !/youtube\.com|youtu\.be|soundcloud\.com/i.test(resolvedUrl)) {
+        resolvedUrl = '';
+      }
 
-      const qSearch = encodeURIComponent(track.searchQuery || ((track.artist ? track.artist + ' - ' : '') + track.title));
-      const streamInfoPlatform = (state.platform === 'soundcloud' && (!track.url || !track.url.includes('youtube.com'))) ? 'soundcloud' : (track.platform || state.platform || 'ytmusic');
+      const qSearch = encodeURIComponent(track.searchQuery || ((track.artist ? track.artist + ' - ' : '') + (track.title || '')));
+      const isScTrack = track.platform === 'soundcloud' || (resolvedUrl && resolvedUrl.includes('soundcloud.com'));
+      const streamInfoPlatform = isScTrack
+        ? 'soundcloud'
+        : (!isRealYtId ? 'ytmusic' : ((state.platform === 'soundcloud' && (!resolvedUrl || !resolvedUrl.includes('youtube.com'))) ? 'soundcloud' : (track.platform || state.platform || 'ytmusic')));
       const buildStreamInfoUrl = (qVal) => `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${encodeURIComponent(streamInfoPlatform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${encodeURIComponent(qVal)}&q=${qSearch}&token=${encodeURIComponent((window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '')}`;
 
       const fetchStreamInfoWithRetry = async (qVal) => {
@@ -3540,6 +3547,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       track._preloadedStreamUrlExpires = Date.now() + 3600 * 1000;
       if (data.resolvedId && /^[a-zA-Z0-9_-]{11}$/.test(data.resolvedId)) {
         track._matchedYtId = data.resolvedId;
+        if (!track.url) track.url = 'https://www.youtube.com/watch?v=' + data.resolvedId;
       }
 
       if (hlsInstance) {
@@ -17354,7 +17362,10 @@ document.addEventListener('DOMContentLoaded', () => {
           try {
             const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/batch-match-tracks`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Eclipse-Token': (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || ''
+              },
               body: JSON.stringify({ tracks: chunk, autoLyrics: true })
             });
             const data = await res.json().catch(() => null);

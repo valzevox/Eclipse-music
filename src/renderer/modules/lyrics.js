@@ -274,12 +274,10 @@ function upgradeLyricsWordsInPlace() {
 
       const mainDiv = document.getElementById(`lyric-line-${index}`);
       if (mainDiv && !isGradientMode() && getAdv('karaoke_words', true) && state.lyricsMode === 'word') {
-        const trEl = mainDiv.querySelector('.lyric-translation');
+        const trEls = Array.from(mainDiv.querySelectorAll('.lyric-translation'));
         mainDiv.innerHTML = '';
         mainDiv.appendChild(buildWordNodes());
-        if (trEl) {
-          mainDiv.appendChild(trEl);
-        }
+        trEls.forEach(trEl => mainDiv.appendChild(trEl));
       }
       const miniDiv = document.getElementById(`mini-lyric-line-${index}`);
       if (miniDiv) {
@@ -598,11 +596,13 @@ function renderLyricsView() {
         });
       }
 
-      if (state.romActive && state.currentRomanized && state.currentRomanized[index] && state.currentRomanized[index] !== line.text) {
+      const romVal = (state.romActive && state.currentRomanized && state.currentRomanized[index]) ? String(state.currentRomanized[index]).trim() : '';
+      const hasNonLatin = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0e00-\u0e7f\u0600-\u06ff\u0900-\u097f]/.test(lineText);
+      if (romVal && hasNonLatin && romVal !== lineText.trim()) {
         const romDiv = document.createElement('div');
         romDiv.className = 'lyric-translation lyric-romaji';
         romDiv.dir = 'auto';
-        romDiv.textContent = state.currentRomanized[index];
+        romDiv.textContent = romVal;
         div.appendChild(romDiv);
       }
       const trVal = (state.trActive && state.currentTranslations && state.currentTranslations[index]) || '';
@@ -836,10 +836,14 @@ async function fetchAndApplyRomanize() {
     return;
   }
   const texts = state.syncedLyrics.map(l => l.text);
+  const serverToken = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
   try {
     const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/romanize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Eclipse-Token': serverToken
+      },
       body: JSON.stringify({ texts })
     });
     const data = await res.json();
@@ -883,16 +887,21 @@ async function fetchAndApplyTranslation() {
   }
 
   const texts = state.syncedLyrics.map(l => l.text);
+  const serverToken = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
   try {
     const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/translate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Eclipse-Token': serverToken
+      },
       body: JSON.stringify({ texts, targetLang: lang })
     });
     const data = await res.json();
     if (data && data.success && Array.isArray(data.translations)) {
       lyricsTranslationCache.set(cacheKey, data.translations);
-      const curKey = `${(state.currentTrack && state.currentTrack.title) || ''}|${(state.currentTrack && state.currentTrack.artist) || ''}|${state.trLang || 'en'}`.toLowerCase();
+      const curSample = (state.syncedLyrics || []).slice(0, 3).map(l => l.text).join('|');
+      const curKey = `${(state.currentTrack && state.currentTrack.title) || ''}|${(state.currentTrack && state.currentTrack.artist) || ''}|${state.trLang || 'en'}|${(state.syncedLyrics || []).length}|${curSample}`.toLowerCase();
       if (curKey === cacheKey && state.trActive) {
         state.currentTranslations = data.translations;
         renderLyricsView();

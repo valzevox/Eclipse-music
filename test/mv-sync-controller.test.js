@@ -898,7 +898,7 @@ test('Offline MV handling keeps nativeAudio playing and shows offline notice', a
     assert.equal(player.isMvActive(), false);
     assert.equal(audio.paused, false);
     assert.equal(audio.pauseCalls, 0);
-    assert.deepEqual(toasts, ['Đang phát offline — MV cần kết nối mạng']);
+    assert.deepEqual(toasts, ['Playing offline — MV requires an internet connection']);
 
     player.dispose();
   } finally {
