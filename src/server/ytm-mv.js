@@ -1,10 +1,12 @@
 // JavaScript / ytm-mv.js / Node.js / Music Video Resolver (Official YouTube Data API v3 + Fallback)
 // Part of Eclipse Music Player — MIT License
 
+const { execFile } = require('node:child_process');
 const { Innertube } = require('youtubei.js');
 const mvMappingStore = require('./mv-mapping-store');
+const { ytDlpCommand } = require('../shared/platform');
 
-const CONFIDENCE_THRESHOLD = 0.75;
+const CONFIDENCE_THRESHOLD = 0.50;
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const YT_DATA_API_BASE = 'https://www.googleapis.com/youtube/v3';
 const DEFAULT_REGION = 'VN';
@@ -106,8 +108,8 @@ function buildEmbedUrl(videoId) {
   return `https://www.youtube.com/embed/${videoId}?enablejsapi=1&autoplay=1&playsinline=1&rel=0&modestbranding=1`;
 }
 
-function buildCacheKey({ title, artist, regionCode, language }) {
-  return `${normalizeText(artist)}::${normalizeText(title)}::${String(regionCode || DEFAULT_REGION).toUpperCase()}::${String(language || DEFAULT_LANGUAGE).toLowerCase()}`;
+function buildCacheKey({ title, artist, customQuery, regionCode, language }) {
+  return `${normalizeText(artist)}::${normalizeText(title)}::${normalizeText(customQuery)}::${String(regionCode || DEFAULT_REGION).toUpperCase()}::${String(language || DEFAULT_LANGUAGE).toLowerCase()}`;
 }
 
 function getCachedDiscovery(key, now = Date.now()) {
@@ -149,12 +151,15 @@ function scoreCandidate(candidate, track = {}) {
   const candArtistRaw = String(candidate.author?.name || candidate.author?.text || candidate.channelTitle || candidate.artist || '');
   const trackTitle = String(track.title || '');
   const trackArtist = String(track.artist || '');
+  const customQuery = String(track.customQuery || '');
   const trackTitleLower = trackTitle.toLowerCase();
+  const intentTextLower = `${trackTitleLower} ${customQuery.toLowerCase()}`.trim();
 
   let score = 0;
 
   // Title similarity (up to +0.45)
-  const titleSim = tokenOverlap(candTitleRaw, trackTitle);
+  const titleTarget = trackTitle || customQuery;
+  const titleSim = tokenOverlap(candTitleRaw, titleTarget);
   score += titleSim * 0.45;
 
   // Artist / channel match (up to +0.25)
@@ -188,7 +193,7 @@ function scoreCandidate(candidate, track = {}) {
     else if (diff > 90) score -= 0.20;
   }
 
-  // Negative penalties unless original track title explicitly contains them
+  // Negative penalties unless original track title or customQuery explicitly contains them
   const penalties = [
     [/\b(lyric\s*video|lyrics?)\b/i, 0.35],
     [/\b(official\s*audio|audio\s*only)\b/i, 0.35],
@@ -201,14 +206,14 @@ function scoreCandidate(candidate, track = {}) {
     [/\b(shorts?|fan\s*edit|fan\s*made|fmv)\b|#shorts\b/i, 0.45]
   ];
   for (const [re, penalty] of penalties) {
-    if (re.test(candTitleLower) && !re.test(trackTitleLower)) {
+    if (re.test(candTitleLower) && !re.test(intentTextLower)) {
       score -= penalty;
     }
   }
 
   // Never silently auto-select a weak title-only match when artist is known and mismatched
   if (normTrackArtist && artistSim < 0.2) {
-    score = Math.min(score, 0.55);
+    score = Math.min(score, 0.45);
   }
 
   return Math.max(0, Math.min(1, Number(score.toFixed(4))));
@@ -294,8 +299,8 @@ async function fetchJsonWithTimeout(url, fetchImpl, apiKey) {
   }
 }
 
-async function searchViaYouTubeDataApi({ title, artist, durationSec, regionCode, language, apiKey, fetchImpl }) {
-  const variants = buildQueryVariants(title, artist);
+async function searchViaYouTubeDataApi({ title, artist, customQuery, durationSec, regionCode, language, apiKey, fetchImpl }) {
+  const variants = customQuery ? [customQuery.trim()] : buildQueryVariants(title, artist);
   if (variants.length === 0) {
     return { ok: false, reason: 'EMPTY_QUERY', candidates: [] };
   }
@@ -355,7 +360,7 @@ async function searchViaYouTubeDataApi({ title, artist, durationSec, regionCode,
           channelTitle: snippet.channelTitle || '',
           duration: v.contentDetails?.duration || null,
           thumbnailUrl: thumbUrl
-        }, { title, artist, durationSec });
+        }, { title, artist, customQuery, durationSec });
 
         if (norm) collectedById.set(vid, norm);
       }
@@ -380,29 +385,68 @@ async function searchViaYouTubeDataApi({ title, artist, durationSec, regionCode,
   return { ok: true, candidates: scored.slice(0, 5) };
 }
 
-async function searchViaInnertube({ title, artist, durationSec, innertube }) {
-  const query = `${artist} ${title} official music video`.trim();
-  if (!query) {
+function extractInnertubeItems(searchRes) {
+  const items = [];
+  if (!searchRes || typeof searchRes !== 'object') return items;
+  if (Array.isArray(searchRes.results)) {
+    items.push(...searchRes.results);
+  }
+  if (Array.isArray(searchRes.videos)) {
+    items.push(...searchRes.videos);
+  }
+  for (const entry of (searchRes.contents || [])) {
+    if (Array.isArray(entry?.contents)) {
+      items.push(...entry.contents);
+    } else if (entry && (entry.id || entry.videoId)) {
+      items.push(entry);
+    }
+  }
+  return items;
+}
+
+function buildInnertubeQueryVariants(title, artist, customQuery) {
+  const q = String(customQuery || '').trim();
+  if (q) return [q];
+  const variants = [
+    `${artist} ${title} official music video`.trim(),
+    `${artist} ${title} MV`.trim(),
+    `${title} ${artist}`.trim()
+  ].filter(Boolean);
+  return [...new Set(variants)];
+}
+
+async function searchViaInnertube({ title, artist, customQuery, durationSec, innertube }) {
+  const variants = buildInnertubeQueryVariants(title, artist, customQuery);
+  if (variants.length === 0) {
     return { ok: false, reason: 'EMPTY_QUERY', candidates: [] };
   }
   const yt = innertube || await getInnertube();
-  const searchRes = await yt.music.search(query, { type: 'video' });
-  const rawItems = [];
-  for (const shelf of (searchRes?.contents || [])) {
-    for (const item of (shelf?.contents || [])) {
-      rawItems.push(item);
+  const seen = new Set();
+  const scored = [];
+
+  for (const query of variants) {
+    const searches = [];
+    if (yt.music && typeof yt.music.search === 'function') {
+      searches.push(yt.music.search(query, { type: 'video' }).catch(() => null));
+    }
+    if (typeof yt.search === 'function') {
+      searches.push(yt.search(query, { type: 'video' }).catch(() => null));
+    }
+    const results = await Promise.all(searches);
+    for (const searchRes of results) {
+      for (const item of extractInnertubeItems(searchRes)) {
+        const norm = normalizeCandidate(item, { title, artist, customQuery, durationSec });
+        if (!norm || seen.has(norm.videoId)) continue;
+        seen.add(norm.videoId);
+        scored.push(norm);
+      }
+    }
+    scored.sort((a, b) => b.score - a.score);
+    if (scored[0] && scored[0].score >= 0.75) {
+      break;
     }
   }
 
-  const seen = new Set();
-  const scored = [];
-  for (const item of rawItems) {
-    const norm = normalizeCandidate(item, { title, artist, durationSec });
-    if (!norm || seen.has(norm.videoId)) continue;
-    seen.add(norm.videoId);
-    scored.push(norm);
-  }
-  scored.sort((a, b) => b.score - a.score);
   return { ok: scored.length > 0, reason: scored.length > 0 ? null : 'NO_RESULTS', candidates: scored.slice(0, 5) };
 }
 
@@ -414,6 +458,7 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
   const songId = String(opts.songId || opts.id || '').trim();
   const title = String(opts.title || '').trim();
   const artist = String(opts.artist || '').trim();
+  const customQuery = String(opts.customQuery || opts.q || '').trim();
   const durationSec = parseDurationSec(opts.durationSec);
   const forceRefresh = Boolean(opts.forceRefresh);
   const regionCode = String(opts.regionCode || DEFAULT_REGION).trim().toUpperCase();
@@ -423,7 +468,7 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
   // 1. Check persistent mapping store (manual override or valid auto mapping)
   let manualUnavailable = false;
   let unavailableVideoId = null;
-  if (songId) {
+  if (songId && !customQuery) {
     const stored = mvMappingStore.getMapping(songId);
     if (stored) {
       if (stored.userOverride && !stored.unavailable && VIDEO_ID_RE.test(stored.mvVideoId)) {
@@ -461,7 +506,7 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
   }
 
   // 2. Server-verified video asset (never from renderer isVideoAsset flag)
-  if (trustedVideoId && !manualUnavailable) {
+  if (trustedVideoId && !manualUnavailable && !customQuery) {
     const offsetMs = songId ? mvMappingStore.getOffsetForVideo(songId, trustedVideoId) : 0;
     return {
       found: true,
@@ -477,7 +522,7 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
     };
   }
 
-  if (!title && !artist) {
+  if (!title && !artist && !customQuery) {
     return {
       found: false,
       reason: 'EMPTY_QUERY',
@@ -489,7 +534,7 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
 
   const apiKey = getYouTubeDataApiKey(opts);
   const useDataApi = Boolean(apiKey) && !opts.innertube;
-  const cacheKey = buildCacheKey({ title, artist, regionCode, language });
+  const cacheKey = buildCacheKey({ title, artist, customQuery, regionCode, language });
 
   // 3. Check bounded TTL discovery cache (unless forceRefresh)
   if (!forceRefresh && !opts.innertube) {
@@ -525,6 +570,7 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
         return await searchViaYouTubeDataApi({
           title,
           artist,
+          customQuery,
           durationSec,
           regionCode,
           language,
@@ -542,7 +588,7 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
         };
       }
     }
-    return await searchViaInnertube({ title, artist, durationSec, innertube: opts.innertube });
+    return await searchViaInnertube({ title, artist, customQuery, durationSec, innertube: opts.innertube });
   };
 
   let discoveryPromise = !opts.innertube ? inflightLookups.get(cacheKey) : null;
@@ -590,6 +636,25 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
   }
 
   if (!best || best.score < CONFIDENCE_THRESHOLD) {
+    if (!customQuery && VIDEO_ID_RE.test(songId)) {
+      const fallbackResult = {
+        found: true,
+        videoId: songId,
+        title: title || 'Video',
+        artist,
+        thumbnail: `https://i.ytimg.com/vi/${songId}/hqdefault.jpg`,
+        confidence: CONFIDENCE_THRESHOLD,
+        offsetMs: 0,
+        source: 'song_id_fallback',
+        userOverride: false,
+        embedUrl: buildEmbedUrl(songId),
+        candidates: top5
+      };
+      if (!opts.innertube) {
+        setCachedDiscovery(cacheKey, fallbackResult, POSITIVE_CACHE_TTL_MS);
+      }
+      return fallbackResult;
+    }
     const lowResult = {
       found: false,
       reason: top5.length === 0 ? (discovery.reason || 'NO_RESULTS') : 'LOW_CONFIDENCE',
@@ -604,7 +669,7 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
   }
 
   let offsetMs = 0;
-  if (songId) {
+  if (songId && !customQuery) {
     const saved = await mvMappingStore.saveAutoMapping(songId, {
       mvVideoId: best.videoId,
       confidence: best.score
@@ -762,8 +827,102 @@ function selectVideoFormat(formats, quality = '720p') {
   };
 }
 
+function hasAdaptiveVideoFormats(formats) {
+  return Array.isArray(formats) && formats.some((f) => !f.isMuxed && f.height >= 360);
+}
+
+function mergeVideoFormats(primary, secondary) {
+  const seen = new Set();
+  const merged = [];
+  for (const f of [...(primary || []), ...(secondary || [])]) {
+    if (!f || !f.url) continue;
+    const key = f.itag ? `itag:${f.itag}:${f.isMuxed ? 1 : 0}` : `url:${f.url}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(f);
+  }
+  return merged;
+}
+
+async function fetchPlayerFormatsViaYtDlp(videoId, ytDlpRunner) {
+  let info;
+  if (typeof ytDlpRunner === 'function') {
+    info = await ytDlpRunner(videoId);
+  } else {
+    const { bin, args } = ytDlpCommand([
+      '-J',
+      '--no-playlist',
+      '--no-warnings',
+      `https://www.youtube.com/watch?v=${videoId}`
+    ]);
+    info = await new Promise((resolve, reject) => {
+      execFile(bin, args, { timeout: 15000, maxBuffer: 10 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+        if (err) return reject(err);
+        try {
+          resolve(JSON.parse(stdout));
+        } catch (parseErr) {
+          reject(parseErr);
+        }
+      });
+    });
+  }
+
+  const rawFormats = Array.isArray(info?.formats) ? info.formats : [];
+  const out = [];
+  for (const f of rawFormats) {
+    if (!f || typeof f !== 'object') continue;
+    const url = typeof f.url === 'string' ? f.url.trim() : '';
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    const vcodec = String(f.vcodec || '').trim();
+    if (!vcodec || vcodec === 'none') continue;
+    const height = Number(f.height);
+    if (!Number.isFinite(height) || height <= 0) continue;
+    const acodec = String(f.acodec || '').trim();
+    const isMuxed = Boolean(acodec && acodec !== 'none');
+    const ext = String(f.ext || '').toLowerCase();
+    const container = ext === 'webm' ? 'webm' : 'mp4';
+    const mimeType = `video/${container}; codecs="${vcodec}"`;
+    const itag = Number(f.format_id);
+    const fps = Number(f.fps);
+    const bitrate = Number(f.vbr || f.tbr || 0) * 1000;
+    const qualityLabel = String(f.format_note || `${height}p`).trim();
+    out.push({
+      url,
+      mimeType,
+      qualityLabel,
+      height,
+      itag: Number.isFinite(itag) ? itag : null,
+      fps: Number.isFinite(fps) && fps > 0 ? fps : 30,
+      bitrate: Number.isFinite(bitrate) ? bitrate : 0,
+      isMuxed
+    });
+  }
+  return out;
+}
+
 async function fetchPlayerFormatsViaInnertubeHttp(videoId, fetchImpl) {
   const clients = [
+    {
+      clientName: 'IOS',
+      clientVersion: '19.45.4',
+      deviceMake: 'Apple',
+      deviceModel: 'iPhone16,2',
+      userAgent: 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)',
+      osName: 'iPhone',
+      osVersion: '18.1.0.22B83',
+      hl: 'en',
+      gl: 'US'
+    },
+    {
+      clientName: 'ANDROID',
+      clientVersion: '19.44.38',
+      userAgent: 'com.google.android.youtube/19.44.38 (Linux; U; Android 14) gzip',
+      osName: 'Android',
+      osVersion: '14',
+      androidSdkVersion: 34,
+      hl: 'en',
+      gl: 'US'
+    },
     {
       clientName: 'VISIONOS',
       clientVersion: '1.02',
@@ -790,6 +949,7 @@ async function fetchPlayerFormatsViaInnertubeHttp(videoId, fetchImpl) {
   ];
 
   let lastErr = null;
+  let bestFormats = [];
   for (const client of clients) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
@@ -819,14 +979,21 @@ async function fetchPlayerFormatsViaInnertubeHttp(videoId, fetchImpl) {
         continue;
       }
       const formats = extractUsableVideoFormats(data);
-      if (formats.length > 0) return formats;
-      lastErr = new Error('No direct video formats in player response');
+      if (formats.length > 0) {
+        bestFormats = mergeVideoFormats(bestFormats, formats);
+        if (hasAdaptiveVideoFormats(bestFormats)) {
+          return bestFormats;
+        }
+      } else {
+        lastErr = new Error('No direct video formats in player response');
+      }
     } catch (err) {
       lastErr = err;
     } finally {
       clearTimeout(timer);
     }
   }
+  if (bestFormats.length > 0) return bestFormats;
   throw lastErr || new Error('Failed to resolve video streams');
 }
 
@@ -847,27 +1014,52 @@ async function resolveMvVideoStreams(videoId, opts = {}) {
     let pending = inflightStreamLookups.get(vid);
     if (!pending) {
       pending = (async () => {
+        let collected = [];
+        let lastErr = null;
+
         if (opts.innertube) {
           const info = typeof opts.innertube.getBasicInfo === 'function'
             ? await opts.innertube.getBasicInfo(vid)
             : await opts.innertube.getInfo(vid);
-          const extracted = extractUsableVideoFormats(info);
-          if (extracted.length === 0) {
+          collected = extractUsableVideoFormats(info);
+          if (collected.length === 0) {
             throw new Error('No direct video formats available');
           }
-          return extracted;
+          return collected;
         }
+
         const fetchImpl = opts.fetch || globalThis.fetch;
         try {
-          return await fetchPlayerFormatsViaInnertubeHttp(vid, fetchImpl);
+          collected = await fetchPlayerFormatsViaInnertubeHttp(vid, fetchImpl);
         } catch (httpErr) {
-          if (opts.fetch) throw httpErr;
-          const yt = await getInnertube();
-          const info = await yt.getBasicInfo(vid);
-          const extracted = extractUsableVideoFormats(info);
-          if (extracted.length === 0) throw httpErr;
-          return extracted;
+          lastErr = httpErr;
+          if (!opts.fetch) {
+            try {
+              const yt = await getInnertube();
+              const info = await yt.getBasicInfo(vid);
+              collected = extractUsableVideoFormats(info);
+            } catch (itErr) {
+              lastErr = itErr;
+            }
+          }
         }
+
+        const canUseYtDlp = Boolean(opts.ytDlp) || !opts.fetch;
+        if (canUseYtDlp && !hasAdaptiveVideoFormats(collected)) {
+          try {
+            const ytDlpFormats = await fetchPlayerFormatsViaYtDlp(vid, opts.ytDlp);
+            collected = mergeVideoFormats(collected, ytDlpFormats);
+          } catch (ytDlpErr) {
+            if (collected.length === 0) {
+              throw lastErr || ytDlpErr;
+            }
+          }
+        }
+
+        if (collected.length === 0) {
+          throw lastErr || new Error('Failed to resolve video streams');
+        }
+        return collected;
       })();
       inflightStreamLookups.set(vid, pending);
       pending.finally(() => {

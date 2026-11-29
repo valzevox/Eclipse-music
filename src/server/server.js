@@ -11203,12 +11203,13 @@ const server = http.createServer(async (req, res) => {
     const songId = (parsedUrl.query.songId || parsedUrl.query.id || '').toString();
     const title = (parsedUrl.query.title || '').toString();
     const artist = (parsedUrl.query.artist || '').toString();
+    const customQuery = (parsedUrl.query.q || '').toString();
     const durationSec = parsedUrl.query.durationSec ? Number(parsedUrl.query.durationSec) : undefined;
     const forceRefresh = parsedUrl.query.forceRefresh === '1' || parsedUrl.query.forceRefresh === 'true';
     const regionCode = parsedUrl.query.regionCode ? parsedUrl.query.regionCode.toString() : undefined;
     const language = parsedUrl.query.language ? parsedUrl.query.language.toString() : undefined;
     try {
-      const data = await ytmMv.resolveMusicVideo({ songId, title, artist, durationSec, forceRefresh, regionCode, language });
+      const data = await ytmMv.resolveMusicVideo({ songId, title, artist, customQuery, durationSec, forceRefresh, regionCode, language });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ success: true, ...data }));
     } catch (e) {

@@ -666,3 +666,227 @@ test('Phase MV-Direct-Server: GET /api/ytm/mv-stream validates videoId and retur
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Phase MV-Discovery-Fix: 0.50 threshold auto-selects indie/V-Pop MV without Official Music Video label', async () => {
+  const dir = makeTempDir();
+  mvMappingStore.configure({ userDataDir: dir });
+  ytmMv.clearCache();
+
+  assert.equal(ytmMv.CONFIDENCE_THRESHOLD, 0.50);
+
+  const mockInnertube = {
+    music: {
+      search: async () => ({
+        contents: [{
+          contents: [
+            {
+              id: 'vpopMv12345',
+              title: 'Nang Tho - Hoang Dung',
+              author: { name: 'Hoang Dung' },
+              duration: '4:15'
+            }
+          ]
+        }]
+      })
+    }
+  };
+
+  const res = await ytmMv.resolveMusicVideo({
+    songId: 'vpop-song-1',
+    title: 'Nang Tho',
+    artist: 'Hoang Dung',
+    durationSec: 255,
+    innertube: mockInnertube
+  });
+
+  assert.equal(res.found, true);
+  assert.equal(res.videoId, 'vpopMv12345');
+  assert.ok(res.confidence >= 0.50);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Phase MV-Discovery-Fix: karaoke/lyric/live/remix/cover not penalized when in track.title or customQuery', async () => {
+  const dir = makeTempDir();
+  mvMappingStore.configure({ userDataDir: dir });
+  ytmMv.clearCache();
+
+  for (const kw of ['Karaoke', 'Lyric Video', 'Live', 'Remix', 'Cover']) {
+    const sTitle = ytmMv.scoreCandidate({
+      id: 'kw123456789',
+      title: `Midnight City (${kw})`,
+      author: { name: 'M83' },
+      duration: '4:03'
+    }, { title: `Midnight City ${kw}`, artist: 'M83', durationSec: 243 });
+    assert.ok(sTitle >= ytmMv.CONFIDENCE_THRESHOLD, `Expected ${kw} in title >= 0.50, got ${sTitle}`);
+
+    const sQuery = ytmMv.scoreCandidate({
+      id: 'kw123456789',
+      title: `Midnight City (${kw})`,
+      author: { name: 'M83' },
+      duration: '4:03'
+    }, { title: 'Midnight City', artist: 'M83', customQuery: `Midnight City ${kw}`, durationSec: 243 });
+    assert.ok(sQuery >= ytmMv.CONFIDENCE_THRESHOLD, `Expected ${kw} in customQuery >= 0.50, got ${sQuery}`);
+  }
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Phase MV-Discovery-Fix: general yt.search fallback, query variants, customQuery, and 11-char songId fallback', async () => {
+  const dir = makeTempDir();
+  mvMappingStore.configure({ userDataDir: dir });
+  ytmMv.clearCache();
+
+  const queriesSeen = [];
+  const mockInnertube = {
+    music: {
+      search: async (q) => {
+        queriesSeen.push(`music:${q}`);
+        return { contents: [] };
+      }
+    },
+    search: async (q) => {
+      queriesSeen.push(`web:${q}`);
+      if (q.includes('karaoke')) {
+        return {
+          results: [{
+            id: 'karaokeVid1',
+            title: 'Midnight City Karaoke',
+            author: { name: 'M83 Karaoke' },
+            duration: '4:03'
+          }]
+        };
+      }
+      if (q === 'Midnight City M83') {
+        return {
+          results: [{
+            id: 'webMv123456',
+            title: 'Midnight City - M83 (MV)',
+            author: { name: 'M83' },
+            duration: '4:03'
+          }]
+        };
+      }
+      return { results: [] };
+    }
+  };
+
+  // 1. General yt.search fallback with query variants
+  const resWeb = await ytmMv.resolveMusicVideo({
+    songId: 'web-fallback-1',
+    title: 'Midnight City',
+    artist: 'M83',
+    durationSec: 243,
+    innertube: mockInnertube
+  });
+  assert.equal(resWeb.found, true);
+  assert.equal(resWeb.videoId, 'webMv123456');
+  assert.ok(queriesSeen.some((q) => q === 'web:Midnight City M83'));
+
+  // 2. customQuery search
+  const resCustom = await ytmMv.resolveMusicVideo({
+    songId: 'web-fallback-1',
+    title: 'Midnight City',
+    artist: 'M83',
+    customQuery: 'Midnight City karaoke',
+    durationSec: 243,
+    innertube: mockInnertube
+  });
+  assert.equal(resCustom.found, true);
+  assert.equal(resCustom.videoId, 'karaokeVid1');
+
+  // 3. 11-char songId fallback when discovery finds no higher-scoring MV
+  const emptyInnertube = {
+    music: { search: async () => ({ contents: [] }) },
+    search: async () => ({ results: [] })
+  };
+  const resSongIdFallback = await ytmMv.resolveMusicVideo({
+    songId: 'validId1234',
+    title: 'Rare Track',
+    artist: 'Indie Artist',
+    innertube: emptyInnertube
+  });
+  assert.equal(resSongIdFallback.found, true);
+  assert.equal(resSongIdFallback.videoId, 'validId1234');
+  assert.equal(resSongIdFallback.source, 'song_id_fallback');
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Phase MV-Discovery-Fix: /api/ytm/mv passes q param as customQuery', async () => {
+  const dir = makeTempDir();
+  const port = await startServer(0, { userDataDir: dir });
+  const token = getServerToken();
+
+  const origResolve = ytmMv.resolveMusicVideo;
+  let capturedOpts = null;
+  ytmMv.resolveMusicVideo = async (opts) => {
+    capturedOpts = opts;
+    return { found: true, videoId: 'karaokeVid1', candidates: [] };
+  };
+
+  try {
+    const res = await httpRequest(port, 'GET', '/api/ytm/mv?songId=s1&title=Test&artist=Artist&q=Test%20karaoke', {
+      headers: { 'X-Eclipse-Token': token }
+    });
+    assert.equal(res.status, 200);
+    assert.equal(capturedOpts.customQuery, 'Test karaoke');
+  } finally {
+    ytmMv.resolveMusicVideo = origResolve;
+    await stopServer();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Phase MV-Discovery-Fix: resolveMvVideoStreams falls back to yt-dlp -J when InnerTube only returns 360p/720p muxed', async () => {
+  ytmMv.clearCache();
+
+  const muxedOnlyFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      playabilityStatus: { status: 'OK' },
+      streamingData: {
+        adaptiveFormats: [],
+        formats: [
+          { itag: 18, url: 'https://cdn.example/muxed-360.mp4', mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', height: 360, fps: 30, qualityLabel: '360p' },
+          { itag: 22, url: 'https://cdn.example/muxed-720.mp4', mimeType: 'video/mp4; codecs="avc1.64001F, mp4a.40.2"', height: 720, fps: 30, qualityLabel: '720p' }
+        ]
+      }
+    })
+  });
+
+  let ytDlpCalls = 0;
+  const mockYtDlp = async () => {
+    ytDlpCalls++;
+    return {
+      formats: [
+        { format_id: '137', url: 'https://cdn.example/ytdlp-1080.mp4', ext: 'mp4', vcodec: 'avc1.640028', acodec: 'none', height: 1080, fps: 30, vbr: 3000, format_note: '1080p' },
+        { format_id: '136', url: 'https://cdn.example/ytdlp-720.mp4', ext: 'mp4', vcodec: 'avc1.4d401f', acodec: 'none', height: 720, fps: 30, vbr: 1500, format_note: '720p' },
+        { format_id: '135', url: 'https://cdn.example/ytdlp-480.mp4', ext: 'mp4', vcodec: 'avc1.4d401e', acodec: 'none', height: 480, fps: 30, vbr: 800, format_note: '480p' },
+        { format_id: '134', url: 'https://cdn.example/ytdlp-360.mp4', ext: 'mp4', vcodec: 'avc1.4d401e', acodec: 'none', height: 360, fps: 30, vbr: 400, format_note: '360p' }
+      ]
+    };
+  };
+
+  const res1080 = await ytmMv.resolveMvVideoStreams('ytdlpVid123', {
+    quality: '1080p',
+    fetch: muxedOnlyFetch,
+    ytDlp: mockYtDlp
+  });
+  assert.equal(ytDlpCalls, 1);
+  assert.equal(res1080.selected.itag, 137);
+  assert.equal(res1080.selected.height, 1080);
+  assert.deepEqual(res1080.availableQualities, ['auto', '1080p', '720p', '480p', '360p']);
+
+  const res480 = await ytmMv.resolveMvVideoStreams('ytdlpVid123', {
+    quality: '480p',
+    fetch: muxedOnlyFetch,
+    ytDlp: mockYtDlp
+  });
+  assert.equal(res480.selected.itag, 135);
+  assert.equal(res480.selected.height, 480);
+  assert.equal(ytDlpCalls, 1);
+
+  ytmMv.clearCache();
+});
