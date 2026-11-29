@@ -96,7 +96,9 @@ function getMapping(songId, now = Date.now()) {
 }
 
 async function saveAutoMapping(songId, { mvVideoId, confidence = 0, ttlMs = AUTO_TTL_MS, now = Date.now() } = {}) {
-  if (!songId || !mvVideoId) throw new Error('songId and mvVideoId are required');
+  if (!songId || !/^[A-Za-z0-9_-]{11}$/.test(String(mvVideoId || ''))) {
+    throw new Error('Valid songId and 11-char mvVideoId are required');
+  }
   return enqueueMutation((store) => {
     const prev = store.mappings[songId] || {};
     const offsetsByVideoId = prev.offsetsByVideoId && typeof prev.offsetsByVideoId === 'object'

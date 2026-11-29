@@ -71,6 +71,9 @@
       if (this.engine) {
         try { this.engine.setMuted(true); } catch (_) {}
         try { this.engine.pause(); } catch (_) {}
+        if (typeof this.engine._destroyCurrentPlayer === 'function') {
+          try { this.engine._destroyCurrentPlayer(); } catch (_) {}
+        }
       }
       this.activeMode = 'song';
       this.currentVideoId = null;
@@ -84,12 +87,19 @@
       return Math.max(0, (this.audioElement?.currentTime || 0) * 1000);
     }
 
+    handleVisibilityChange(visible) {
+      if (this._disposed) return;
+      if (!visible && this.activeMode === 'video' && this.engine) {
+        try { this.engine.pause(); } catch (_) {}
+      }
+    }
+
     async setTrack(track, options = {}) {
       if (this._disposed) return;
       const gen = ++this.generation;
       this._endedHandledGen = -1;
 
-      // Rule: On Next/Prev or queue change while Video is active, pause/mute old MV
+      // Rule: On Next/Prev or queue change while Video is active, pause/mute/destroy old MV
       // and disable old track callbacks BEFORE new track's Song backup plays.
       this._stopOldEngine();
       this.currentTrack = track || null;
@@ -176,6 +186,7 @@
       // Attach engine listeners for this generation
       this._detachEngineListeners();
       const unsubs = [];
+      let autoplayBlocked = false;
       if (typeof this.engine.on === 'function') {
         unsubs.push(this.engine.on('ended', () => {
           if (this._disposed || gen !== this.generation || this._endedHandledGen === gen) return;
@@ -188,6 +199,15 @@
           if (this._disposed || gen !== this.generation) return;
           this._handleEngineError(code, track, resolved);
         }));
+        unsubs.push(this.engine.on('autoplayBlocked', () => {
+          if (this._disposed || gen !== this.generation) return;
+          autoplayBlocked = true;
+          this._stopOldEngine();
+          this._emitState();
+          if (typeof this.onErrorNotice === 'function') {
+            this.onErrorNotice({ code: 'AUTOPLAY_BLOCKED', reason: 'autoplay_blocked', track, resolved });
+          }
+        }));
       }
       this._unsubEngine = () => {
         for (const u of unsubs) {
@@ -195,26 +215,44 @@
         }
       };
 
-      // Handoff rule:
+      // Handoff rule (single audible source invariant):
       // 1. Song keeps playing during resolve.
-      // 2. Initialize Video muted and start playback (if shouldPlay).
-      // 3. Wait for PLAYING + position advancing (or READY if paused).
+      // 2. Initialize Video muted and wait for confirmed readiness.
+      // 3. If shouldPlay, start playback and wait for PLAYING + position advancing.
       // 4. Read latest songTimeMs, seek Video to songTimeMs + offsetMs.
-      // 5. Pause Song, then unmute Video, and abort AutoMix crossfade ('mv_active').
+      // 5. Pause Song BEFORE unmuting Video, then declare activeMode = 'video' and abort AutoMix ('mv_active').
       const initialStartSec = Math.max(0, (this._getSongTimeMs() + this.offsetMs) / 1000);
       try {
         this.engine.setMuted(true);
+        const readyPromise = this._waitForReady(gen);
         await this.engine.load({ type: 'iframe', videoId: resolved.videoId }, initialStartSec);
-        if (this._disposed || gen !== this.generation) return;
+        if (this._disposed || gen !== this.generation || autoplayBlocked) return;
+
+        const isReady = await readyPromise;
+        if (!isReady || this._disposed || gen !== this.generation || autoplayBlocked) {
+          if (!autoplayBlocked && gen === this.generation) {
+            this._stopOldEngine();
+            this._emitState();
+            if (typeof this.onErrorNotice === 'function') {
+              this.onErrorNotice({ code: 'NOT_READY_TIMEOUT', reason: 'timeout', track, resolved });
+            }
+          }
+          return;
+        }
 
         if (shouldPlay) {
           const prePlayPos = this.engine.getPosition?.() ?? 0;
           const waitPromise = this._waitForPlayingAndProgress(gen, prePlayPos);
           await this.engine.play();
           const confirmed = await waitPromise;
-          if (!confirmed || this._disposed || gen !== this.generation) {
-            this._stopOldEngine();
-            this._emitState();
+          if (!confirmed || this._disposed || gen !== this.generation || autoplayBlocked) {
+            if (!autoplayBlocked && gen === this.generation) {
+              this._stopOldEngine();
+              this._emitState();
+              if (typeof this.onErrorNotice === 'function') {
+                this.onErrorNotice({ code: 'NOT_READY_TIMEOUT', reason: 'timeout', track, resolved });
+              }
+            }
             return;
           }
         } else {
@@ -243,6 +281,49 @@
           this._emitState();
         }
       }
+    }
+
+    _waitForReady(gen) {
+      return new Promise((resolve) => {
+        if (!this.engine || gen !== this.generation) return resolve(false);
+        if (typeof this.engine.isReady === 'function') {
+          if (this.engine.isReady()) return resolve(true);
+        } else {
+          // Mock engines without isReady() are treated as ready once load() resolves
+          return resolve(true);
+        }
+
+        let settled = false;
+        let unsubReady = null;
+        let unsubState = null;
+        let unsubError = null;
+
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { if (unsubReady) unsubReady(); } catch (_) {}
+          try { if (unsubState) unsubState(); } catch (_) {}
+          try { if (unsubError) unsubError(); } catch (_) {}
+          resolve(ok);
+        };
+
+        const timer = setTimeout(() => finish(false), this.handoffTimeoutMs);
+
+        if (typeof this.engine.on === 'function') {
+          unsubReady = this.engine.on('ready', () => {
+            if (this._disposed || gen !== this.generation) return finish(false);
+            finish(true);
+          });
+          unsubState = this.engine.on('stateChange', (st) => {
+            if (this._disposed || gen !== this.generation) return finish(false);
+            if (st === 'READY' || st === 'PLAYING' || st === 'PAUSED' || st === 'CUED') {
+              finish(true);
+            }
+          });
+          unsubError = this.engine.on('error', () => finish(false));
+        }
+      });
     }
 
     _waitForPlayingAndProgress(gen, prePlayPos) {
