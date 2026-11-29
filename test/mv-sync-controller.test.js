@@ -308,11 +308,11 @@ test('Quality switching: DirectVideoEngine fetches new quality stream and seeks 
     assert.equal(fakeVideo.playsInline, true);
     assert.equal(fakeVideo.preload, 'auto');
     assert.equal(fakeVideo.controls, false);
-    assert.ok(fetchedUrls[0].includes('/api/ytm/mv-stream?videoId=dQw4w9WgXcQ&quality=720p'));
+    assert.ok(fetchedUrls[0].includes('/api/ytm/mv-stream?videoId=dQw4w9WgXcQ&quality=360p'));
 
     audio.currentTime = 55;
     await ctrl.setQuality('1080p');
-    assert.ok(fetchedUrls[1].includes('/api/ytm/mv-stream?videoId=dQw4w9WgXcQ&quality=1080p'));
+    assert.ok(fetchedUrls.some((u) => u.includes('/api/ytm/mv-stream?videoId=dQw4w9WgXcQ&quality=1080p')));
     assert.equal(fakeVideo.currentTime, 55);
     assert.equal(fakeVideo.muted, true);
 
@@ -668,18 +668,246 @@ test('Custom quality dropdown keeps all 5 options clickable, shows fallback badg
     assert.equal(fallbackBadge.textContent, '→ 720p');
     assert.equal(statusBadge.textContent, 'Direct MV • 720p');
 
-    // Click 480p option
-    trigger.click();
-    assert.equal(menu.classList.contains('hidden'), false);
-    optEls[3].click();
-    assert.equal(menu.classList.contains('hidden'), true);
-    assert.equal(dropdown.dataset.value, '480p');
-    assert.equal(label.textContent, '480p');
-    assert.ok(engine.calls.some((c) => c[0] === 'setQuality' && c[1] === '480p'));
+    // Click all 5 options and verify #mv-quality-label updates immediately
+    const expectedLabels = { auto: 'Auto', '1080p': '1080p', '720p': '720p', '480p': '480p', '360p': '360p' };
+    for (const opt of optEls) {
+      const q = opt.dataset.value;
+      trigger.click();
+      assert.equal(menu.classList.contains('hidden'), false);
+      opt.click();
+      assert.equal(menu.classList.contains('hidden'), true);
+      assert.equal(dropdown.dataset.value, q);
+      assert.equal(label.textContent, expectedLabels[q]);
+      assert.ok(engine.calls.some((c) => c[0] === 'setQuality' && c[1] === q));
+    }
 
     player.dispose();
   } finally {
     global.document = prevDoc;
     global.window = prevWin;
+  }
+});
+
+function createMockVideoElement() {
+  const listeners = new Map();
+  return {
+    id: '',
+    src: '',
+    muted: false,
+    defaultMuted: false,
+    playsInline: false,
+    preload: '',
+    controls: true,
+    playbackRate: 1,
+    currentTime: 0,
+    paused: false,
+    readyState: 1,
+    parentNode: null,
+    style: {},
+    addEventListener(ev, fn) {
+      if (!listeners.has(ev)) listeners.set(ev, new Set());
+      listeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) {
+      listeners.get(ev)?.delete(fn);
+    },
+    emit(ev) {
+      for (const fn of Array.from(listeners.get(ev) || [])) fn();
+    },
+    removeAttribute(attr) {
+      if (attr === 'src') this.src = '';
+    },
+    load() {},
+    play() { this.paused = false; return Promise.resolve(); },
+    pause() { this.paused = true; }
+  };
+}
+
+test('Progressive MV loading: starts at 360p, preloads target quality, swaps at nativeAudio.currentTime on canplay, and cancels stale upgrades', async () => {
+  const prevDoc = global.document;
+  const createdVideos = [];
+  const aspectBox = createMockElement('div');
+  aspectBox.classList.add('mv-player-aspect');
+  aspectBox.appendChild = (child) => {
+    child.parentNode = aspectBox;
+    aspectBox.children.push(child);
+    return child;
+  };
+  aspectBox.removeChild = (child) => {
+    const idx = aspectBox.children.indexOf(child);
+    if (idx >= 0) aspectBox.children.splice(idx, 1);
+    child.parentNode = null;
+  };
+
+  global.document = {
+    createElement: (tag) => {
+      if (tag === 'video') {
+        const v = createMockVideoElement();
+        createdVideos.push(v);
+        return v;
+      }
+      return createMockElement(tag);
+    }
+  };
+
+  try {
+    const fetchedQualities = [];
+    const upgradedEvents = [];
+    const engine = new DirectVideoEngine({
+      wrapper: aspectBox,
+      apiBase: 'http://127.0.0.1:38472',
+      quality: '1080p',
+      fetch: async (url) => {
+        const q = new URL(url).searchParams.get('quality');
+        fetchedQualities.push(q);
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            videoId: 'dQw4w9WgXcQ',
+            streamUrl: `/proxy?url=https%3A%2F%2Fexample.com%2F${q}.mp4`,
+            qualityLabel: q,
+            availableQualities: ['auto', '1080p', '720p', '480p', '360p']
+          })
+        };
+      }
+    });
+    engine.on('qualityUpgraded', (ev) => upgradedEvents.push(ev));
+
+    const audio = createMockAudio({ paused: false, currentTime: 14 });
+    const ctrl = new MvSyncController({
+      audioElement: audio,
+      engine,
+      quality: '1080p',
+      resolveMv: async () => ({ found: true, videoId: 'dQw4w9WgXcQ', offsetMs: 0 })
+    });
+
+    await ctrl.setTrack({ id: 't-prog' });
+    await ctrl.switchToVideo();
+
+    // Wait a microtask for background _preloadAndUpgrade fetch to create bgVideo
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(fetchedQualities[0], '360p');
+    assert.equal(fetchedQualities[1], '1080p');
+    assert.equal(createdVideos.length, 2);
+    assert.ok(createdVideos[0].src.includes('360p.mp4'));
+    assert.ok(createdVideos[1].src.includes('1080p.mp4'));
+
+    // Advance nativeAudio before canplay fires on 1080p
+    audio.currentTime = 22.5;
+    createdVideos[1].emit('canplay');
+
+    assert.equal(engine.video, createdVideos[1]);
+    assert.equal(createdVideos[1].currentTime, 22.5);
+    assert.equal(upgradedEvents.length, 1);
+    assert.equal(upgradedEvents[0].quality, '1080p');
+
+    // Stale upgrade guard: start new load, then manually switch quality before canplay
+    await engine.load({ type: 'direct', videoId: 'vidNext12345', quality: '1080p' }, 0);
+    await new Promise((r) => setTimeout(r, 10));
+    const staleBg = createdVideos[createdVideos.length - 1];
+    await engine.setQuality('480p', 5);
+    staleBg.emit('canplay');
+    assert.notEqual(engine.video, staleBg);
+
+    ctrl.dispose();
+  } finally {
+    global.document = prevDoc;
+  }
+});
+
+test('Non-YouTube track resolves MV by title + artist without passing non-YouTube ID as songId/trustedVideoId', async () => {
+  const prevDoc = global.document;
+  const prevWin = global.window;
+  global.document = { getElementById: () => null, addEventListener: () => {}, removeEventListener: () => {} };
+  global.window = { MvSyncController };
+
+  try {
+    const fetchedUrls = [];
+    const audio = createMockAudio({ paused: false, currentTime: 0 });
+    const engine = createMockEngine({ autoConfirm: true });
+    const player = new EclipseMvPlayer({
+      audioElement: audio,
+      engine,
+      apiBase: 'http://127.0.0.1:38472',
+      fetch: async (url) => {
+        fetchedUrls.push(url);
+        return {
+          ok: true,
+          json: async () => ({ found: true, videoId: 'ytMatch12345', offsetMs: 0 })
+        };
+      }
+    });
+
+    await player.setTrack({
+      id: 'ext-track-998877',
+      source: 'external',
+      title: 'Midnight City',
+      artist: 'M83',
+      duration: 243
+    });
+    await player.switchToVideo();
+
+    assert.equal(fetchedUrls.length, 1);
+    const parsed = new URL(fetchedUrls[0]);
+    assert.equal(parsed.searchParams.get('songId'), '');
+    assert.equal(parsed.searchParams.get('trustedVideoId'), null);
+    assert.equal(parsed.searchParams.get('title'), 'Midnight City');
+    assert.equal(parsed.searchParams.get('artist'), 'M83');
+    assert.equal(player.isMvActive(), true);
+
+    player.dispose();
+  } finally {
+    global.document = prevDoc;
+    global.window = prevWin;
+  }
+});
+
+test('Offline MV handling keeps nativeAudio playing and shows offline notice', async () => {
+  const prevDoc = global.document;
+  const prevWin = global.window;
+  const prevNav = global.navigator;
+  const toasts = [];
+
+  global.document = { getElementById: () => null, addEventListener: () => {}, removeEventListener: () => {} };
+  global.window = {
+    MvSyncController,
+    showToast: (msg) => toasts.push(msg)
+  };
+  Object.defineProperty(global, 'navigator', {
+    value: { onLine: false },
+    configurable: true
+  });
+
+  try {
+    const audio = createMockAudio({ paused: false, currentTime: 12 });
+    const engine = createMockEngine({ autoConfirm: true });
+    const player = new EclipseMvPlayer({
+      audioElement: audio,
+      engine,
+      apiBase: 'http://127.0.0.1:38472',
+      fetch: async () => {
+        throw new Error('Should not fetch when offline');
+      }
+    });
+
+    await player.setTrack({ id: 'dQw4w9WgXcQ', title: 'Offline Song', artist: 'Artist' });
+    await player.switchToVideo();
+
+    assert.equal(player.isMvActive(), false);
+    assert.equal(audio.paused, false);
+    assert.equal(audio.pauseCalls, 0);
+    assert.deepEqual(toasts, ['Đang phát offline — MV cần kết nối mạng']);
+
+    player.dispose();
+  } finally {
+    global.document = prevDoc;
+    global.window = prevWin;
+    if (prevNav === undefined) {
+      delete global.navigator;
+    } else {
+      Object.defineProperty(global, 'navigator', { value: prevNav, configurable: true });
+    }
   }
 });

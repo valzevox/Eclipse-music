@@ -35,8 +35,11 @@
       this.fetchImpl = typeof options.fetch === 'function'
         ? options.fetch
         : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
+      this.getTargetTime = typeof options.getTargetTime === 'function' ? options.getTargetTime : null;
 
       this.video = null;
+      this._preloadVideo = null;
+      this._preloadCleanup = null;
       this.state = 'IDLE'; // 'IDLE' | 'LOADING' | 'READY' | 'BUFFERING' | 'PLAYING' | 'PAUSED' | 'ENDED' | 'ERROR'
       this.position = 0;
       this.muted = true;
@@ -80,7 +83,27 @@
       this._videoUnsubs = [];
     }
 
+    _cleanupPreload() {
+      if (this._preloadCleanup) {
+        try { this._preloadCleanup(); } catch (_) {}
+        this._preloadCleanup = null;
+      }
+      if (this._preloadVideo) {
+        try { this._preloadVideo.pause?.(); } catch (_) {}
+        try {
+          this._preloadVideo.removeAttribute?.('src');
+          this._preloadVideo.src = '';
+          this._preloadVideo.load?.();
+        } catch (_) {}
+        if (this._preloadVideo.parentNode) {
+          try { this._preloadVideo.parentNode.removeChild(this._preloadVideo); } catch (_) {}
+        }
+        this._preloadVideo = null;
+      }
+    }
+
     _destroyCurrentPlayer() {
+      this._cleanupPreload();
       this._clearVideoListeners();
       this._ready = false;
       if (this.video) {
@@ -98,25 +121,7 @@
       this.state = 'IDLE';
     }
 
-    _ensureVideoElement() {
-      if (this.video) return this.video;
-      if (typeof document === 'undefined') return null;
-
-      const aspectBox = this.wrapper
-        ? (this.wrapper.querySelector?.('.mv-player-aspect') || this.wrapper)
-        : null;
-
-      const video = document.createElement('video');
-      video.id = 'mv-direct-video';
-      video.muted = true;
-      video.defaultMuted = true;
-      video.playsInline = true;
-      video.preload = 'auto';
-      video.controls = false;
-      if (video.style) {
-        video.style.cssText = 'width:100%;height:100%;object-fit:contain;border-radius:12px;background:#000;display:block;';
-      }
-
+    _bindVideoEvents(video) {
       const bind = (ev, fn) => {
         if (typeof video.addEventListener !== 'function') return;
         video.addEventListener(ev, fn);
@@ -167,6 +172,28 @@
         this.state = 'ERROR';
         this._emit('error', video.error?.code || 'VIDEO_ERROR');
       });
+    }
+
+    _ensureVideoElement() {
+      if (this.video) return this.video;
+      if (typeof document === 'undefined') return null;
+
+      const aspectBox = this.wrapper
+        ? (this.wrapper.querySelector?.('.mv-player-aspect') || this.wrapper)
+        : null;
+
+      const video = document.createElement('video');
+      video.id = 'mv-direct-video';
+      video.muted = true;
+      video.defaultMuted = true;
+      video.playsInline = true;
+      video.preload = 'auto';
+      video.controls = false;
+      if (video.style) {
+        video.style.cssText = 'width:100%;height:100%;object-fit:contain;border-radius:12px;background:#000;display:block;';
+      }
+
+      this._bindVideoEvents(video);
 
       if (aspectBox && typeof aspectBox.appendChild === 'function') {
         aspectBox.appendChild(video);
@@ -255,14 +282,30 @@
       this.state = 'LOADING';
       this.position = Math.max(0, Number(startSec) || 0);
 
+      const targetQuality = this.quality;
+      const shouldProgressive = source.progressive !== false &&
+        (targetQuality === '720p' || targetQuality === '1080p' || targetQuality === 'auto');
+      const initialQuality = shouldProgressive ? '360p' : targetQuality;
+
       let info;
       try {
-        info = await this._fetchStreamInfo(source.videoId, this.quality);
+        info = await this._fetchStreamInfo(source.videoId, initialQuality);
       } catch (err) {
         if (this._disposed || gen !== this._loadGen) return;
-        this.state = 'ERROR';
-        this._emit('error', err?.message || 'STREAM_RESOLVE_FAILED');
-        return;
+        if (shouldProgressive) {
+          try {
+            info = await this._fetchStreamInfo(source.videoId, targetQuality);
+          } catch (err2) {
+            if (this._disposed || gen !== this._loadGen) return;
+            this.state = 'ERROR';
+            this._emit('error', err2?.message || 'STREAM_RESOLVE_FAILED');
+            return;
+          }
+        } else {
+          this.state = 'ERROR';
+          this._emit('error', err?.message || 'STREAM_RESOLVE_FAILED');
+          return;
+        }
       }
 
       if (this._disposed || gen !== this._loadGen) return;
@@ -283,9 +326,156 @@
 
       this._emit('qualities', {
         availableQualities: this.availableQualities,
-        quality: this.quality,
-        qualityLabel: info.qualityLabel || this.quality
+        quality: targetQuality,
+        qualityLabel: info.qualityLabel || initialQuality
       });
+
+      if (shouldProgressive && gen === this._loadGen && !this._disposed) {
+        this._preloadAndUpgrade(source.videoId, targetQuality, gen, info.fullUrl);
+      }
+    }
+
+    async _preloadAndUpgrade(videoId, targetQuality, gen, currentUrl) {
+      let info;
+      try {
+        info = await this._fetchStreamInfo(videoId, targetQuality);
+      } catch (_) {
+        return;
+      }
+      if (this._disposed || gen !== this._loadGen) return;
+
+      if (Array.isArray(info.availableQualities) && info.availableQualities.length) {
+        this.availableQualities = info.availableQualities;
+      }
+
+      if (!info.fullUrl || info.fullUrl === currentUrl) {
+        this._emit('qualities', {
+          availableQualities: this.availableQualities,
+          quality: targetQuality,
+          qualityLabel: info.qualityLabel || targetQuality
+        });
+        return;
+      }
+
+      if (typeof document === 'undefined') return;
+
+      const bgVideo = document.createElement('video');
+      bgVideo.muted = true;
+      bgVideo.defaultMuted = true;
+      bgVideo.playsInline = true;
+      bgVideo.preload = 'auto';
+      bgVideo.controls = false;
+      bgVideo.playbackRate = this.playbackRate;
+      if (bgVideo.style) {
+        bgVideo.style.cssText = 'display:none;';
+      }
+
+      let settled = false;
+      const cleanupListeners = () => {
+        if (typeof bgVideo.removeEventListener === 'function') {
+          bgVideo.removeEventListener('canplay', onCanPlay);
+          bgVideo.removeEventListener('error', onError);
+        }
+      };
+
+      const onError = () => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        if (this._preloadVideo === bgVideo) {
+          this._cleanupPreload();
+        }
+      };
+
+      const onCanPlay = () => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        if (this._disposed || gen !== this._loadGen) {
+          try {
+            bgVideo.removeAttribute?.('src');
+            bgVideo.src = '';
+            bgVideo.load?.();
+          } catch (_) {}
+          if (this._preloadVideo === bgVideo) {
+            this._preloadVideo = null;
+            this._preloadCleanup = null;
+          }
+          return;
+        }
+
+        const oldVideo = this.video;
+        const wasPlaying = this.state === 'PLAYING' || Boolean(oldVideo && !oldVideo.paused);
+        const swapSec = this.getTargetTime ? this.getTargetTime() : this.getPosition();
+
+        this._clearVideoListeners();
+        this._preloadVideo = null;
+        this._preloadCleanup = null;
+
+        bgVideo.id = 'mv-direct-video';
+        bgVideo.muted = true;
+        bgVideo.defaultMuted = true;
+        bgVideo.playsInline = true;
+        bgVideo.controls = false;
+        bgVideo.playbackRate = this.playbackRate;
+        if (bgVideo.style) {
+          bgVideo.style.cssText = 'width:100%;height:100%;object-fit:contain;border-radius:12px;background:#000;display:block;';
+        }
+        try {
+          if (Number.isFinite(swapSec) && swapSec >= 0) {
+            bgVideo.currentTime = swapSec;
+          }
+        } catch (_) {}
+
+        const parent = oldVideo?.parentNode || (this.wrapper ? (this.wrapper.querySelector?.('.mv-player-aspect') || this.wrapper) : null);
+        if (parent && typeof parent.appendChild === 'function') {
+          parent.appendChild(bgVideo);
+        }
+        if (oldVideo) {
+          try { oldVideo.pause?.(); } catch (_) {}
+          try {
+            oldVideo.removeAttribute?.('src');
+            oldVideo.src = '';
+            oldVideo.load?.();
+          } catch (_) {}
+          if (oldVideo.parentNode) {
+            try { oldVideo.parentNode.removeChild(oldVideo); } catch (_) {}
+          }
+        }
+
+        this.video = bgVideo;
+        this._ready = true;
+        this._bindVideoEvents(bgVideo);
+        if (wasPlaying) {
+          this.play();
+        }
+
+        this._emit('qualities', {
+          availableQualities: this.availableQualities,
+          quality: targetQuality,
+          qualityLabel: info.qualityLabel || targetQuality
+        });
+        this._emit('qualityUpgraded', {
+          quality: targetQuality,
+          qualityLabel: info.qualityLabel || targetQuality
+        });
+      };
+
+      this._preloadVideo = bgVideo;
+      this._preloadCleanup = cleanupListeners;
+
+      if (typeof bgVideo.addEventListener === 'function') {
+        bgVideo.addEventListener('canplay', onCanPlay);
+        bgVideo.addEventListener('error', onError);
+      }
+
+      bgVideo.src = info.fullUrl;
+      if (typeof bgVideo.load === 'function') {
+        bgVideo.load();
+      }
+      if (bgVideo.readyState >= 3) {
+        onCanPlay();
+      }
     }
 
     async setQuality(quality, seekSec = null) {
@@ -294,6 +484,7 @@
       if (this._disposed || !this.currentVideoId) return;
 
       const gen = ++this._loadGen;
+      this._cleanupPreload();
       const wasPlaying = this.state === 'PLAYING' || Boolean(this.video && !this.video.paused);
       const targetSec = Number.isFinite(seekSec)
         ? Math.max(0, seekSec)
@@ -912,6 +1103,8 @@
               msg = 'Autoplay was blocked for Music Video, switched to audio mode';
             } else if (reason === 'timeout' || code === 'NOT_READY_TIMEOUT') {
               msg = 'Music Video player timed out before becoming ready, keeping audio mode';
+            } else if (reason === 'offline' || code === 'OFFLINE') {
+              msg = 'Đang phát offline — MV cần kết nối mạng';
             }
             window.showToast(msg, 'info');
           }
@@ -1089,15 +1282,24 @@
 
     async _fetchMv(track) {
       if (!track) return { found: false };
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { found: false, reason: 'OFFLINE' };
+      }
       if (this.loadingOverlay) this.loadingOverlay.classList.remove('hidden');
       try {
-        const songId = track.id || track.songId || '';
+        const rawId = track.id || track.songId || '';
+        const isNonYt = !isValidVideoId(rawId) || (track.source && track.source !== 'youtube' && track.source !== 'ytm');
+        const songId = isNonYt ? '' : rawId;
         const title = track.title || '';
         const artist = track.artist || (track.artists && track.artists[0]?.name) || '';
         const durationSec = Number.isFinite(track.duration) ? track.duration : '';
         const url = `${this.apiBase}/api/ytm/mv?songId=${encodeURIComponent(songId)}&title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}&durationSec=${encodeURIComponent(durationSec)}`;
-        const resp = await fetch(url, { headers: this._authHeaders() });
+        const doFetch = this.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
+        if (!doFetch) return { found: false, reason: 'OFFLINE' };
+        const resp = await doFetch(url, { headers: this._authHeaders() });
         return await resp.json();
+      } catch (_) {
+        return { found: false, reason: 'OFFLINE' };
       } finally {
         if (this.loadingOverlay) this.loadingOverlay.classList.add('hidden');
       }

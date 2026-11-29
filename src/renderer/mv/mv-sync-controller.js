@@ -37,6 +37,9 @@
       if (this.audioElement) {
         this._attachAudioListeners();
       }
+      if (this.engine) {
+        this.engine.getTargetTime = () => this._getTargetVideoSec();
+      }
     }
 
     isMvActive() {
@@ -54,6 +57,9 @@
     setEngine(engine) {
       this._detachEngineListeners();
       this.engine = engine;
+      if (this.engine) {
+        this.engine.getTargetTime = () => this._getTargetVideoSec();
+      }
     }
 
     setOffsetMs(offsetMs) {
@@ -298,6 +304,12 @@
       if (!resolved || !resolved.found || !resolved.videoId) {
         this.activeMode = 'song';
         this._emitState();
+        if (resolved?.reason === 'OFFLINE' || resolved?.reason === 'NETWORK_ERROR') {
+          if (typeof this.onErrorNotice === 'function') {
+            this.onErrorNotice({ code: 'OFFLINE', reason: 'offline', track });
+          }
+          return;
+        }
         if (typeof this.onCandidates === 'function') {
           this.onCandidates({
             reason: resolved?.reason || 'LOW_CONFIDENCE',

@@ -10768,14 +10768,14 @@ body:not(.perf) #np-queue-panel.open .np-queue-row {
   width: 100%;
   max-width: 340px;
   border-radius: 14px;
-  overflow: hidden;
+  overflow: visible;
   background: #000;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
   transition: all 0.3s cubic-bezier(0.2, 0, 0, 1);
   position: relative;
-  z-index: 2;
+  z-index: 10;
 }
 .mv-player-wrapper.expanded {
   max-width: 100%;
@@ -10786,6 +10786,8 @@ body:not(.perf) #np-queue-panel.open .np-queue-row {
   aspect-ratio: 16 / 9;
   background: #000;
   position: relative;
+  overflow: hidden;
+  border-radius: 14px 14px 0 0;
 }
 .mv-player-aspect iframe {
   width: 100%;
@@ -10803,8 +10805,10 @@ body:not(.perf) #np-queue-panel.open .np-queue-row {
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0 0 14px 14px;
+  overflow: visible;
   position: relative;
-  z-index: 4;
+  z-index: 20;
 }
 .mv-bar-controls {
   display: inline-flex;
@@ -10886,7 +10890,7 @@ body:not(.perf) #np-queue-panel.open .np-queue-row {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  z-index: 20;
+  z-index: 50;
   animation: mvPopoverIn 0.14s ease-out;
 }
 .mv-quality-menu.hidden {
