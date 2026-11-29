@@ -5,7 +5,21 @@ const crypto = require('crypto');
 
 const DEFAULT_AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
 const DEFAULT_TOKEN_URL = 'https://accounts.spotify.com/api/token';
-const DEFAULT_SCOPES = ['user-read-private', 'user-read-email', 'playlist-read-private', 'user-library-read'];
+const DEFAULT_SCOPES = ['user-read-private', 'user-read-email'];
+const LIBRARY_EXPORT_SCOPES = [
+  'user-read-private',
+  'user-read-email',
+  'playlist-read-private',
+  'playlist-read-collaborative',
+  'user-library-read'
+];
+const DISALLOWED_PLAYBACK_SCOPES = new Set([
+  'streaming',
+  'user-read-playback-state',
+  'user-modify-playback-state',
+  'user-read-currently-playing',
+  'app-remote-control'
+]);
 
 function toBase64Url(buffer) {
   return buffer
@@ -57,9 +71,7 @@ class ExternalPkceAuth {
     this.clientId = typeof options.clientId === 'string' ? options.clientId.trim() : '';
     this.authorizeUrl = options.authorizeUrl || DEFAULT_AUTHORIZE_URL;
     this.tokenUrl = options.tokenUrl || DEFAULT_TOKEN_URL;
-    this.scopes = Array.isArray(options.scopes) && options.scopes.length > 0
-      ? options.scopes
-      : DEFAULT_SCOPES;
+    this.scopes = this._resolveScopes(options.scopes, options.includeLibraryScopes);
     this.timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
       : 180000;
@@ -71,6 +83,16 @@ class ExternalPkceAuth {
     this._timer = null;
     this._activeReject = null;
     this._cancelled = false;
+  }
+
+  _resolveScopes(scopes, includeLibraryScopes = false) {
+    const base = Array.isArray(scopes) && scopes.length > 0
+      ? scopes
+      : (includeLibraryScopes ? LIBRARY_EXPORT_SCOPES : DEFAULT_SCOPES);
+    const filtered = base
+      .map((s) => (typeof s === 'string' ? s.trim() : ''))
+      .filter((s) => s && !DISALLOWED_PLAYBACK_SCOPES.has(s));
+    return filtered.length > 0 ? filtered : [...DEFAULT_SCOPES];
   }
 
   isActive() {
@@ -122,11 +144,15 @@ class ExternalPkceAuth {
     const codeChallenge = generateCodeChallenge(codeVerifier);
     const expectedState = generateStateNonce();
     const openExternal = typeof options.openExternal === 'function' ? options.openExternal : this.openExternal;
+    const scopes = (Array.isArray(options.scopes) && options.scopes.length > 0) || options.includeLibraryScopes
+      ? this._resolveScopes(options.scopes, options.includeLibraryScopes)
+      : this.scopes;
 
     const { code, redirectUri } = await this._waitForCallback({
       clientId,
       codeChallenge,
       expectedState,
+      scopes,
       openExternal,
       onAuthUrl: options.onAuthUrl
     });
@@ -145,10 +171,11 @@ class ExternalPkceAuth {
     });
   }
 
-  _waitForCallback({ clientId, codeChallenge, expectedState, openExternal, onAuthUrl }) {
+  _waitForCallback({ clientId, codeChallenge, expectedState, scopes, openExternal, onAuthUrl }) {
     return new Promise((resolve, reject) => {
       this._activeReject = reject;
       let settled = false;
+      let callbackConsumed = false;
 
       const finishError = (code, message) => {
         if (settled) return;
@@ -174,6 +201,12 @@ class ExternalPkceAuth {
           if (reqUrl.pathname !== this.callbackPath) {
             res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
             res.end('Not found');
+            return;
+          }
+
+          if (callbackConsumed || settled) {
+            res.writeHead(409, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<html><body><h3>Authentication callback already consumed.</h3></body></html>');
             return;
           }
 
@@ -212,6 +245,7 @@ class ExternalPkceAuth {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end('<html><body><h3>Eclipse connected. You may close this tab.</h3></body></html>');
 
+          callbackConsumed = true;
           const addr = server.address();
           const redirectUri = `http://127.0.0.1:${addr.port}${this.callbackPath}`;
           finishSuccess({ code, redirectUri });
@@ -240,7 +274,7 @@ class ExternalPkceAuth {
         authUrl.searchParams.set('code_challenge_method', 'S256');
         authUrl.searchParams.set('code_challenge', codeChallenge);
         authUrl.searchParams.set('state', expectedState);
-        authUrl.searchParams.set('scope', this.scopes.join(' '));
+        authUrl.searchParams.set('scope', (Array.isArray(scopes) && scopes.length > 0 ? scopes : this.scopes).join(' '));
 
         this._timer = setTimeout(() => {
           finishError('PKCE_TIMEOUT', 'External PKCE authentication timed out');
@@ -352,8 +386,21 @@ class ExternalPkceAuth {
     }
 
     if (!res.ok || !data || typeof data.access_token !== 'string' || !data.access_token) {
+      const oauthError = data && typeof data.error === 'string' ? data.error : null;
       const err = new Error(`Token refresh failed with HTTP ${res.status}`);
-      err.code = res.status === 400 || res.status === 401 ? 'EXPIRED' : 'TEMP_REFUSAL';
+      if (res.status === 429) {
+        err.code = 'RATE_LIMITED';
+        const retryAfterRaw = res.headers && typeof res.headers.get === 'function'
+          ? res.headers.get('retry-after')
+          : null;
+        const retrySec = Number(retryAfterRaw);
+        err.retryAfterMs = Number.isFinite(retrySec) && retrySec >= 0 ? retrySec * 1000 : null;
+      } else if (res.status === 400 || res.status === 401 || oauthError === 'invalid_grant') {
+        err.code = 'EXPIRED';
+      } else {
+        err.code = 'TEMP_REFUSAL';
+      }
+      err.oauthError = oauthError;
       err.httpStatus = res.status;
       throw err;
     }
@@ -382,5 +429,8 @@ module.exports = {
   generateCodeChallenge,
   generateStateNonce,
   DEFAULT_AUTHORIZE_URL,
-  DEFAULT_TOKEN_URL
+  DEFAULT_TOKEN_URL,
+  DEFAULT_SCOPES,
+  LIBRARY_EXPORT_SCOPES,
+  DISALLOWED_PLAYBACK_SCOPES
 };

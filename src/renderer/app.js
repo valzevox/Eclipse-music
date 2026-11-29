@@ -2269,10 +2269,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.addEventListener('visibilitychange', () => {
     handleVisibilityChange(!document.hidden);
+    if (_eclipseMvPlayer && typeof _eclipseMvPlayer.handleVisibilityChange === 'function') {
+      _eclipseMvPlayer.handleVisibilityChange(!document.hidden);
+    }
   });
 
   if (window.electronAPI && window.electronAPI.onWindowVisibility) {
-    window.electronAPI.onWindowVisibility(visible => handleVisibilityChange(visible));
+    window.electronAPI.onWindowVisibility(visible => {
+      handleVisibilityChange(visible);
+      if (_eclipseMvPlayer && typeof _eclipseMvPlayer.handleVisibilityChange === 'function') {
+        _eclipseMvPlayer.handleVisibilityChange(visible);
+      }
+    });
   }
 
   const setUnfocused = (unfocused) => {
@@ -4225,6 +4233,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     isAppClosing = true;
     appTeardownPromise = Promise.resolve().then(() => {
       try { stopVisualizers(); } catch (_) {}
+      try { _eclipseMvPlayer?.dispose?.(); } catch (_) {}
       try { return audioEngine?.dispose?.(); } catch (_) {}
     }).catch(() => {});
     return appTeardownPromise;
@@ -17269,6 +17278,24 @@ document.addEventListener('DOMContentLoaded', () => {
       return window.eclipseAPI || window.electronAPI || null;
     }
 
+    function formatExternalSessionError(res) {
+      if (!res || typeof res !== 'object') return '';
+      const code = res.errorCode || res.code || res.sessionStatus || '';
+      if (code === 'PERMISSION_DENIED') {
+        return 'Access denied (403): this account is not allowlisted for this Development Mode app (5-user limit).';
+      }
+      if (code === 'RATE_LIMITED') {
+        return 'Rate limit exceeded (429). Please wait before retrying.';
+      }
+      if (code === 'EXPIRED') {
+        return 'Session expired or refresh token revoked. Please reconnect via Official OAuth (PKCE).';
+      }
+      if (code === 'UNSUPPORTED_STORAGE') {
+        return res.storageWarning || 'OS secure credential storage is unavailable on this system; session cannot be persisted.';
+      }
+      return res.error || '';
+    }
+
     const controller = {
       state: 'unpaired',
       pkceStatus: 'unpaired',
@@ -17363,7 +17390,7 @@ document.addEventListener('DOMContentLoaded', () => {
           badgeState.dataset.state = normalized;
         }
         if (badgePkce) {
-          badgePkce.textContent = `Official PKCE: ${this.pkceStatus}`;
+          badgePkce.textContent = `Official OAuth (PKCE): ${this.pkceStatus}`;
         }
         if (badgeBridge) {
           badgeBridge.textContent = `Experimental Bridge: ${this.bridgeStatus}`;
@@ -17410,11 +17437,17 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
           const res = await api.externalSessionGetStatus();
           if (this.isStaleOp(opId)) return;
-          const state = (res && VALID_STATES.has(res.state)) ? res.state : (res && res.connected ? 'connected' : 'unpaired');
+          const statusObj = (res && res.status) || res || {};
+          const state = (res && VALID_STATES.has(res.state))
+            ? res.state
+            : (statusObj.connected ? 'connected' : (statusObj.sessionStatus === 'EXPIRED' ? 'expired' : 'unpaired'));
+          const pkceLabel = state === 'connected' && statusObj.displayName
+            ? `connected (${statusObj.displayName})`
+            : (state === 'connected' ? 'connected' : 'ready');
           this.applyState(state, {
-            pkceStatus: (res && res.pkceStatus) || (state === 'connected' && res.method === 'pkce' ? 'connected' : 'ready'),
+            pkceStatus: (res && res.pkceStatus) || pkceLabel,
             bridgeStatus: (res && res.bridgeStatus) || 'experimental / not verified',
-            error: res && res.error ? res.error : ''
+            error: formatExternalSessionError(statusObj) || (res && res.error ? res.error : '')
           });
         } catch (err) {
           if (this.isStaleOp(opId)) return;
@@ -17452,7 +17485,7 @@ document.addEventListener('DOMContentLoaded', () => {
           } else {
             this.applyState('error', {
               pkceStatus: 'error',
-              error: (res && res.error) || 'Official PKCE authorization failed.'
+              error: formatExternalSessionError(res) || 'Official OAuth (PKCE) authorization failed.'
             });
           }
         } catch (err) {

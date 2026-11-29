@@ -2417,7 +2417,7 @@
             </div>
           </div>
           <div class="mv-player-bar">
-            <span class="mv-status-badge">YouTube MV</span>
+            <span class="mv-status-badge">YouTube MV • YouTube Auto</span>
             <button class="mv-action-btn" id="btn-mv-popout" title="Thu phóng kích thước MV">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
             </button>
@@ -4275,9 +4275,9 @@
         </button>
       </div>
 
-      <!-- Dual Status Badges: Official PKCE vs Experimental Bridge + State Machine -->
+      <!-- Dual Status Badges: Official OAuth (PKCE) vs Experimental Bridge + State Machine -->
       <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px;">
-        <span class="pairing-badge" id="ext-badge-pkce" title="Official OAuth PKCE Status">Official PKCE: Unpaired</span>
+        <span class="pairing-badge" id="ext-badge-pkce" title="Official OAuth (PKCE) Status">Official OAuth (PKCE): Unpaired</span>
         <span class="pairing-badge" id="ext-badge-bridge" title="Experimental Bridge Status">Experimental Bridge: Not Installed</span>
         <span class="pairing-badge" id="ext-state-badge" data-state="unpaired">State: unpaired</span>
       </div>
@@ -4318,6 +4318,7 @@
           <div class="extension-path-box" style="margin: 0 0 12px; padding: 8px 10px; font-size: 12px; line-height: 1.45;">
             <div><strong>OAuth Setup:</strong> Uses your saved Client ID from Settings (<code>#sp-client-id</code>).</div>
             <div>Register redirect URI <code>http://127.0.0.1/callback</code> (loopback <code>/callback</code> on <code>127.0.0.1</code> with dynamic port) in your app dashboard before connecting.</div>
+            <div style="margin-top: 6px; color: #fbbf24;"><strong>Beta access:</strong> this developer app is limited to allowlisted testers (up to 5 accounts in Development Mode).</div>
           </div>
           <div class="pairing-actions">
             <button type="button" id="btn-ext-start-pkce" class="btn-pill-primary" disabled>Connect via System Browser</button>
@@ -4394,7 +4395,7 @@
       <div id="ext-session-controls" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; justify-content: flex-end;">
         <button type="button" id="btn-ext-manual-fallback" class="btn-outline-pill hidden">Manual Fallback</button>
         <button type="button" id="btn-ext-reconnect" class="btn-outline-pill hidden">Reconnect</button>
-        <button type="button" id="btn-ext-disconnect" class="btn-outline-pill hidden">Disconnect</button>
+        <button type="button" id="btn-ext-disconnect" class="btn-outline-pill hidden" title="Clears the locally stored credential">Disconnect</button>
       </div>
 
       <div id="ext-session-error" class="browser-login-error-box hidden"></div>

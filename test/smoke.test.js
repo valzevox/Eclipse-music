@@ -59,30 +59,31 @@ test('requests with a foreign Origin are rejected', async () => {
   }
 });
 
-test('Spotify login reports callback errors and protects account routes', async () => {
+test('removed legacy external account routes return 404 and /api/spotify-import returns 410', async () => {
   const port = await startServer(0);
   try {
-    for (const route of ['/api/spotify-auth-start?clientId=' + 'a'.repeat(32), '/api/spotify-status', '/api/spotify-library?likes=1', '/api/spotify-logout']) {
-      const denied = await request(port, route);
-      assert.strictEqual(denied.statusCode, 403, route);
-    }
     const headers = { 'x-eclipse-token': getServerToken() };
-    const start = await request(port, '/api/spotify-auth-start?clientId=' + 'a'.repeat(32), headers);
-    const auth = JSON.parse(start.body);
-    assert.strictEqual(start.statusCode, 200);
-    assert.strictEqual(new URL(auth.url).searchParams.get('redirect_uri'), auth.redirectUri);
-    const state = new URL(auth.url).searchParams.get('state');
-    const callback = await request(port, `/api/spotify-callback?state=${state}&error=access_denied`);
-    assert.strictEqual(callback.statusCode, 400);
-    const status = JSON.parse((await request(port, '/api/spotify-status', headers)).body);
-    assert.strictEqual(status.connected, false);
-    assert.match(status.error, /denied/i);
+    for (const route of [
+      '/api/spotify-auth-start?clientId=' + 'a'.repeat(32),
+      '/api/spotify-callback?state=abc&code=123',
+      '/api/spotify-status',
+      '/api/spotify-library?likes=1',
+      '/api/spotify-logout'
+    ]) {
+      const res = await request(port, route, headers);
+      assert.strictEqual(res.statusCode, 404, route);
+    }
+    const deniedImport = await request(port, `/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`);
+    assert.strictEqual(deniedImport.statusCode, 403);
+    const importRes = await request(port, `/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`, headers);
+    assert.strictEqual(importRes.statusCode, 410);
+    assert.strictEqual(JSON.parse(importRes.body).code, 'official_oauth_required');
   } finally {
     await stopServer();
   }
 });
 
-test('renderer fetch sends the server token to Spotify account routes', async () => {
+test('renderer fetch sends the server token to protected routes', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8');
   const patchStart = source.indexOf('if (typeof window === \'undefined\' || window.__eclipseFetchPatched)');
   const patchEnd = source.indexOf('})();', patchStart) + 5;
@@ -90,91 +91,47 @@ test('renderer fetch sends the server token to Spotify account routes', async ()
   vm.runInNewContext(source.slice(source.lastIndexOf('(() => {', patchStart), patchEnd), { window: renderer, Headers, URL });
   const port = await startServer(0);
   try {
-    for (const route of ['/api/spotify-auth-start?clientId=' + 'a'.repeat(32), '/api/spotify-status', '/api/spotify-library?likes=1', '/api/spotify-logout']) {
-      const res = await renderer.fetch(`http://127.0.0.1:${port}${route}`);
-      assert.notStrictEqual(res.status, 403, route);
-    }
+    const res = await renderer.fetch(`http://127.0.0.1:${port}/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`);
+    assert.strictEqual(res.status, 410);
   } finally {
     await stopServer();
   }
 });
 
-test('Spotify library reports skipped playlists and rejects malformed pages', async () => {
-  let scenario = 'normal';
-  const originalRequest = https.request;
-  const originalGet = https.get;
-  const reply = (callback, statusCode, data) => {
-    const response = new PassThrough();
-    response.statusCode = statusCode;
-    response.headers = {};
-    process.nextTick(() => {
-      callback(response);
-      response.end(typeof data === 'string' ? data : JSON.stringify(data));
-    });
-    return { on() { return this; }, write() {}, end() {}, destroy() {} };
-  };
-  https.request = (_url, _options, callback) => reply(callback, 200, { access_token: 'mock-token' });
-  https.get = (url, _options, callback) => {
-    const pathname = new URL(url).pathname;
-    if (pathname === '/v1/me/tracks') return reply(callback, 200, scenario === 'malformed' ? '{' : scenario === 'missing-items' ? { next: null } : { items: [{ track: { name: 'Saved', artists: [{ name: 'Artist' }] } }], next: null });
-    if (pathname === '/v1/me/playlists') return reply(callback, 200, { items: [{ id: 'followed', name: 'Followed' }, { id: 'owned', name: 'Owned' }], next: null });
-    if (pathname === '/v1/playlists/followed/items') return reply(callback, scenario === 'first-403' ? 403 : 200, { items: [], next: null });
-    if (pathname === '/v1/playlists/owned/items' && new URL(url).searchParams.has('offset')) return reply(callback, scenario === 'later-malformed' ? 200 : 403, scenario === 'later-malformed' ? '{' : { error: { message: 'Forbidden' } });
-    if (pathname === '/v1/playlists/owned/items') return reply(callback, 200, { items: [{ item: { name: 'Track', artists: [{ name: 'Artist' }] } }], next: scenario === 'later-403' || scenario === 'later-malformed' ? 'https://api.spotify.com/v1/playlists/owned/items?offset=50' : null });
-    throw new Error(`Unexpected Spotify request: ${pathname}`);
-  };
-  try {
-    const port = await startServer(0);
-    try {
-      const headers = { 'x-eclipse-token': getServerToken() };
-      const auth = JSON.parse((await request(port, '/api/spotify-auth-start?clientId=' + 'a'.repeat(32), headers)).body);
-      const state = new URL(auth.url).searchParams.get('state');
-      assert.strictEqual((await request(port, `/api/spotify-callback?state=${state}&code=mock`)).statusCode, 200);
-      const response = await request(port, '/api/spotify-library?likes=1&playlists=1', headers);
-      assert.strictEqual(response.statusCode, 200);
-      const data = JSON.parse(response.body);
-      assert.strictEqual(data.likes[0].title, 'Saved');
-      assert.strictEqual(data.playlists[1].name, 'Owned');
-      assert.strictEqual(data.playlists[1].tracks[0].title, 'Track');
-
-      scenario = 'first-403';
-      const deniedFirstPage = await request(port, '/api/spotify-library?likes=1&playlists=1', headers);
-      assert.strictEqual(deniedFirstPage.statusCode, 200);
-      const firstPageData = JSON.parse(deniedFirstPage.body);
-      assert.strictEqual(firstPageData.partial, true);
-      assert.strictEqual(firstPageData.skippedPlaylists[0].name, 'Followed');
-      assert.match(firstPageData.skippedPlaylists[0].error, /HTTP 403/);
-      assert.deepStrictEqual(firstPageData.playlists.map(pl => pl.name), ['Owned']);
-
-      scenario = 'later-403';
-      const deniedPage = await request(port, '/api/spotify-library?likes=1&playlists=1', headers);
-      assert.strictEqual(deniedPage.statusCode, 200);
-      const laterPageData = JSON.parse(deniedPage.body);
-      assert.strictEqual(laterPageData.partial, true);
-      assert.deepStrictEqual(laterPageData.playlists.map(pl => pl.name), ['Followed']);
-      assert.strictEqual(laterPageData.skippedPlaylists[0].name, 'Owned');
-
-      scenario = 'later-malformed';
-      const malformedPlaylist = await request(port, '/api/spotify-library?likes=1&playlists=1', headers);
-      assert.strictEqual(malformedPlaylist.statusCode, 500);
-      assert.strictEqual(JSON.parse(malformedPlaylist.body).success, false);
-
-      scenario = 'malformed';
-      const malformedPage = await request(port, '/api/spotify-library?likes=1&playlists=1', headers);
-      assert.strictEqual(malformedPage.statusCode, 500);
-      assert.strictEqual(JSON.parse(malformedPage.body).success, false);
-
-      scenario = 'missing-items';
-      const invalidPage = await request(port, '/api/spotify-library?likes=1&playlists=1', headers);
-      assert.strictEqual(invalidPage.statusCode, 500);
-      assert.strictEqual(JSON.parse(invalidPage.body).success, false);
-    } finally {
-      await stopServer();
+test('ExternalApiClient handles restricted playlists and malformed responses', async () => {
+  const { ExternalApiClient } = require('../src/main/browser-login/external-api-client');
+  let mode = 'normal';
+  const client = new ExternalApiClient({
+    getAccessToken: async () => 'mock-token',
+    maxServerRetries: 0,
+    fetchImpl: async (url) => {
+      const pathname = new URL(url).pathname;
+      if (mode === 'malformed') {
+        return { status: 200, ok: true, headers: new Headers(), json: async () => { throw new SyntaxError('Unexpected token'); } };
+      }
+      if (mode === '403') {
+        return { status: 403, ok: false, headers: new Headers() };
+      }
+      if (pathname === '/v1/playlists/owned12345/items') {
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          json: async () => ({ items: [{ item: { name: 'Track', artists: [{ name: 'Artist' }] } }], next: null })
+        };
+      }
+      throw new Error(`Unexpected request: ${pathname}`);
     }
-  } finally {
-    https.request = originalRequest;
-    https.get = originalGet;
-  }
+  });
+
+  const ok = await client.getPlaylistItems('owned12345');
+  assert.strictEqual(ok.items[0].title, 'Track');
+
+  mode = '403';
+  await assert.rejects(() => client.getPlaylistItems('owned12345'), (err) => err.code === 'PERMISSION_DENIED');
+
+  mode = 'malformed';
+  await assert.rejects(() => client.getPlaylistItems('owned12345'), (err) => err.code === 'UPSTREAM_ERROR');
 });
 
 test('renderer requires consent before importing a partial Spotify library', async () => {

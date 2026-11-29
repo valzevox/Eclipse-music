@@ -4,7 +4,16 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const VAULT_SCHEMA_VERSION = 1;
+const VAULT_SCHEMA_VERSION = 2;
+
+function sanitizeMigratedRecord(record) {
+  if (!record || typeof record !== 'object') return record;
+  const next = { ...record };
+  delete next.accessToken;
+  delete next.expiresAt;
+  delete next.clientSecret;
+  return next;
+}
 
 const VaultStatus = Object.freeze({
   OK: 'OK',
@@ -194,7 +203,7 @@ class ExternalSessionVault {
       if (
         !envelope ||
         typeof envelope !== 'object' ||
-        envelope.schemaVersion !== VAULT_SCHEMA_VERSION ||
+        (envelope.schemaVersion !== VAULT_SCHEMA_VERSION && envelope.schemaVersion !== 1) ||
         typeof envelope.payload !== 'string' ||
         !envelope.payload
       ) {
@@ -206,6 +215,19 @@ class ExternalSessionVault {
       const parsed = JSON.parse(decrypted);
       if (!parsed || typeof parsed !== 'object') {
         throw new Error('Invalid decrypted session payload');
+      }
+
+      if (envelope.schemaVersion === 1) {
+        const migrated = sanitizeMigratedRecord(parsed);
+        this.save(migrated);
+        return {
+          ok: true,
+          status: VaultStatus.OK,
+          persisted: true,
+          migrated: true,
+          data: migrated,
+          storageWarning: null
+        };
       }
 
       return {

@@ -24,166 +24,304 @@ function get(port, route, token) {
   });
 }
 
-test('Spotify login persists securely, refreshes, restores, and rejects partial link imports', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'riff-spotify-'));
+test('server.js removes duplicate PKCE store and private scraping paths, and isolates external account data', async () => {
+  const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'server.js'), 'utf8');
+  assert.ok(!serverSrc.includes('api-partner.spotify.com'), 'server.js must not reference api-partner.spotify.com');
+  assert.ok(!serverSrc.includes('__NEXT_DATA__'), 'server.js must not scrape __NEXT_DATA__');
+  assert.ok(!serverSrc.includes('spotify-auth.enc'), 'server.js must not maintain duplicate spotify-auth.enc');
+  assert.ok(!serverSrc.includes('/api/spotify-auth-start'), 'server.js must not expose /api/spotify-auth-start');
+  assert.ok(!serverSrc.includes('/api/spotify-library'), 'server.js must not expose /api/spotify-library');
+
+  const apiClientSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'browser-login', 'external-api-client.js'), 'utf8');
+  assert.ok(!/\/playlists\/[^'"]*\/tracks/.test(apiClientSrc), 'ExternalApiClient must not fallback to /playlists/{id}/tracks');
+  assert.ok(!apiClientSrc.includes('api-partner'), 'ExternalApiClient must not use private pathfinder');
+
+  const mvPlayerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'mv', 'mv-player.js'), 'utf8');
+  const mvSyncSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'mv', 'mv-sync-controller.js'), 'utf8');
+  assert.ok(!mvPlayerSrc.includes('externalSession') && !mvPlayerSrc.includes('spotify'), 'MV player must not depend on external account data');
+  assert.ok(!mvSyncSrc.includes('externalSession') && !mvSyncSrc.includes('spotify'), 'MV sync controller must not depend on external account data');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-sp-phase2-'));
   const oldDataDir = process.env.RIFF_DATA_DIR;
-  const oldElectronVersion = process.versions.electron;
-  const oldLoad = Module._load;
-  const oldRequest = https.request;
-  const oldGet = https.get;
+  let server;
+  try {
+    process.env.RIFF_DATA_DIR = dir;
+    delete require.cache[require.resolve('../src/server/server')];
+    server = require('../src/server/server');
+    const port = await server.startServer(0);
+    const token = server.getServerToken();
+
+    const importRes = await get(port, `/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`, token);
+    assert.strictEqual(importRes.status, 410);
+    assert.strictEqual(importRes.data.code, 'official_oauth_required');
+
+    const removedStatus = await get(port, '/api/spotify-status', token);
+    assert.strictEqual(removedStatus.status, 404);
+  } finally {
+    if (server) await server.stopServer();
+    if (oldDataDir === undefined) delete process.env.RIFF_DATA_DIR;
+    else process.env.RIFF_DATA_DIR = oldDataDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ExternalPkceAuth enforces minimum scopes, strips playback scopes, and blocks callback replay', async () => {
+  const {
+    ExternalPkceAuth,
+    DEFAULT_SCOPES
+  } = require('../src/main/browser-login/external-pkce-auth');
+
+  assert.deepStrictEqual(DEFAULT_SCOPES, ['user-read-private', 'user-read-email']);
+
+  const auth = new ExternalPkceAuth({
+    clientId: 'a'.repeat(32),
+    scopes: ['user-read-private', 'streaming', 'user-modify-playback-state'],
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ access_token: 'tok-1', refresh_token: 'ref-1', expires_in: 3600 })
+    })
+  });
+
+  assert.deepStrictEqual(auth.scopes, ['user-read-private']);
+
+  let replayStatus = null;
+  const result = await auth.authenticate({
+    openExternal: async (authUrl) => {
+      const parsed = new URL(authUrl);
+      assert.strictEqual(parsed.searchParams.get('scope'), 'user-read-private');
+      const redirectUri = parsed.searchParams.get('redirect_uri');
+      assert.ok(redirectUri.startsWith('http://127.0.0.1:'));
+      const state = parsed.searchParams.get('state');
+      const firstReq = fetch(`${redirectUri}?code=abc&state=${encodeURIComponent(state)}`);
+      const secondReq = new Promise((resolve) => setTimeout(resolve, 5)).then(async () => {
+        try {
+          const second = await fetch(`${redirectUri}?code=abc&state=${encodeURIComponent(state)}`);
+          replayStatus = second.status;
+        } catch (_) {
+          replayStatus = 'closed';
+        }
+      });
+      const [first] = await Promise.all([firstReq, secondReq]);
+      assert.strictEqual(first.status, 200);
+    }
+  });
+
+  assert.strictEqual(result.accessToken, 'tok-1');
+  assert.ok(replayStatus === 409 || replayStatus === 'closed' || replayStatus === null);
+});
+
+test('ExternalSessionVault migrates v1 records to v2 atomically without accessToken', () => {
+  const {
+    ExternalSessionVault,
+    VAULT_SCHEMA_VERSION,
+    VaultStatus
+  } = require('../src/main/browser-login/external-session-vault');
+
+  assert.strictEqual(VAULT_SCHEMA_VERSION, 2);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-vault-mig-'));
+  const vaultPath = path.join(dir, 'external-session.vault.json');
   const safeStorage = {
     isEncryptionAvailable: () => true,
-    encryptString: value => Buffer.from(`sealed:${Buffer.from(value).toString('base64')}`),
-    decryptString: value => Buffer.from(value.toString().slice(7), 'base64').toString()
-  };
-  let refreshes = 0;
-  let rejectRefresh = false;
-  let embedRequests = 0;
-  let embedTotal = 2;
-  let embedUnavailable = false;
-  let refreshFailures = 1;
-  let refreshNetworkFailures = 1;
-  let rateLimits = 2;
-  let longRateLimit = '';
-  let trackRequests = 0;
-  let apiUnavailable = false;
-  let server;
-
-  const reply = (callback, status, data) => {
-    const response = new PassThrough();
-    response.statusCode = status;
-    response.headers = status === 429 ? { 'retry-after': longRateLimit || '0' } : {};
-    process.nextTick(() => { callback(response); response.end(typeof data === 'string' ? data : JSON.stringify(data)); });
-    return response;
+    encryptString: (v) => Buffer.from(`sealed:${Buffer.from(v).toString('base64')}`),
+    decryptString: (b) => Buffer.from(b.toString().slice(7), 'base64').toString('utf8')
   };
 
   try {
-    process.env.RIFF_DATA_DIR = dir;
-    process.versions.electron = '41';
-    Module._load = function (name, parent, isMain) {
-      if (name === 'electron') return { safeStorage };
-      return oldLoad.call(this, name, parent, isMain);
+    const v1Payload = {
+      authType: 'pkce',
+      connectionMethod: 'pkce',
+      clientId: 'b'.repeat(32),
+      accessToken: 'legacy-access-token',
+      refreshToken: 'legacy-refresh-token',
+      expiresAt: Date.now() + 3600000,
+      clientSecret: 'should-be-stripped'
     };
-    https.request = (_url, _options, callback) => {
-      let body = '';
-      return {
-        on(event, handler) { if (event === 'error') this.errorHandler = handler; return this; },
-        write(chunk) { body += chunk; },
-        end() {
-          const params = new URLSearchParams(body);
-          if (params.get('grant_type') === 'authorization_code') {
-            reply(callback, 200, { access_token: 'old', refresh_token: 'refresh-1', expires_in: 1 });
-          } else {
-            assert.strictEqual(params.get('grant_type'), 'refresh_token');
-            assert.strictEqual(params.get('refresh_token'), `refresh-${refreshes + 1}`);
-            if (rejectRefresh) return reply(callback, 400, { error: 'invalid_grant' });
-            if (refreshNetworkFailures-- > 0) return process.nextTick(() => this.errorHandler(new Error('Temporary network failure')));
-            if (refreshFailures-- > 0) return reply(callback, 503, { error: 'temporarily_unavailable' });
-            refreshes++;
-            reply(callback, 200, { access_token: `new-${refreshes}`, refresh_token: `refresh-${refreshes + 1}`, expires_in: 3600 });
-          }
-        },
-        destroy() {}
-      };
+    const v1Envelope = {
+      schemaVersion: 1,
+      updatedAt: Date.now(),
+      payload: Buffer.from(safeStorage.encryptString(JSON.stringify(v1Payload))).toString('base64')
     };
-    https.get = (url, options, callback) => {
-      const parsed = new URL(url);
-      if (parsed.hostname === 'open.spotify.com') {
-        embedRequests++;
-        const trackList = [{ title: 'One', subtitle: 'Artist' }];
-        if (embedUnavailable) trackList.push({ title: '', subtitle: '' });
-        return reply(callback, 200, `<script id="__NEXT_DATA__">${JSON.stringify({ props: { pageProps: { state: { data: { entity: { name: 'Public', totalCount: embedTotal, trackList } } } } } })}</script>`);
-      }
-      assert.strictEqual(options.headers.Authorization, `Bearer new-${refreshes}`);
-      if (parsed.pathname === '/v1/me/tracks') {
-        trackRequests++;
-        if (rateLimits-- > 0) return reply(callback, 429, { error: 'rate_limited' });
-        return reply(callback, 200, { items: [], next: null });
-      }
-      if (parsed.pathname === `/v1/playlists/${'a'.repeat(22)}`) return reply(callback, 200, apiUnavailable
-        ? { name: 'Available', items: { items: [{ item: { name: 'One', artists: [{ name: 'Artist' }] } }, { item: null }], next: null, total: 2 } }
-        : { name: 'Complete', items: { items: Array.from({ length: 100 }, (_, i) => ({ item: { name: `Track ${i}`, artists: [{ name: 'Artist' }] } })), next: `https://api.spotify.com/v1/playlists/${'a'.repeat(22)}/items?offset=100`, total: 101 } });
-      if (parsed.pathname === `/v1/playlists/${'a'.repeat(22)}/items`) return reply(callback, 200, { items: [{ item: { name: 'Track 100', artists: [{ name: 'Artist' }] } }], next: null });
-      throw new Error(`Unexpected request: ${url}`);
-    };
+    fs.writeFileSync(vaultPath, JSON.stringify(v1Envelope), 'utf8');
 
-    server = require('../src/server/server');
-    let port = await server.startServer(0);
-    const token = server.getServerToken();
-    const start = await get(port, `/api/spotify-auth-start?clientId=${'a'.repeat(32)}`, token);
-    const state = new URL(start.data.url).searchParams.get('state');
-    assert.strictEqual((await get(port, `/api/spotify-callback?state=${state}&code=ok`, token)).status, 200);
-    assert.strictEqual((await get(port, '/api/spotify-status', token)).data.connected, true);
-    assert.strictEqual(refreshes, 1);
-    const stored = fs.readFileSync(path.join(dir, 'spotify-auth.enc'));
-    assert.ok(!stored.includes(Buffer.from('refresh-2')));
-    assert.strictEqual((await get(port, '/api/spotify-library?likes=1', token)).status, 200);
-    for (const retryAfter of ['60', new Date(Date.now() + 60000).toUTCString()]) {
-      longRateLimit = retryAfter;
-      rateLimits = 1;
-      const before = trackRequests;
-      const limited = await get(port, '/api/spotify-library?likes=1', token);
-      assert.strictEqual(limited.status, 429);
-      assert.match(limited.data.error, /Try again later/);
-      assert.strictEqual(trackRequests, before + 1);
-    }
-    longRateLimit = '';
-    const linked = await get(port, `/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`, token);
-    assert.strictEqual(linked.status, 200);
-    assert.strictEqual(linked.data.tracks.length, 101);
-    assert.strictEqual(linked.data.tracks[100].title, 'Track 100');
-    assert.strictEqual(embedRequests, 0);
-    apiUnavailable = true;
-    const available = await get(port, `/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`, token);
-    assert.strictEqual(available.status, 200);
-    assert.deepStrictEqual(available.data.tracks.map(track => track.title), ['One']);
+    const vault = new ExternalSessionVault({ vaultPath, safeStorage, platform: 'win32' });
+    const loaded = vault.load();
+    assert.strictEqual(loaded.ok, true);
+    assert.strictEqual(loaded.status, VaultStatus.OK);
+    assert.strictEqual(loaded.migrated, true);
+    assert.strictEqual(loaded.data.refreshToken, 'legacy-refresh-token');
+    assert.strictEqual(loaded.data.accessToken, undefined);
+    assert.strictEqual(loaded.data.expiresAt, undefined);
+    assert.strictEqual(loaded.data.clientSecret, undefined);
 
-    await server.stopServer();
-    delete require.cache[require.resolve('../src/server/server')];
-    server = require('../src/server/server');
-    port = await server.startServer(0);
-    const restoredToken = server.getServerToken();
-    assert.strictEqual((await get(port, '/api/spotify-status', restoredToken)).data.connected, true);
-    assert.strictEqual(refreshes, 2);
-    assert.strictEqual((await get(port, '/api/spotify-logout', restoredToken)).status, 200);
-    assert.ok(!fs.existsSync(path.join(dir, 'spotify-auth.enc')));
-    assert.strictEqual((await get(port, '/api/spotify-status', restoredToken)).data.connected, false);
-    const partial = await get(port, `/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`, restoredToken);
-    assert.strictEqual(partial.status, 409);
-    assert.strictEqual(partial.data.code, 'spotify_incomplete');
-    embedTotal = 1;
-    const publicPlaylist = await get(port, `/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`, restoredToken);
-    assert.strictEqual(publicPlaylist.status, 200);
-    assert.strictEqual(publicPlaylist.data.tracks[0].title, 'One');
-    embedTotal = 2;
-    embedUnavailable = true;
-    const withUnavailable = await get(port, `/api/spotify-import?url=https://open.spotify.com/playlist/${'a'.repeat(22)}`, restoredToken);
-    assert.strictEqual(withUnavailable.status, 200);
-    assert.strictEqual(withUnavailable.data.tracks.length, 1);
-    assert.strictEqual(withUnavailable.data.hasMore, false);
-
-    refreshes = 0;
-    const again = await get(port, `/api/spotify-auth-start?clientId=${'a'.repeat(32)}`, restoredToken);
-    const againState = new URL(again.data.url).searchParams.get('state');
-    assert.strictEqual((await get(port, `/api/spotify-callback?state=${againState}&code=ok`, restoredToken)).status, 200);
-    await server.stopServer();
-    delete require.cache[require.resolve('../src/server/server')];
-    server = require('../src/server/server');
-    port = await server.startServer(0);
-    rejectRefresh = true;
-    const expired = await get(port, '/api/spotify-status', server.getServerToken());
-    assert.strictEqual(expired.data.connected, false);
-    assert.match(expired.data.error, /expired/i);
-    assert.ok(!fs.existsSync(path.join(dir, 'spotify-auth.enc')));
+    const diskEnvelope = JSON.parse(fs.readFileSync(vaultPath, 'utf8'));
+    assert.strictEqual(diskEnvelope.schemaVersion, 2);
   } finally {
-    if (server) await server.stopServer();
-    https.request = oldRequest;
-    https.get = oldGet;
-    Module._load = oldLoad;
-    if (oldDataDir === undefined) delete process.env.RIFF_DATA_DIR;
-    else process.env.RIFF_DATA_DIR = oldDataDir;
-    if (oldElectronVersion === undefined) delete process.versions.electron;
-    else process.versions.electron = oldElectronVersion;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('ExternalSessionService deduplicates concurrent refreshes, persists rotated token, and clears on logout', async () => {
+  const { ExternalSessionService } = require('../src/main/browser-login/external-session-service');
+  const { ExternalSessionStatus } = require('../src/main/browser-login/external-session-verifier');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-svc-lock-'));
+  const vaultPath = path.join(dir, 'external-session.vault.json');
+  const safeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (v) => Buffer.from(`sealed:${Buffer.from(v).toString('base64')}`),
+    decryptString: (b) => Buffer.from(b.toString().slice(7), 'base64').toString('utf8')
+  };
+
+  let refreshCalls = 0;
+  const svc = new ExternalSessionService({
+    vaultPath,
+    safeStorage,
+    pkceAuth: {
+      clientId: 'c'.repeat(32),
+      authenticate: async () => ({
+        authType: 'pkce',
+        accessToken: 'access-1',
+        refreshToken: 'refresh-1',
+        scope: 'user-read-private',
+        expiresAt: Date.now() + 1000
+      }),
+      refreshAccessToken: async ({ refreshToken }) => {
+        refreshCalls += 1;
+        assert.strictEqual(refreshToken, 'refresh-1');
+        await new Promise((r) => setTimeout(r, 25));
+        return {
+          authType: 'pkce',
+          accessToken: 'access-2',
+          refreshToken: 'refresh-2',
+          scope: 'user-read-private',
+          expiresAt: Date.now() + 3600000
+        };
+      },
+      cancel: () => {}
+    },
+    verifier: {
+      verify: async (creds) => ({
+        status: ExternalSessionStatus.VALID,
+        connected: true,
+        accountId: 'user-1',
+        displayName: 'Tester',
+        avatarUrl: null,
+        expiresAt: creds.expiresAt
+      })
+    }
+  });
+
+  try {
+    const loginStatus = await svc.startPkceLogin({ clientId: 'c'.repeat(32) });
+    assert.strictEqual(loginStatus.connected, true);
+
+    // Vault must not persist accessToken
+    const loadedBefore = svc.vault.load();
+    assert.strictEqual(loadedBefore.data.accessToken, undefined);
+    assert.strictEqual(loadedBefore.data.refreshToken, 'refresh-1');
+
+    // Concurrent getAccessToken calls when expiring within 30s must trigger only 1 refresh
+    const [t1, t2, t3] = await Promise.all([
+      svc.getAccessToken(),
+      svc.getAccessToken(),
+      svc.getAccessToken()
+    ]);
+    assert.strictEqual(refreshCalls, 1);
+    assert.strictEqual(t1, 'access-2');
+    assert.strictEqual(t2, 'access-2');
+    assert.strictEqual(t3, 'access-2');
+
+    // Rotated refresh token persisted atomically
+    const loadedAfter = svc.vault.load();
+    assert.strictEqual(loadedAfter.data.refreshToken, 'refresh-2');
+
+    // Logout clears vault and blocks subsequent token access
+    const out = svc.logout();
+    assert.strictEqual(out.connected, false);
+    assert.strictEqual(fs.existsSync(vaultPath), false);
+    await assert.rejects(() => svc.getAccessToken(), (err) => err.code === 'SIGNED_OUT');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ExternalApiClient handles 401 refresh-once, 429 Retry-After, 403 allowlist, and /playlists/{id}/items', async () => {
+  const { ExternalApiClient } = require('../src/main/browser-login/external-api-client');
+
+  let token = 'expired-tok';
+  let refreshCount = 0;
+  let meCalls = 0;
+  let rateLimitCalls = 0;
+  const requestedPaths = [];
+
+  const client = new ExternalApiClient({
+    getAccessToken: async () => token,
+    refreshAccessToken: async () => {
+      refreshCount += 1;
+      token = 'fresh-tok';
+      return { accessToken: token };
+    },
+    sleepFn: async () => {},
+    fetchImpl: async (url, init) => {
+      const parsed = new URL(url);
+      requestedPaths.push(parsed.pathname);
+      if (parsed.pathname === '/v1/me') {
+        meCalls += 1;
+        if (init.headers.Authorization === 'Bearer expired-tok') {
+          return { status: 401, ok: false, headers: new Headers() };
+        }
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          json: async () => ({ id: 'u1', display_name: 'Alice', images: [] })
+        };
+      }
+      if (parsed.pathname === '/v1/me/tracks') {
+        rateLimitCalls += 1;
+        if (rateLimitCalls === 1) {
+          return { status: 429, ok: false, headers: new Headers({ 'retry-after': '1' }) };
+        }
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          json: async () => ({ items: [], total: 0, next: null })
+        };
+      }
+      if (parsed.pathname === '/v1/me/playlists') {
+        return { status: 403, ok: false, headers: new Headers() };
+      }
+      if (parsed.pathname === '/v1/playlists/1234567890abcdef/items') {
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          json: async () => ({
+            items: [{ item: { id: 't1', name: 'Song A', artists: [{ name: 'Artist A' }] } }],
+            total: 1,
+            next: null
+          })
+        };
+      }
+      throw new Error(`Unexpected path: ${parsed.pathname}`);
+    }
+  });
+
+  const me = await client.getMe();
+  assert.strictEqual(me.id, 'u1');
+  assert.strictEqual(refreshCount, 1);
+  assert.strictEqual(meCalls, 2);
+
+  const tracks = await client.getSavedTracks();
+  assert.strictEqual(rateLimitCalls, 2);
+  assert.deepStrictEqual(tracks.items, []);
+
+  await assert.rejects(() => client.getUserPlaylists(), (err) => err.code === 'PERMISSION_DENIED' && err.httpStatus === 403);
+
+  const plItems = await client.getPlaylistItems('1234567890abcdef');
+  assert.strictEqual(plItems.items.length, 1);
+  assert.strictEqual(plItems.items[0].title, 'Song A');
+  assert.ok(!requestedPaths.some((p) => p.endsWith('/tracks') && p.includes('/playlists/')));
 });

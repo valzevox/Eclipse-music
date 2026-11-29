@@ -2302,6 +2302,7 @@ ipcMain.on('window-minimize', () => {
           authType: typeof s.authType === 'string' ? s.authType : null,
           lastVerifiedAt: Number.isFinite(s.lastVerifiedAt) ? s.lastVerifiedAt : null,
           sessionStatus: typeof s.sessionStatus === 'string' ? s.sessionStatus : 'SIGNED_OUT',
+          errorCode: typeof s.errorCode === 'string' ? s.errorCode : null,
           webSessionStatus: typeof s.webSessionStatus === 'string' ? s.webSessionStatus : null,
           persisted: Boolean(s.persisted),
           storageWarning: typeof s.storageWarning === 'string' ? s.storageWarning : null
@@ -2451,6 +2452,45 @@ ipcMain.on('window-minimize', () => {
           return { success: true, profiles: Array.isArray(profiles) ? profiles : [] };
         } catch (err) {
           return { success: false, error: err && err.message ? err.message : 'Failed to discover profiles', profiles: [] };
+        }
+      });
+
+      ipcMain.handle('external-session:get-profile', async (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'Unauthorized IPC sender' };
+        }
+        try {
+          const profile = await externalSessionService.apiClient.getMe();
+          return { success: true, profile };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'UPSTREAM_ERROR',
+            error: err && err.message ? err.message : 'Failed to fetch external profile'
+          };
+        }
+      });
+
+      ipcMain.handle('external-session:get-playlist-items', async (event, opts = {}) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'Unauthorized IPC sender' };
+        }
+        const playlistId = opts && typeof opts.playlistId === 'string' ? opts.playlistId.trim() : '';
+        if (!playlistId) {
+          return { success: false, code: 'INVALID_ARGUMENT', error: 'Missing playlistId' };
+        }
+        try {
+          const result = await externalSessionService.apiClient.getPlaylistItems(playlistId, {
+            limit: opts.limit,
+            offset: opts.offset
+          });
+          return { success: true, ...result };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'UPSTREAM_ERROR',
+            error: err && err.message ? err.message : 'Failed to fetch playlist items'
+          };
         }
       });
 
