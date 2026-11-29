@@ -552,3 +552,79 @@ test('Audio Proxy P1-1 (6): client abort mid-chunk destroys upstream request and
     upstreamServer.close();
   }
 });
+
+test('Audio Proxy P1-1 (7): ?range= returning HTTP 200 exact slice (never 206) handles seek, multi-chunk, HEAD, and unknown total', async () => {
+  const totalSize = 1200 * 1024 + 777; // > 2 chunks (512 KiB each)
+  const fixture = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) fixture[i] = (i * 13 + 5) & 0xff;
+
+  const upstreamServer = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const qRange = u.searchParams.get('range');
+    if (!qRange) {
+      // Upstream rejects Range header and only accepts ?range=
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      return res.end('Forbidden without ?range=');
+    }
+    const [s, e] = qRange.split('-').map(Number);
+    if (s >= totalSize) {
+      res.writeHead(416);
+      return res.end();
+    }
+    const end = Math.min(e, totalSize - 1);
+    const slice = fixture.subarray(s, end + 1);
+    // Always return HTTP 200 with exact slice bytes (never 206, no Content-Range)
+    res.writeHead(200, {
+      'Content-Type': 'audio/mp4',
+      'Content-Length': String(slice.length)
+    });
+    res.end(slice);
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const port = upstreamServer.address().port;
+  const { runProxyReq } = makeProxyHelpers(port);
+
+  try {
+    // 1. Unknown total length (no clen): probe 0-1 returns 200 Content-Length: 2 -> must NOT treat 2 as total or 416
+    const urlNoClen = `http://rr8---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&id=p1_7_noclen`;
+
+    const headNoClen = await runProxyReq(urlNoClen, 'bytes=0-', 'HEAD');
+    assert.strictEqual(headNoClen.statusCode, 200);
+    assert.strictEqual(headNoClen.headers['Content-Length'], undefined);
+    assert.strictEqual(headNoClen.body.length, 0);
+
+    // Subsequent request on same URL must NOT return 416 (total must not be cached as 2)
+    const fullNoClen = await runProxyReq(urlNoClen, 'bytes=0-');
+    assert.strictEqual(fullNoClen.statusCode, 200);
+    assert.ok(fullNoClen.body.equals(fixture), 'multi-chunk sequential read without clen must match fixture');
+
+    // Seek without clen must NOT return 416
+    const seekNoClen = await runProxyReq(urlNoClen, 'bytes=65536-');
+    assert.strictEqual(seekNoClen.statusCode, 200);
+    assert.ok(seekNoClen.body.equals(fixture.subarray(65536)), 'seek bytes=65536- without clen must match fixture');
+
+    // 2. Known total length via clen query param
+    const urlWithClen = `http://rr8---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&clen=${totalSize}&id=p1_7_clen`;
+
+    const headWithClen = await runProxyReq(urlWithClen, 'bytes=0-', 'HEAD');
+    assert.strictEqual(headWithClen.statusCode, 206);
+    assert.strictEqual(headWithClen.headers['Content-Range'], `bytes 0-${totalSize - 1}/${totalSize}`);
+    assert.strictEqual(headWithClen.headers['Content-Length'], String(totalSize));
+    assert.strictEqual(headWithClen.body.length, 0);
+
+    const multiWithClen = await runProxyReq(urlWithClen, 'bytes=0-');
+    assert.strictEqual(multiWithClen.statusCode, 206);
+    assert.strictEqual(multiWithClen.headers['Content-Range'], `bytes 0-${totalSize - 1}/${totalSize}`);
+    assert.strictEqual(multiWithClen.headers['Content-Length'], String(totalSize));
+    assert.ok(multiWithClen.body.equals(fixture), 'multi-chunk sequential read with clen must match fixture');
+
+    const seekWithClen = await runProxyReq(urlWithClen, `bytes=65536-${totalSize - 1}`);
+    assert.strictEqual(seekWithClen.statusCode, 206);
+    assert.strictEqual(seekWithClen.headers['Content-Range'], `bytes 65536-${totalSize - 1}/${totalSize}`);
+    assert.strictEqual(seekWithClen.headers['Content-Length'], String(totalSize - 65536));
+    assert.ok(seekWithClen.body.equals(fixture.subarray(65536)), 'seek bytes=65536-... with clen must match fixture');
+  } finally {
+    upstreamServer.close();
+  }
+});

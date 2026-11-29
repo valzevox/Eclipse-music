@@ -5221,23 +5221,26 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
         if (pr.statusCode === 200) {
           const cl = parseInt(pr.headers['content-length'] || '0', 10) || 0;
           const expectedSliceLen = end - pos + 1;
-          if (pos > 0) {
-            if (useQuery && cl > 0 && cl === expectedSliceLen && (total === 0 || cl < total)) {
-              try {
-                const buffer = await readExactChunk(pr, cl);
-                curPr = null;
-                return { statusCode: 206, cr: { start: pos, end: pos + cl - 1, total: total || null }, buffer };
-              } catch (e) {
-                curPr = null;
-                if (aborted || (e && e.message === 'aborted')) throw new Error('aborted');
-                continue;
-              }
+          if (isProbe) {
+            return { statusCode: 200, pr, contentLength: cl, fromQuery: useQuery };
+          }
+          if (useQuery && cl > 0 && cl <= expectedSliceLen && (total === 0 || (pos === 0 ? cl <= total : cl < total))) {
+            try {
+              const buffer = await readExactChunk(pr, cl);
+              curPr = null;
+              return { statusCode: 206, cr: { start: pos, end: pos + cl - 1, total: total || null }, buffer };
+            } catch (e) {
+              curPr = null;
+              if (aborted || (e && e.message === 'aborted')) throw new Error('aborted');
+              continue;
             }
+          }
+          if (pos > 0) {
             try { pr.destroy(); } catch (_) {}
             curPr = null;
             continue;
           }
-          return { statusCode: 200, pr, contentLength: cl };
+          return { statusCode: 200, pr, contentLength: cl, fromQuery: useQuery };
         }
 
         if (pr.statusCode === 206) {
@@ -5290,7 +5293,7 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
       curPr = null;
       if (probe.statusCode === 206 && probe.cr && probe.cr.total) {
         total = probe.cr.total;
-      } else if (probe.statusCode === 200 && probe.contentLength > 0) {
+      } else if (probe.statusCode === 200 && !probe.fromQuery && probe.contentLength > 0) {
         total = probe.contentLength;
       }
       if (total > 0) {
@@ -5339,7 +5342,7 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
 
       if (chunkRes.statusCode === 200) {
         const pr = chunkRes.pr;
-        if (!total && chunkRes.contentLength > 0) {
+        if (!total && !chunkRes.fromQuery && chunkRes.contentLength > 0) {
           total = chunkRes.contentLength;
           ytContentLengthByUrl.set(targetUrl, total);
           boundMap(ytContentLengthByUrl, 500);
