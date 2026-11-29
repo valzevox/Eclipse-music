@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
+const vm = require('node:vm');
 
 const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-p1-5-e2e-'));
 process.env.ECLIPSE_DATA_DIR = tempDataDir;
@@ -669,4 +670,304 @@ test('P1-5 Scenario 7: Network error on /api/offline-delete -> bounded retry suc
     await stopServer();
     fs.rmSync(storeDir, { recursive: true, force: true });
   }
+});
+
+function createStartupHarness({ persistedDiskMap = {}, serverPort = 0, serverToken = '', stateOverrides = {}, fetchImpl = null } = {}) {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../src/renderer/index.html'), 'utf8');
+  const trackSourceUiSrc = fs.readFileSync(path.join(__dirname, '../src/renderer/audio/track-source-ui.js'), 'utf8');
+  const appJsSrc = fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8');
+
+  const tsIdx = indexHtml.indexOf('src="audio/track-source-ui.js"');
+  const appIdx = indexHtml.indexOf('src="app.js"');
+  assert.ok(tsIdx !== -1 && appIdx !== -1 && tsIdx < appIdx, 'index.html must load track-source-ui.js before app.js');
+
+  const daemonMatch = appJsSrc.match(/\(function initEclipseDiskStorageDaemon\(\) \{[\s\S]*?\n\}\)\(\);/);
+  assert.ok(daemonMatch, 'app.js must contain initEclipseDiskStorageDaemon');
+
+  const triggerMatch = appJsSrc.match(/let startupCacheCleanupTriggered = false;[\s\S]*?function triggerStartupCacheCleanup\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(triggerMatch, 'app.js must contain triggerStartupCacheCleanup');
+
+  const preInitMap = new Map();
+  class MockStorage {
+    getItem(k) { return preInitMap.has(String(k)) ? preInitMap.get(String(k)) : null; }
+    setItem(k, v) { preInitMap.set(String(k), String(v)); }
+    removeItem(k) { preInitMap.delete(String(k)); }
+    clear() { preInitMap.clear(); }
+    key(i) { return Array.from(preInitMap.keys())[i] ?? null; }
+    get length() { return preInitMap.size; }
+  }
+  const localStorageInstance = new MockStorage();
+
+  let diskBacking = { ...persistedDiskMap };
+  const state = {
+    serverPort,
+    serverToken,
+    currentTrack: null,
+    queue: [],
+    favorites: [],
+    history: [],
+    playlists: [],
+    localTracks: [],
+    localFiles: [],
+    ...stateOverrides
+  };
+
+  const context = {
+    Storage: MockStorage,
+    localStorage: localStorageInstance,
+    fetch: fetchImpl || global.fetch,
+    URL,
+    AbortController,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    console,
+    state,
+    window: null
+  };
+  context.window = {
+    localStorage: localStorageInstance,
+    addEventListener: () => {},
+    electronAPI: {
+      serverToken,
+      storageInitSync: () => ({ ...diskBacking }),
+      storageSaveSync: (m) => { diskBacking = { ...m }; },
+      storageSaveBatch: (m) => { diskBacking = { ...m }; }
+    }
+  };
+  context.globalThis = context;
+  vm.createContext(context);
+
+  // 1. Load track-source-ui.js first (matching index.html script order)
+  vm.runInContext(trackSourceUiSrc, context);
+
+  // 2. Prepare triggerStartupCacheCleanup in context (without calling it yet)
+  vm.runInContext(`${triggerMatch[0]}\nwindow.__triggerStartupCacheCleanup = triggerStartupCacheCleanup;`, context);
+
+  return {
+    context,
+    state,
+    getDiskBacking: () => diskBacking,
+    runStorageDaemon: () => vm.runInContext(daemonMatch[0], context),
+    attachWindowState: () => { context.window.state = state; },
+    runStartupTrigger: () => vm.runInContext('window.__triggerStartupCacheCleanup();', context)
+  };
+}
+
+test('R3.1 Scenario A: Startup lifecycle automatically flushes persisted pending cleanup and removes ID from persistent storage', async () => {
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-r31-a-'));
+  const port = await startServer(0, { userDataDir: storeDir });
+  const token = getServerToken();
+
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const cachedFile = path.join(CACHE_DIR, 'old_source_888.opus');
+  fs.writeFileSync(cachedFile, Buffer.alloc(65536, 1));
+
+  const deleteCalls = [];
+  const wrappedFetch = (url, opts) => {
+    const u = new URL(url);
+    if (u.pathname === '/api/offline-delete') {
+      deleteCalls.push(u.searchParams.get('id'));
+    }
+    return fetch(url, opts);
+  };
+
+  try {
+    const harness = createStartupHarness({
+      persistedDiskMap: {
+        [trackSourceUI.PENDING_CACHE_CLEANUPS_KEY]: JSON.stringify(['old_source_888'])
+      },
+      serverPort: port,
+      serverToken: token,
+      fetchImpl: wrappedFetch
+    });
+
+    harness.runStorageDaemon();
+    harness.attachWindowState();
+    harness.runStartupTrigger();
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    assert.deepEqual(deleteCalls, ['old_source_888']);
+    assert.equal(fs.existsSync(cachedFile), false, 'cached file must be deleted on startup');
+    assert.equal(harness.context.localStorage.getItem(trackSourceUI.PENDING_CACHE_CLEANUPS_KEY), null);
+    assert.equal(harness.getDiskBacking()[trackSourceUI.PENDING_CACHE_CLEANUPS_KEY], undefined);
+  } finally {
+    try { fs.rmSync(cachedFile, { force: true }); } catch (_) {}
+    await stopServer();
+    fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
+
+test('R3.1 Scenario B: Storage initialization order — track-source-ui.js loads before disk daemon, flush re-reads persistent localStorage after daemon init', async () => {
+  const deleteCalls = [];
+  const harness = createStartupHarness({
+    persistedDiskMap: {
+      [trackSourceUI.PENDING_CACHE_CLEANUPS_KEY]: JSON.stringify(['delayed_disk_id'])
+    },
+    serverPort: 45678,
+    serverToken: 'tok_b',
+    fetchImpl: async (url) => {
+      const u = new URL(url);
+      if (u.pathname === '/api/offline-delete') {
+        deleteCalls.push(u.searchParams.get('id'));
+      }
+      return { ok: true, status: 200 };
+    }
+  });
+
+  // Before storage daemon runs, track-source-ui.js saw empty pre-init localStorage
+  assert.deepEqual(Array.from(harness.context.window.EclipseTrackSourceUI.getPendingCacheCleanups()), []);
+
+  // Now app.js initializes disk-backed localStorage daemon and triggers startup cleanup
+  harness.runStorageDaemon();
+  harness.attachWindowState();
+  harness.runStartupTrigger();
+
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.deepEqual(deleteCalls, ['delayed_disk_id']);
+  assert.equal(harness.context.localStorage.getItem(trackSourceUI.PENDING_CACHE_CLEANUPS_KEY), null);
+});
+
+test('R3.1 Scenario C: Server readiness — does not flush before state.serverPort is valid; runs non-blocking and single-flight once ready', async () => {
+  const deleteCalls = [];
+  let resolveDelete;
+  const deletePending = new Promise((r) => { resolveDelete = r; });
+
+  const harness = createStartupHarness({
+    persistedDiskMap: {
+      [trackSourceUI.PENDING_CACHE_CLEANUPS_KEY]: JSON.stringify(['wait_server_id'])
+    },
+    serverPort: 0,
+    serverToken: 'tok_c',
+    fetchImpl: (url) => {
+      const u = new URL(url);
+      if (u.pathname === '/api/offline-delete') {
+        deleteCalls.push(u.searchParams.get('id'));
+        return deletePending.then(() => ({ ok: true, status: 200 }));
+      }
+      return Promise.resolve({ ok: true, status: 200 });
+    }
+  });
+
+  harness.runStorageDaemon();
+  harness.attachWindowState();
+
+  // Server not ready yet (serverPort = 0)
+  harness.runStartupTrigger();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(deleteCalls.length, 0, 'must not call /api/offline-delete before serverPort is valid');
+  assert.ok(harness.context.localStorage.getItem(trackSourceUI.PENDING_CACHE_CLEANUPS_KEY), 'must not clear queue before server ready');
+
+  // Server becomes ready
+  harness.state.serverPort = 45679;
+  harness.runStartupTrigger();
+  // Calling again must be single-flight
+  harness.runStartupTrigger();
+
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(deleteCalls, ['wait_server_id'], 'must trigger exactly once (single-flight)');
+
+  resolveDelete();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(harness.context.localStorage.getItem(trackSourceUI.PENDING_CACHE_CLEANUPS_KEY), null);
+});
+
+test('R3.1 Scenario D: Referenced ID protection — IDs in queue/favorites/history/playlist/current are NOT deleted on startup', async () => {
+  const deleteCalls = [];
+  const harness = createStartupHarness({
+    persistedDiskMap: {
+      [trackSourceUI.PENDING_CACHE_CLEANUPS_KEY]: JSON.stringify([
+        'ref_queue',
+        'ref_fav',
+        'ref_hist',
+        'ref_pl',
+        'ref_cur',
+        'unref_ok'
+      ])
+    },
+    serverPort: 45680,
+    serverToken: 'tok_d',
+    stateOverrides: {
+      currentTrack: { id: 'ref_cur', title: 'Cur', artist: 'A' },
+      queue: [{ id: 'ref_queue', title: 'Q', artist: 'A' }],
+      favorites: [{ id: 'ref_fav', title: 'F', artist: 'A' }],
+      history: [{ id: 'ref_hist', title: 'H', artist: 'A' }],
+      playlists: [{ id: 'pl1', tracks: [{ id: 'ref_pl', title: 'P', artist: 'A' }] }]
+    },
+    fetchImpl: async (url) => {
+      const u = new URL(url);
+      if (u.pathname === '/api/offline-delete') {
+        deleteCalls.push(u.searchParams.get('id'));
+      }
+      return { ok: true, status: 200 };
+    }
+  });
+
+  harness.runStorageDaemon();
+  harness.attachWindowState();
+  harness.runStartupTrigger();
+
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.deepEqual(deleteCalls, ['unref_ok']);
+  assert.equal(harness.context.localStorage.getItem(trackSourceUI.PENDING_CACHE_CLEANUPS_KEY), null);
+});
+
+test('R3.1 Scenario E: Retry exhaustion retains ID in persistent storage -> next simulated restart automatically flushes and succeeds', async () => {
+  const storageMap = new Map();
+  const mockStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k)
+  };
+
+  // First session: scheduleOfflineCacheCleanup exhausts retries (fresh module instance)
+  delete require.cache[require.resolve('../src/renderer/audio/track-source-ui')];
+  const isolatedTrackSourceUI = require('../src/renderer/audio/track-source-ui');
+  const scheduled = isolatedTrackSourceUI.scheduleOfflineCacheCleanup(
+    'retry_exhaust_id',
+    'new_id_e',
+    { id: 'new_id_e', title: 'Song E', artist: 'Artist E' },
+    {
+      apiBase: 'http://127.0.0.1:45681',
+      storage: mockStorage,
+      retryDelaysMs: [5, 5],
+      maxRetries: 2,
+      fetchFn: () => Promise.reject(new Error('ECONNREFUSED'))
+    }
+  );
+  assert.equal(scheduled, true);
+  await new Promise((r) => setTimeout(r, 60));
+
+  const persistedAfterExhaust = mockStorage.getItem(isolatedTrackSourceUI.PENDING_CACHE_CLEANUPS_KEY);
+  assert.ok(persistedAfterExhaust && JSON.parse(persistedAfterExhaust).includes('retry_exhaust_id'));
+
+  // Next simulated restart: fresh startup harness with persisted diskMap
+  const restartDeleteCalls = [];
+  const harness = createStartupHarness({
+    persistedDiskMap: {
+      [trackSourceUI.PENDING_CACHE_CLEANUPS_KEY]: persistedAfterExhaust
+    },
+    serverPort: 45681,
+    serverToken: 'tok_e',
+    fetchImpl: async (url) => {
+      const u = new URL(url);
+      if (u.pathname === '/api/offline-delete') {
+        restartDeleteCalls.push(u.searchParams.get('id'));
+      }
+      return { ok: true, status: 200 };
+    }
+  });
+
+  harness.runStorageDaemon();
+  harness.attachWindowState();
+  harness.runStartupTrigger();
+
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.deepEqual(restartDeleteCalls, ['retry_exhaust_id']);
+  assert.equal(harness.context.localStorage.getItem(trackSourceUI.PENDING_CACHE_CLEANUPS_KEY), null);
+  assert.equal(harness.getDiskBacking()[trackSourceUI.PENDING_CACHE_CLEANUPS_KEY], undefined);
 });

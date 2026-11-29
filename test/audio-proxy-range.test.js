@@ -592,17 +592,30 @@ test('Audio Proxy P1-1 (7): ?range= returning HTTP 200 exact slice (never 206) h
     const headNoClen = await runProxyReq(urlNoClen, 'bytes=0-', 'HEAD');
     assert.strictEqual(headNoClen.statusCode, 200);
     assert.strictEqual(headNoClen.headers['Content-Length'], undefined);
+    assert.strictEqual(headNoClen.headers['Content-Range'], undefined);
     assert.strictEqual(headNoClen.body.length, 0);
 
     // Subsequent request on same URL must NOT return 416 (total must not be cached as 2)
+    // and must return 206 Partial Content with /* when hadRange is true
     const fullNoClen = await runProxyReq(urlNoClen, 'bytes=0-');
-    assert.strictEqual(fullNoClen.statusCode, 200);
+    assert.strictEqual(fullNoClen.statusCode, 206);
+    assert.strictEqual(fullNoClen.headers['Content-Range'], `bytes 0-${totalSize - 1}/*`);
+    assert.strictEqual(fullNoClen.headers['Content-Length'], String(totalSize));
     assert.ok(fullNoClen.body.equals(fixture), 'multi-chunk sequential read without clen must match fixture');
 
-    // Seek without clen must NOT return 416
+    // Seek without clen must return 206 with bytes 65536-<end>/* (never 200, never 416)
     const seekNoClen = await runProxyReq(urlNoClen, 'bytes=65536-');
-    assert.strictEqual(seekNoClen.statusCode, 200);
+    assert.strictEqual(seekNoClen.statusCode, 206);
+    assert.strictEqual(seekNoClen.headers['Content-Range'], `bytes 65536-${totalSize - 1}/*`);
+    assert.strictEqual(seekNoClen.headers['Content-Length'], String(totalSize - 65536));
     assert.ok(seekNoClen.body.equals(fixture.subarray(65536)), 'seek bytes=65536- without clen must match fixture');
+
+    // Closed range without clen must return 206 with exact Content-Range bytes 65536-131071/*
+    const closedNoClen = await runProxyReq(urlNoClen, 'bytes=65536-131071');
+    assert.strictEqual(closedNoClen.statusCode, 206);
+    assert.strictEqual(closedNoClen.headers['Content-Range'], 'bytes 65536-131071/*');
+    assert.strictEqual(closedNoClen.headers['Content-Length'], String(65536));
+    assert.ok(closedNoClen.body.equals(fixture.subarray(65536, 131072)), 'closed range bytes=65536-131071 without clen must match fixture');
 
     // 2. Known total length via clen query param
     const urlWithClen = `http://rr8---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&mime=audio%2Fmp4&clen=${totalSize}&id=p1_7_clen`;
@@ -624,6 +637,67 @@ test('Audio Proxy P1-1 (7): ?range= returning HTTP 200 exact slice (never 206) h
     assert.strictEqual(seekWithClen.headers['Content-Range'], `bytes 65536-${totalSize - 1}/${totalSize}`);
     assert.strictEqual(seekWithClen.headers['Content-Length'], String(totalSize - 65536));
     assert.ok(seekWithClen.body.equals(fixture.subarray(65536)), 'seek bytes=65536-... with clen must match fixture');
+  } finally {
+    upstreamServer.close();
+  }
+});
+
+test('Audio Proxy P1-1 (8): wrong byte count on ?range= 200 and seek offset rejection never fall back to byte 0', async () => {
+  const totalSize = 700 * 1024;
+  const fixture = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) fixture[i] = (i * 19 + 1) & 0xff;
+
+  let mode = 'wrong-count-over';
+  const upstreamServer = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const qRange = u.searchParams.get('range');
+    if (mode === 'reject-seek') {
+      const m = /^bytes=(\d+)-(\d+)$/i.exec(req.headers['range'] || '');
+      const start = m ? Number(m[1]) : (qRange ? Number(qRange.split('-')[0]) : 0);
+      if (start > 0) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        return res.end('Seek forbidden');
+      }
+      res.writeHead(200, { 'Content-Type': 'audio/mp4', 'Content-Length': String(totalSize) });
+      return res.end(fixture);
+    }
+    if (!qRange) {
+      res.writeHead(403);
+      return res.end();
+    }
+    const [s, e] = qRange.split('-').map(Number);
+    const expectedLen = Math.min(e, totalSize - 1) - s + 1;
+    if (mode === 'wrong-count-over') {
+      const bad = Buffer.alloc(expectedLen + 10, 0xaa);
+      res.writeHead(200, { 'Content-Type': 'audio/mp4', 'Content-Length': String(bad.length) });
+      return res.end(bad);
+    }
+    if (mode === 'wrong-count-under') {
+      const bad = Buffer.alloc(Math.max(1, expectedLen - 10), 0xbb);
+      res.writeHead(200, { 'Content-Type': 'audio/mp4', 'Content-Length': String(bad.length) });
+      return res.end(bad);
+    }
+    res.writeHead(500);
+    res.end();
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const port = upstreamServer.address().port;
+  const { runProxyReq } = makeProxyHelpers(port);
+
+  try {
+    mode = 'wrong-count-over';
+    const rOver = await runProxyReq(`http://rr9---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&id=p1_8a`, 'bytes=0-');
+    assert.strictEqual(rOver.statusCode, 502);
+
+    mode = 'wrong-count-under';
+    const rUnder = await runProxyReq(`http://rr9---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&clen=${totalSize}&id=p1_8b`, 'bytes=0-');
+    assert.strictEqual(rUnder.statusCode, 502);
+
+    mode = 'reject-seek';
+    const rSeek = await runProxyReq(`http://rr9---sn-test.googlevideo.com:${port}/videoplayback?c=IOS&id=p1_8c`, 'bytes=65536-');
+    assert.strictEqual(rSeek.statusCode, 502);
+    assert.strictEqual(rSeek.body.toString(), 'Proxy error');
   } finally {
     upstreamServer.close();
   }
