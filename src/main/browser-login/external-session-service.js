@@ -9,6 +9,8 @@ const { ExternalSessionVerifier, ExternalSessionStatus } = require('./external-s
 const { ExternalSessionVault, VaultStatus } = require('./external-session-vault');
 const { ExternalLoginWindow } = require('./external-login-window');
 const { ExternalApiClient } = require('./external-api-client');
+const { ExternalWebClient } = require('./external-web-client');
+const { validateExternalSessionCookies } = require('./external-cookie-validator');
 
 function createDefaultState() {
   return {
@@ -27,6 +29,16 @@ function createDefaultState() {
 }
 
 function toVaultRecord(credentials, verification = null) {
+  if (credentials.authType === 'web_session') {
+    return {
+      authType: 'web_session',
+      connectionMethod: credentials.connectionMethod || 'extension_pairing',
+      spDc: typeof credentials.spDc === 'string' ? credentials.spDc : '',
+      accountId: verification && verification.accountId ? verification.accountId : (credentials.accountId || null),
+      displayName: verification && verification.displayName ? verification.displayName : (credentials.displayName || null),
+      avatarUrl: verification && verification.avatarUrl ? verification.avatarUrl : (credentials.avatarUrl || null)
+    };
+  }
   const record = {
     authType: credentials.authType,
     connectionMethod: credentials.connectionMethod || 'pkce',
@@ -80,6 +92,10 @@ class ExternalSessionService {
       getAccessToken: (opts) => this.getAccessToken(opts),
       refreshAccessToken: (opts) => this.refreshAccessToken(opts)
     });
+    this.webClient = options.webClient || new ExternalWebClient({
+      fetchImpl: options.fetchImpl,
+      cachePath: options.queryCachePath || null
+    });
   }
 
   getStatus() {
@@ -127,14 +143,22 @@ class ExternalSessionService {
       });
     }
 
-    if (!loaded.data || loaded.data.authType !== 'pkce') {
-      if (loaded.data && loaded.data.authType !== 'pkce') {
+    if (!loaded.data || (loaded.data.authType !== 'pkce' && loaded.data.authType !== 'web_session')) {
+      if (loaded.data && loaded.data.authType !== 'pkce' && loaded.data.authType !== 'web_session') {
         this.vault.clear();
       }
       return this._setState(createDefaultState());
     }
 
     this._credentials = loaded.data;
+    if (loaded.data.authType === 'web_session') {
+      return await this._verifyAndApply(this._credentials, {
+        generation: gen,
+        connectionMethod: this._credentials.connectionMethod || 'extension_pairing',
+        persisted: loaded.persisted,
+        storageWarning: loaded.storageWarning || null
+      });
+    }
     if (!loaded.data.accessToken && loaded.data.refreshToken) {
       try {
         await this.refreshAccessToken({ force: true, expectedGen: gen });
@@ -304,14 +328,13 @@ class ExternalSessionService {
           throw new Error('Pairing session superseded');
         }
         const status = await this.importFromCookies(cookieRecords, 'extension_pairing', gen);
-        if (!status.connected && status.webSessionStatus !== 'spotify_web_session_unverified') {
+        if (!status.connected) {
           const err = new Error(status.sessionStatus || BrowserLoginFailure.SESSION_REJECTED);
           err.reason = status.sessionStatus || BrowserLoginFailure.SESSION_REJECTED;
           throw err;
         }
         return {
-          account: status,
-          webSessionUnverified: status.webSessionStatus === 'spotify_web_session_unverified'
+          account: status
         };
       }
     });
@@ -343,13 +366,8 @@ class ExternalSessionService {
       return this.getStatus();
     }
 
-    const credentials = {
-      authType: 'cookie',
-      connectionMethod: 'login_window',
-      cookies: result && Array.isArray(result.cookies) ? result.cookies : []
-    };
-
-    return await this._commitVerifiedSession(credentials, gen);
+    const cookies = result && Array.isArray(result.cookies) ? result.cookies : [];
+    return await this.importFromCookies(cookies, 'login_window', gen);
   }
 
   cancelLoginWindow(reason = 'LOGIN_WINDOW_CANCELLED') {
@@ -380,10 +398,23 @@ class ExternalSessionService {
 
   async importFromCookies(cookieRecords, connectionMethod = 'extension_pairing', expectedGen = null) {
     const gen = expectedGen !== null ? expectedGen : ++this._generation;
+    let validated;
+    try {
+      validated = validateExternalSessionCookies(Array.isArray(cookieRecords) ? cookieRecords : []);
+    } catch (_) {
+      if (gen !== this._generation) return this.getStatus();
+      return this._setState({
+        ...createDefaultState(),
+        connectionMethod,
+        authType: 'web_session',
+        sessionStatus: ExternalSessionStatus.INVALID_COOKIE,
+        errorCode: ExternalSessionStatus.INVALID_COOKIE
+      });
+    }
     const credentials = {
-      authType: 'cookie',
+      authType: 'web_session',
       connectionMethod,
-      cookies: Array.isArray(cookieRecords) ? cookieRecords : []
+      spDc: validated.value
     };
     return await this._commitVerifiedSession(credentials, gen);
   }
@@ -401,23 +432,44 @@ class ExternalSessionService {
     });
   }
 
+  async _verifyCredentials(credentials) {
+    if (credentials && credentials.authType === 'web_session') {
+      if (typeof credentials.spDc !== 'string' || !credentials.spDc.trim()) {
+        return { status: ExternalSessionStatus.INVALID_COOKIE, connected: false };
+      }
+      try {
+        const profile = await this.webClient.getProfile(credentials.spDc);
+        return {
+          status: ExternalSessionStatus.VALID,
+          connected: true,
+          accountId: profile.id || null,
+          displayName: profile.displayName || null,
+          avatarUrl: profile.avatarUrl || null
+        };
+      } catch (err) {
+        const code = err && err.code ? err.code : 'UPSTREAM_ERROR';
+        if (code === 'NETWORK_UNAVAILABLE') {
+          return { status: ExternalSessionStatus.NETWORK_UNAVAILABLE, connected: false };
+        }
+        if (code === 'RATE_LIMITED' || code === 'TEMP_REFUSAL') {
+          return { status: ExternalSessionStatus.TEMP_REFUSAL, connected: false, errorCode: code };
+        }
+        if (code === 'EXPIRED' || code === 'SIGNED_OUT') {
+          return { status: ExternalSessionStatus.EXPIRED, connected: false, errorCode: code };
+        }
+        return { status: ExternalSessionStatus.INVALID_COOKIE, connected: false, errorCode: code };
+      }
+    }
+    return await this.verifier.verify(credentials);
+  }
+
   async _commitVerifiedSession(credentials, gen) {
-    const verification = await this.verifier.verify(credentials);
+    const verification = await this._verifyCredentials(credentials);
     if (gen !== this._generation) {
       return this.getStatus();
     }
 
-    if (credentials.authType !== 'pkce') {
-      if (verification.status === ExternalSessionStatus.UNVERIFIED_WEB_SESSION) {
-        return this._setState({
-          ...this._state,
-          connected: Boolean(this._state.connected && this._state.authType === 'pkce'),
-          webSessionStatus: 'spotify_web_session_unverified',
-          sessionStatus: this._state.connected && this._state.authType === 'pkce'
-            ? this._state.sessionStatus
-            : ExternalSessionStatus.UNVERIFIED_WEB_SESSION
-        });
-      }
+    if (credentials.authType !== 'pkce' && credentials.authType !== 'web_session') {
       return this._setState({
         ...createDefaultState(),
         connectionMethod: credentials.connectionMethod || null,
@@ -480,7 +532,7 @@ class ExternalSessionService {
   }
 
   async _verifyAndApply(credentials, { generation, connectionMethod, persisted, storageWarning }) {
-    let verification = await this.verifier.verify(credentials);
+    let verification = await this._verifyCredentials(credentials);
     if (generation !== this._generation) {
       return this.getStatus();
     }
@@ -550,6 +602,47 @@ class ExternalSessionService {
     return await this.profileRepository.refreshProfiles(BrowserLoginTarget.EXTERNAL_WEB);
   }
 
+  _requireConnectedSession() {
+    if (!this._credentials) {
+      const err = new Error('External session is not connected');
+      err.code = 'SIGNED_OUT';
+      throw err;
+    }
+    return this._credentials;
+  }
+
+  async getProfile() {
+    const creds = this._requireConnectedSession();
+    if (creds.authType === 'web_session') {
+      return await this.webClient.getProfile(creds.spDc);
+    }
+    return await this.apiClient.getMe();
+  }
+
+  async getPlaylists(opts = {}) {
+    const creds = this._requireConnectedSession();
+    if (creds.authType === 'web_session') {
+      return await this.webClient.getPlaylists(creds.spDc, opts);
+    }
+    return await this.apiClient.getUserPlaylists(opts);
+  }
+
+  async getLikedTracks(opts = {}) {
+    const creds = this._requireConnectedSession();
+    if (creds.authType === 'web_session') {
+      return await this.webClient.getLikedTracks(creds.spDc, opts);
+    }
+    return await this.apiClient.getSavedTracks(opts);
+  }
+
+  async getPlaylistTracks(playlistId, opts = {}) {
+    const creds = this._requireConnectedSession();
+    if (creds.authType === 'web_session') {
+      return await this.webClient.getPlaylistTracks(creds.spDc, playlistId, opts);
+    }
+    return await this.apiClient.getPlaylistItems(playlistId, opts);
+  }
+
   logout() {
     this._generation += 1;
     this._refreshPromise = null;
@@ -560,6 +653,9 @@ class ExternalSessionService {
     }
     this._credentials = null;
     this.vault.clear();
+    if (this.webClient && typeof this.webClient.clearCache === 'function') {
+      this.webClient.clearCache();
+    }
     return this._setState(createDefaultState());
   }
 }

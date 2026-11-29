@@ -755,13 +755,51 @@ test('BrowserPairingServer: returns UNVERIFIED_WEB_SESSION payload when onCookie
   }
 });
 
-test('Extension popup.js: displays unverified warning instead of Connected successfully! when transferAccepted and unverified', async () => {
+test('BrowserPairingServer: accepts both target: spotify and target: EXTERNAL_WEB without INVALID_DATA', async () => {
+  for (const incomingTarget of ['spotify', BrowserLoginTarget.EXTERNAL_WEB]) {
+    let received = null;
+    const server = new BrowserPairingServer({
+      target: BrowserLoginTarget.EXTERNAL_WEB,
+      isPackaged: false,
+      onCookiesReceived: async (records) => {
+        received = records;
+        return { account: { displayName: 'Web User' } };
+      }
+    });
+    const { port, nonce } = await server.start();
+    try {
+      const res = await sendRawHttpRequest({
+        port,
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          Origin: 'null',
+          'Content-Type': 'application/json',
+          'X-Eclipse-Nonce': nonce
+        },
+        body: JSON.stringify({
+          version: 1,
+          target: incomingTarget,
+          cookies: [{ name: 'sp_dc', value: 'valid-sp-dc-token', domain: 'open.spotify.com', secure: true }]
+        })
+      });
+      assert.equal(res.status, 200, `Expected 200 for target=${incomingTarget}`);
+      assert.equal(res.json.success, true);
+      assert.notEqual(res.json.error, BrowserLoginFailure.INVALID_DATA);
+      assert.ok(Array.isArray(received) && received.length === 1);
+      assert.equal(received[0].name, 'sp_dc');
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test('Extension popup.js: handles authenticated === false transferAccepted response without Connected successfully.', async () => {
   const vm = require('node:vm');
   const popupSrc = fs.readFileSync(path.join(EXT_DIR, 'popup.js'), 'utf8');
 
   assert.ok(
-    popupSrc.includes("resJson.transferAccepted && (resJson.authenticated === false || resJson.sessionStatus === 'UNVERIFIED_WEB_SESSION')"),
-    'popup.js must check transferAccepted and unverified session flags'
+    popupSrc.includes('resJson.authenticated !== false'),
+    'popup.js must check resJson.authenticated !== false'
   );
 
   function makeEl(id, initialValue = '') {
@@ -842,7 +880,7 @@ test('Extension popup.js: displays unverified warning instead of Connected succe
   domReadyHandler();
 
   await els['btn-pair'].click();
-  assert.match(els.status.textContent, /unverified/i);
-  assert.equal(els.status.textContent.includes('Connected successfully!'), false);
-  assert.equal(els.status.className, 'status warning');
+  assert.equal(els.status.textContent, 'Session transferred to Eclipse!');
+  assert.equal(els.status.textContent.includes('Connected successfully.'), false);
+  assert.equal(els.status.className, 'status success');
 });

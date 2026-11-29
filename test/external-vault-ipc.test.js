@@ -544,18 +544,23 @@ test('ExternalSessionService: generation-token prevents stale async op from over
     vaultPath,
     safeStorage: api,
     pkceAuth: slowPkceAuth,
-    verifier
+    verifier,
+    webClient: {
+      getProfile: async () => ({ id: 'newer-user', displayName: 'Newer User', avatarUrl: null }),
+      clearCache: () => {}
+    }
   });
 
   try {
     const stalePkcePromise = service.startPkceLogin();
-    // Newer unverified web session completes while stale PKCE is still pending
+    // Newer web session completes while stale PKCE is still pending
     const newerStatus = await service.importFromCookies(
       [{ name: 'sp_dc', value: 'newer-cookie', domain: 'open.spotify.com', path: '/', secure: true }],
       'extension_pairing'
     );
-    assert.equal(newerStatus.connected, false);
-    assert.equal(newerStatus.webSessionStatus, 'spotify_web_session_unverified');
+    assert.equal(newerStatus.connected, true);
+    assert.equal(newerStatus.authType, 'web_session');
+    assert.equal(newerStatus.displayName, 'Newer User');
 
     // Now resolve the stale PKCE op; it must NOT overwrite newer generation
     resolveSlowPkce({
@@ -567,9 +572,45 @@ test('ExternalSessionService: generation-token prevents stale async op from over
     await stalePkcePromise;
 
     const finalStatus = service.getStatus();
-    assert.equal(finalStatus.connected, false);
-    assert.equal(finalStatus.webSessionStatus, 'spotify_web_session_unverified');
-    assert.equal(finalStatus.connectionMethod, null);
+    assert.equal(finalStatus.connected, true);
+    assert.equal(finalStatus.authType, 'web_session');
+    assert.equal(finalStatus.connectionMethod, 'extension_pairing');
+    assert.equal(finalStatus.displayName, 'Newer User');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ExternalSessionService.importFromCookies: verifies sp_dc via ExternalWebClient and commits connected web_session', async () => {
+  const tmpDir = makeTempDir('eclipse-web-import-');
+  const vaultPath = path.join(tmpDir, 'external-session.vault.json');
+  const { api } = createMockSafeStorage({ available: true });
+
+  let verifiedSpDc = null;
+  const service = new ExternalSessionService({
+    vaultPath,
+    safeStorage: api,
+    webClient: {
+      getProfile: async (spDc) => {
+        verifiedSpDc = spDc;
+        return { id: 'web-user-42', displayName: 'Web Listener', avatarUrl: 'https://cdn.example.com/u42.png' };
+      },
+      clearCache: () => {}
+    }
+  });
+
+  try {
+    const status = await service.importFromCookies(
+      [{ name: 'sp_dc', value: 'valid-sp-dc-secret', domain: 'open.spotify.com', path: '/', secure: true }],
+      'extension_pairing'
+    );
+    assert.equal(verifiedSpDc, 'valid-sp-dc-secret');
+    assert.equal(status.connected, true);
+    assert.equal(status.authType, 'web_session');
+    assert.equal(status.sessionStatus, ExternalSessionStatus.VALID);
+    assert.equal(status.displayName, 'Web Listener');
+    assert.equal(status.persisted, true);
+    assert.equal(JSON.stringify(status).includes('valid-sp-dc-secret'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -686,7 +727,7 @@ test('IPC: main.js enforces sender/frame validation and sanitizes all external-s
   }
 });
 
-test('Integration: Frontend ExternalSessionController -> Main external-session:start-pkce -> ExternalSessionService -> ExternalPkceAuth', async () => {
+test('Integration: Frontend ExternalSessionController -> Main external-session:open-login-window -> ExternalSessionService -> ExternalWebClient', async () => {
   const vm = require('node:vm');
   const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'app.js'), 'utf8');
   const mainSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'main', 'main.js'), 'utf8');
@@ -698,81 +739,50 @@ test('Integration: Frontend ExternalSessionController -> Main external-session:s
   assert.ok(iifeEnd !== -1, 'initExternalSessionController IIFE end must exist');
   const controllerCode = appSrc.slice(iifeStart, iifeEnd + 5);
 
-  // Extract real external-session:start-pkce handler from main.js
-  const handlerStart = mainSrc.indexOf("ipcMain.handle('external-session:start-pkce'");
-  assert.ok(handlerStart !== -1, 'external-session:start-pkce handler must exist in main.js');
-  const handlerEnd = mainSrc.indexOf("ipcMain.handle('external-session:start-pairing'", handlerStart);
-  assert.ok(handlerEnd !== -1, 'external-session:start-pairing handler must follow start-pkce');
+  // Extract real external-session:open-login-window handler from main.js
+  const handlerStart = mainSrc.indexOf("ipcMain.handle('external-session:open-login-window'");
+  assert.ok(handlerStart !== -1, 'external-session:open-login-window handler must exist in main.js');
+  const handlerEnd = mainSrc.indexOf("ipcMain.handle('external-session:get-profiles'", handlerStart);
+  assert.ok(handlerEnd !== -1, 'external-session:get-profiles handler must follow open-login-window');
   const handlerSnippet = mainSrc.slice(handlerStart, handlerEnd);
 
-  const tmpDir = makeTempDir('eclipse-pkce-int-');
+  const tmpDir = makeTempDir('eclipse-web-int-');
   const vaultPath = path.join(tmpDir, 'external-session.vault.json');
   const { api: safeStorageApi } = createMockSafeStorage({ available: true });
 
-  let openedAuthUrl = null;
-  let startPkceIpcCalls = 0;
-
-  const pkceAuth = new ExternalPkceAuth({
-    timeoutMs: 5000,
-    openExternal: async (authUrl) => {
-      openedAuthUrl = authUrl;
-      const parsed = new URL(authUrl);
-      const redirectUri = parsed.searchParams.get('redirect_uri');
-      const state = parsed.searchParams.get('state');
-      await httpGet(`${redirectUri}?code=int-auth-code&state=${encodeURIComponent(state)}`);
-    },
-    fetchImpl: async (url) => {
-      if (String(url).includes('/api/token')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            access_token: 'int-access-token',
-            refresh_token: 'int-refresh-token',
-            token_type: 'Bearer',
-            expires_in: 3600
-          })
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ id: 'int-user-1', display_name: 'Integration User' })
-      };
-    }
-  });
-
-  const verifier = new ExternalSessionVerifier({
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ id: 'int-user-1', display_name: 'Integration User' })
-    })
-  });
-
+  let openWindowIpcCalls = 0;
   const externalSessionService = new ExternalSessionService({
     vaultPath,
     safeStorage: safeStorageApi,
-    pkceAuth,
-    verifier
+    loginWindowFactory: () => ({
+      open: async () => ({
+        cookies: [{ name: 'sp_dc', value: 'int-sp-dc-token', domain: 'open.spotify.com', path: '/', secure: true }]
+      }),
+      cancel: () => {}
+    }),
+    webClient: {
+      getProfile: async () => ({ id: 'int-user-1', displayName: 'Integration User', avatarUrl: null }),
+      clearCache: () => {}
+    }
   });
 
-  let registeredStartPkceHandler = null;
+  let registeredOpenWindowHandler = null;
   const mainSandbox = {
     ipcMain: {
       handle: (channel, fn) => {
-        if (channel === 'external-session:start-pkce') {
-          registeredStartPkceHandler = fn;
+        if (channel === 'external-session:open-login-window') {
+          registeredOpenWindowHandler = fn;
         }
       }
     },
     isValidMainWindowIpcSender: () => true,
+    mainWindow: null,
     activeExternalOpId: null,
     externalSessionService,
     sanitizeExternalSessionStatus: (s) => s
   };
   vm.runInNewContext(handlerSnippet, mainSandbox);
-  assert.equal(typeof registeredStartPkceHandler, 'function');
+  assert.equal(typeof registeredOpenWindowHandler, 'function');
 
   // Minimal DOM + localStorage for ExternalSessionController
   function makeEl(id) {
@@ -806,11 +816,12 @@ test('Integration: Frontend ExternalSessionController -> Main external-session:s
     'external-session-dialog',
     'chk-external-consent',
     'ext-session-error',
-    'btn-ext-start-pkce',
-    'sp-client-id',
-    'ext-badge-pkce',
+    'btn-ext-open-login-window',
     'ext-badge-bridge',
-    'ext-state-badge'
+    'ext-state-badge',
+    'ext-connected-panel',
+    'ext-profile-name',
+    'ext-profile-meta'
   ]) {
     elements.set(id, makeEl(id));
   }
@@ -820,9 +831,9 @@ test('Integration: Frontend ExternalSessionController -> Main external-session:s
   const windowObj = {
     eclipseAPI: {
       externalSessionGetStatus: async () => ({ state: 'unpaired', connected: false }),
-      externalSessionStartPkce: async (opts) => {
-        startPkceIpcCalls += 1;
-        return registeredStartPkceHandler({}, opts);
+      externalSessionOpenLoginWindow: async (opts) => {
+        openWindowIpcCalls += 1;
+        return registeredOpenWindowHandler({}, opts);
       }
     }
   };
@@ -850,27 +861,11 @@ test('Integration: Frontend ExternalSessionController -> Main external-session:s
     assert.ok(controller, 'ExternalSessionController must be attached to window');
     await controller.syncStatus();
 
-    // a) Missing/invalid Client ID shows actionable error in #ext-session-error and does NOT call IPC or openExternal
-    storageMap.set('eclipse_spotify_client_id', 'invalid-short-id');
-    await controller.startPkce();
-    const errorBox = elements.get('ext-session-error');
-    assert.match(errorBox.textContent, /32-character hex Client ID/i);
-    assert.equal(errorBox.classList.contains('hidden'), false);
-    assert.equal(startPkceIpcCalls, 0);
-    assert.equal(openedAuthUrl, null);
-
-    // b) Valid 32-hex Client ID reaches Main -> ExternalSessionService -> ExternalPkceAuth
-    storageMap.set('eclipse_spotify_client_id', VALID_TEST_CLIENT_ID);
-    await controller.startPkce();
-    assert.equal(startPkceIpcCalls, 1);
-    assert.ok(openedAuthUrl, 'openExternal must be called with authorization URL');
-
-    const parsedAuth = new URL(openedAuthUrl);
-    assert.equal(parsedAuth.searchParams.get('client_id'), VALID_TEST_CLIENT_ID);
-    assert.equal(parsedAuth.searchParams.get('code_challenge_method'), 'S256');
-    assert.ok(parsedAuth.searchParams.get('state'));
-    assert.match(parsedAuth.searchParams.get('redirect_uri'), /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    await controller.openLoginWindow();
+    assert.equal(openWindowIpcCalls, 1);
     assert.equal(controller.state, 'connected');
+    assert.equal(externalSessionService.getStatus().authType, 'web_session');
+    assert.equal(externalSessionService.getStatus().connected, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

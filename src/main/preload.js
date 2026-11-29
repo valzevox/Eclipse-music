@@ -150,6 +150,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   externalSessionOpenLoginWindow: (opts) => ipcRenderer.invoke('external-session:open-login-window', opts),
   externalSessionGetProfiles: () => ipcRenderer.invoke('external-session:get-profiles'),
   externalSessionGetProfile: () => ipcRenderer.invoke('external-session:get-profile'),
+  externalSessionGetPlaylists: (opts) => ipcRenderer.invoke('external-session:get-playlists', opts),
+  externalSessionGetLikedTracks: (opts) => ipcRenderer.invoke('external-session:get-liked-tracks', opts),
   externalSessionGetPlaylistItems: (opts) => ipcRenderer.invoke('external-session:get-playlist-items', opts),
   onExternalSessionResult: (cb) => {
     const sub = (e, d) => cb(d);

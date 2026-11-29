@@ -2317,10 +2317,12 @@ ipcMain.on('window-minimize', () => {
       }
 
       const externalVaultPath = path.join(app.getPath('userData'), 'external-session.vault.json');
+      const externalQueryCachePath = path.join(app.getPath('userData'), 'external-web-queries.json');
       let activeExternalOpId = null;
       const externalSessionService = new ExternalSessionService({
         isPackaged: app.isPackaged,
         vaultPath: externalVaultPath,
+        queryCachePath: externalQueryCachePath,
         safeStorage,
         openExternal: (targetUrl) => shell.openExternal(targetUrl),
         onStateChange: (status) => {
@@ -2419,14 +2421,10 @@ ipcMain.on('window-minimize', () => {
               parentWindow: mainWindow
             })
           );
-          const webSessionUnverified = status.webSessionStatus === 'spotify_web_session_unverified';
           return {
-            success: false,
-            webSessionUnverified,
+            success: status.connected,
             status,
-            error: webSessionUnverified
-              ? 'Local web session captured (unverified). Use Official OAuth PKCE to connect your external account.'
-              : 'External login window did not complete.'
+            error: status.connected ? null : 'External login window did not complete.'
           };
         } catch (err) {
           const msg = err && err.message ? err.message : 'External login window failed';
@@ -2460,13 +2458,51 @@ ipcMain.on('window-minimize', () => {
           return { success: false, error: 'Unauthorized IPC sender' };
         }
         try {
-          const profile = await externalSessionService.apiClient.getMe();
+          const profile = await externalSessionService.getProfile();
           return { success: true, profile };
         } catch (err) {
           return {
             success: false,
             code: err && err.code ? err.code : 'UPSTREAM_ERROR',
             error: err && err.message ? err.message : 'Failed to fetch external profile'
+          };
+        }
+      });
+
+      ipcMain.handle('external-session:get-playlists', async (event, opts = {}) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'Unauthorized IPC sender' };
+        }
+        try {
+          const result = await externalSessionService.getPlaylists({
+            limit: opts && opts.limit,
+            offset: opts && opts.offset
+          });
+          return { success: true, ...result };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'UPSTREAM_ERROR',
+            error: err && err.message ? err.message : 'Failed to fetch external playlists'
+          };
+        }
+      });
+
+      ipcMain.handle('external-session:get-liked-tracks', async (event, opts = {}) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'Unauthorized IPC sender' };
+        }
+        try {
+          const result = await externalSessionService.getLikedTracks({
+            limit: opts && opts.limit,
+            offset: opts && opts.offset
+          });
+          return { success: true, ...result };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'UPSTREAM_ERROR',
+            error: err && err.message ? err.message : 'Failed to fetch liked tracks'
           };
         }
       });
@@ -2480,7 +2516,7 @@ ipcMain.on('window-minimize', () => {
           return { success: false, code: 'INVALID_ARGUMENT', error: 'Missing playlistId' };
         }
         try {
-          const result = await externalSessionService.apiClient.getPlaylistItems(playlistId, {
+          const result = await externalSessionService.getPlaylistTracks(playlistId, {
             limit: opts.limit,
             offset: opts.offset
           });

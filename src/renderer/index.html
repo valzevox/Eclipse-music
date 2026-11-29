@@ -4275,10 +4275,9 @@
         </button>
       </div>
 
-      <!-- Dual Status Badges: Official OAuth (PKCE) vs Experimental Bridge + State Machine -->
+      <!-- Status Badges: Extension Bridge + State Machine -->
       <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px;">
-        <span class="pairing-badge" id="ext-badge-pkce" title="Official OAuth (PKCE) Status">Official OAuth (PKCE): Unpaired</span>
-        <span class="pairing-badge" id="ext-badge-bridge" title="Experimental Bridge Status">Experimental Bridge: Not Installed</span>
+        <span class="pairing-badge" id="ext-badge-bridge" title="Extension Bridge Status">Eclipse Connect: Not Installed</span>
         <span class="pairing-badge" id="ext-state-badge" data-state="unpaired">State: unpaired</span>
       </div>
 
@@ -4299,49 +4298,42 @@
 
       <!-- Connection Method Tabs -->
       <div class="sp-modes" id="external-session-modes">
-        <button type="button" class="active" data-mode="pkce" id="tab-ext-pkce">Official OAuth PKCE</button>
-        <button type="button" data-mode="bridge" id="tab-ext-bridge">Eclipse Connect [Experimental]</button>
-        <button type="button" data-mode="window" id="tab-ext-window">Isolated Window [Fallback]</button>
+        <button type="button" class="active" data-mode="window" id="tab-ext-window">Isolated Login Window</button>
+        <button type="button" data-mode="bridge" id="tab-ext-bridge">Eclipse Connect</button>
       </div>
 
-      <!-- Method 1: Official OAuth PKCE via System Browser -->
-      <div class="browser-login-pane sp-pane" id="pane-ext-pkce" data-mode="pkce">
+      <!-- Method 1: Isolated Login Window (Default) -->
+      <div class="browser-login-pane sp-pane" id="pane-ext-window" data-mode="window">
         <div class="pairing-card">
           <div class="pairing-header">
             <div class="pairing-title-group">
-              <span class="pairing-label">Official OAuth PKCE via System Browser</span>
-              <span class="pairing-sublabel">Recommended — works on Firefox &amp; all system browsers</span>
+              <span class="pairing-label">Isolated Login Window</span>
+              <span class="pairing-sublabel">Sandboxed in-app session window</span>
             </div>
             <span class="pairing-badge">Recommended</span>
           </div>
-          <p class="stage-desc" style="margin: 8px 0 10px;">Opens your default system browser to authorize securely using S256 PKCE without sharing browser cookies.</p>
-          <div class="extension-path-box" style="margin: 0 0 12px; padding: 8px 10px; font-size: 12px; line-height: 1.45;">
-            <div><strong>OAuth Setup:</strong> Uses your saved Client ID from Settings (<code>#sp-client-id</code>).</div>
-            <div>Register redirect URI <code>http://127.0.0.1/callback</code> (loopback <code>/callback</code> on <code>127.0.0.1</code> with dynamic port) in your app dashboard before connecting.</div>
-            <div style="margin-top: 6px; color: #fbbf24;"><strong>Beta access:</strong> this developer app is limited to allowlisted testers (up to 5 accounts in Development Mode).</div>
-          </div>
+          <p class="stage-desc" style="margin: 8px 0 12px;">Opens an isolated session partition inside Eclipse to sign in and sync your external library.</p>
           <div class="pairing-actions">
-            <button type="button" id="btn-ext-start-pkce" class="btn-pill-primary" disabled>Connect via System Browser</button>
-            <button type="button" id="btn-ext-cancel-pkce" class="btn-outline-pill hidden">Cancel</button>
+            <button type="button" id="btn-ext-open-login-window" class="btn-pill-primary" disabled>Open Isolated Login Window</button>
           </div>
         </div>
       </div>
 
-      <!-- Method 2: Eclipse Connect Extension [Experimental Bridge] -->
+      <!-- Method 2: Eclipse Connect Extension -->
       <div class="browser-login-pane sp-pane hidden" id="pane-ext-bridge" data-mode="bridge">
         <div class="pairing-card">
           <div class="pairing-header">
             <div class="pairing-title-group">
-              <span class="pairing-label">Eclipse Connect Extension [Experimental Bridge]</span>
+              <span class="pairing-label">Eclipse Connect Extension</span>
               <span class="pairing-sublabel">Local loopback pairing with browser extension</span>
             </div>
           </div>
           <div id="ext-browser-matrix" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 10px 0; font-size: 12px;">
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Chrome: <span data-browser-status="chrome">Experimental / Not verified</span></div>
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Edge: <span data-browser-status="edge">Experimental / Not verified</span></div>
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Brave: <span data-browser-status="brave">Experimental / Not verified</span></div>
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Opera: <span data-browser-status="opera">Experimental / Not verified</span></div>
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px; grid-column: span 2;">Coc Coc: <span data-browser-status="coccoc">Experimental / Not verified</span></div>
+            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Chrome: <span data-browser-status="chrome">Ready</span></div>
+            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Edge: <span data-browser-status="edge">Ready</span></div>
+            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Brave: <span data-browser-status="brave">Ready</span></div>
+            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Opera: <span data-browser-status="opera">Ready</span></div>
+            <div class="extension-path-box" style="margin: 0; padding: 6px 8px; grid-column: span 2;">Coc Coc: <span data-browser-status="coccoc">Ready</span></div>
           </div>
           <div class="browser-pane-header" style="margin-top: 8px;">
             <span class="browser-pane-title">Detected Profiles</span>
@@ -4351,7 +4343,7 @@
             <div class="browser-profiles-empty">Click Refresh to scan local browser profiles.</div>
           </div>
           <div class="pairing-actions">
-            <button type="button" id="btn-ext-start-pairing" class="btn-pill-primary" disabled>Start Experimental Pairing</button>
+            <button type="button" id="btn-ext-start-pairing" class="btn-pill-primary" disabled>Start Extension Pairing</button>
             <button type="button" id="btn-ext-cancel-pairing" class="btn-outline-pill hidden">Cancel Pairing</button>
           </div>
           <div id="ext-pairing-info" class="pairing-info-box hidden" style="margin-top: 10px;">
@@ -4375,20 +4367,35 @@
         </div>
       </div>
 
-      <!-- Method 3: Isolated Login Window [Experimental Fallback] -->
-      <div class="browser-login-pane sp-pane hidden" id="pane-ext-window" data-mode="window">
-        <div class="pairing-card">
-          <div class="pairing-header">
-            <div class="pairing-title-group">
-              <span class="pairing-label">Isolated Login Window [Experimental Fallback]</span>
-              <span class="pairing-sublabel">Sandboxed in-app session window when browser methods fail</span>
+      <!-- Connected Profile & Library Import Panel -->
+      <div id="ext-connected-panel" class="pairing-card hidden" style="margin-top: 12px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px;">
+          <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+            <img id="ext-profile-avatar" src="" alt="" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: rgba(255,255,255,0.08); display: none; flex-shrink: 0;">
+            <div style="min-width: 0;">
+              <div id="ext-profile-name" style="font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Connected Account</div>
+              <div id="ext-profile-meta" style="font-size: 12px; opacity: 0.75;">Web session active</div>
             </div>
           </div>
-          <p class="stage-desc" style="margin: 8px 0 12px;">Opens an isolated session partition inside Eclipse. Use only if Official PKCE and Experimental Bridge are unavailable.</p>
-          <div class="pairing-actions">
-            <button type="button" id="btn-ext-open-login-window" class="btn-pill-primary" disabled>Open Isolated Login Window</button>
+          <div style="display: flex; gap: 6px; flex-shrink: 0;">
+            <button type="button" id="btn-ext-refresh-library" class="btn-outline-pill" style="padding: 4px 10px; font-size: 12px;">Refresh</button>
+            <button type="button" id="btn-ext-sync-all" class="btn-pill-primary" style="padding: 4px 12px; font-size: 12px;">Sync All</button>
           </div>
         </div>
+
+        <div id="ext-liked-row" class="extension-path-box" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; padding: 8px 10px;">
+          <div style="min-width: 0;">
+            <div style="font-weight: 600; font-size: 13px;">Liked Songs</div>
+            <div id="ext-liked-count" style="font-size: 11px; opacity: 0.75;">Loading...</div>
+          </div>
+          <button type="button" id="btn-ext-import-liked" class="btn-outline-pill" style="padding: 4px 10px; font-size: 12px; flex-shrink: 0;" disabled>Import to Favorites</button>
+        </div>
+
+        <div style="font-size: 12px; font-weight: 600; opacity: 0.85; margin-bottom: 6px;">Playlists</div>
+        <div id="ext-playlists-list" class="browser-profiles-list" style="max-height: 220px; overflow-y: auto;">
+          <div class="browser-profiles-empty">Loading playlists...</div>
+        </div>
+        <div id="ext-import-status" class="hidden" style="margin-top: 8px; font-size: 12px; opacity: 0.85;"></div>
       </div>
 
       <!-- State Machine Controls: Reconnect / Disconnect / Manual Fallback -->

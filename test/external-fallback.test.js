@@ -481,17 +481,17 @@ test('LoginWindow + ExternalSessionService: verifies before persisting and never
   let verifyCalls = 0;
   const service = new ExternalSessionService({
     vault,
-    verifier: {
-      verify: async (creds) => {
+    webClient: {
+      getProfile: async (spDc) => {
         verifyCalls += 1;
-        if (creds.cookies[0].value === 'bad-cookie') {
-          return { status: ExternalSessionStatus.INVALID_COOKIE };
+        if (spDc === 'bad-cookie') {
+          const err = new Error('Expired');
+          err.code = 'EXPIRED';
+          throw err;
         }
-        return {
-          status: ExternalSessionStatus.UNVERIFIED_WEB_SESSION,
-          connected: false
-        };
-      }
+        return { id: 'web-user-1', displayName: 'Web User', avatarUrl: null };
+      },
+      clearCache: () => {}
     },
     loginWindowFactory: (opts) => ({
       open: async () => ({
@@ -504,15 +504,15 @@ test('LoginWindow + ExternalSessionService: verifies before persisting and never
   try {
     const rejected = await service.openLoginWindow({ cookieValue: 'bad-cookie' });
     assert.equal(rejected.connected, false);
-    assert.equal(rejected.sessionStatus, ExternalSessionStatus.INVALID_COOKIE);
+    assert.equal(rejected.sessionStatus, ExternalSessionStatus.EXPIRED);
     assert.equal(vault.load().data, null);
 
     const accepted = await service.openLoginWindow({ cookieValue: 'secret-sp-dc-value' });
     assert.equal(verifyCalls, 2);
-    assert.equal(accepted.connected, false);
-    assert.equal(accepted.webSessionStatus, 'spotify_web_session_unverified');
-    assert.equal(accepted.sessionStatus, ExternalSessionStatus.UNVERIFIED_WEB_SESSION);
-    assert.equal(vault.load().data, null);
+    assert.equal(accepted.connected, true);
+    assert.equal(accepted.authType, 'web_session');
+    assert.equal(accepted.sessionStatus, ExternalSessionStatus.VALID);
+    assert.equal(vault.load().data.authType, 'web_session');
     assert.equal(JSON.stringify(accepted).includes('secret-sp-dc-value'), false);
     assert.equal(JSON.stringify(service.getStatus()).includes('secret-sp-dc-value'), false);
   } finally {
@@ -537,7 +537,7 @@ test('Renderer & Main: Connection Center state machine/consent/disconnect exist 
     'external-session-dialog',
     'chk-external-consent',
     'ext-state-badge',
-    'btn-ext-start-pkce',
+    'ext-connected-panel',
     'btn-ext-start-pairing',
     'btn-ext-open-login-window',
     'btn-ext-disconnect',

@@ -235,10 +235,11 @@ class BrowserPairingServer {
           return this.sendJson(res, 401, { success: false, error: 'Invalid pairing nonce' }, origin);
         }
 
-        if (payload.target !== undefined && payload.target !== this.target) {
-          return this.sendJson(res, 400, { success: false, error: BrowserLoginFailure.INVALID_DATA }, origin);
-        }
-        if (this.target !== BrowserLoginTarget.YOUTUBE && payload.target !== this.target) {
+        const isExternalWebTarget = this.target === BrowserLoginTarget.EXTERNAL_WEB;
+        const targetMatches = isExternalWebTarget
+          ? (payload.target === this.target || payload.target === 'spotify')
+          : (payload.target === undefined || payload.target === this.target);
+        if (!targetMatches) {
           return this.sendJson(res, 400, { success: false, error: BrowserLoginFailure.INVALID_DATA }, origin);
         }
 

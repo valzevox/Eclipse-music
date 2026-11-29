@@ -17240,21 +17240,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnOpen = document.getElementById('btn-open-external-session');
     const btnClose = document.getElementById('btn-close-external-session');
     const chkConsent = document.getElementById('chk-external-consent');
+    const consentBox = document.getElementById('ext-consent-box');
 
-    const badgePkce = document.getElementById('ext-badge-pkce');
     const badgeBridge = document.getElementById('ext-badge-bridge');
     const badgeState = document.getElementById('ext-state-badge');
     const errorBox = document.getElementById('ext-session-error');
 
-    const tabPkce = document.getElementById('tab-ext-pkce');
+    const modesBar = document.getElementById('external-session-modes');
     const tabBridge = document.getElementById('tab-ext-bridge');
     const tabWindow = document.getElementById('tab-ext-window');
-    const panePkce = document.getElementById('pane-ext-pkce');
     const paneBridge = document.getElementById('pane-ext-bridge');
     const paneWindow = document.getElementById('pane-ext-window');
 
-    const btnStartPkce = document.getElementById('btn-ext-start-pkce');
-    const btnCancelPkce = document.getElementById('btn-ext-cancel-pkce');
     const btnStartPairing = document.getElementById('btn-ext-start-pairing');
     const btnCancelPairing = document.getElementById('btn-ext-cancel-pairing');
     const btnRefreshProfiles = document.getElementById('btn-ext-refresh-profiles');
@@ -17267,6 +17264,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnCopyNonce = document.getElementById('btn-ext-copy-nonce');
     const btnCopyAll = document.getElementById('btn-ext-copy-all');
     const btnOpenLoginWindow = document.getElementById('btn-ext-open-login-window');
+
+    const connectedPanel = document.getElementById('ext-connected-panel');
+    const profileAvatar = document.getElementById('ext-profile-avatar');
+    const profileName = document.getElementById('ext-profile-name');
+    const profileMeta = document.getElementById('ext-profile-meta');
+    const btnRefreshLibrary = document.getElementById('btn-ext-refresh-library');
+    const btnSyncAll = document.getElementById('btn-ext-sync-all');
+    const likedCountEl = document.getElementById('ext-liked-count');
+    const btnImportLiked = document.getElementById('btn-ext-import-liked');
+    const playlistsListEl = document.getElementById('ext-playlists-list');
+    const importStatusEl = document.getElementById('ext-import-status');
 
     const btnReconnect = document.getElementById('btn-ext-reconnect');
     const btnDisconnect = document.getElementById('btn-ext-disconnect');
@@ -17281,14 +17289,11 @@ document.addEventListener('DOMContentLoaded', () => {
     function formatExternalSessionError(res) {
       if (!res || typeof res !== 'object') return '';
       const code = res.errorCode || res.code || res.sessionStatus || '';
-      if (code === 'PERMISSION_DENIED') {
-        return 'Access denied (403): this account is not allowlisted for this Development Mode app (5-user limit).';
-      }
       if (code === 'RATE_LIMITED') {
         return 'Rate limit exceeded (429). Please wait before retrying.';
       }
       if (code === 'EXPIRED') {
-        return 'Session expired or refresh token revoked. Please reconnect via Official OAuth (PKCE).';
+        return 'Session expired. Please reconnect via Isolated Login Window or Eclipse Connect.';
       }
       if (code === 'UNSUPPORTED_STORAGE') {
         return res.storageWarning || 'OS secure credential storage is unavailable on this system; session cannot be persisted.';
@@ -17296,14 +17301,87 @@ document.addEventListener('DOMContentLoaded', () => {
       return res.error || '';
     }
 
+    function normalizeExternalTrack(rt) {
+      if (!rt || typeof rt !== 'object') return null;
+      const title = String(rt.title || rt.name || '').trim();
+      if (!title) return null;
+      const artist = Array.isArray(rt.artists)
+        ? rt.artists.map(a => (typeof a === 'string' ? a : (a && a.name) || '')).filter(Boolean).join(', ')
+        : String(rt.artist || rt.artistName || 'Unknown Artist').trim();
+      const thumb = String(
+        rt.thumbnail || rt.cover || rt.image || rt.artwork ||
+        (rt.album && rt.album.images && rt.album.images[0] && rt.album.images[0].url) ||
+        rt.albumCover || ''
+      ).trim();
+      const durationSec = typeof rt.duration === 'number' && Number.isFinite(rt.duration)
+        ? rt.duration
+        : (rt.durationMs ? Math.round(Number(rt.durationMs) / 1000) : 0);
+      return {
+        id: rt.id ? String(rt.id) : ('ext_' + Math.random().toString(36).slice(2, 10)),
+        title,
+        artist: artist || 'Unknown Artist',
+        duration: durationSec,
+        thumbnail: thumb,
+        cover: thumb
+      };
+    }
+
+    async function matchExternalTracks(rawTracks, label, onProgress) {
+      const list = (Array.isArray(rawTracks) ? rawTracks : []).map(normalizeExternalTrack).filter(Boolean);
+      const total = list.length;
+      if (!total) return [];
+      const chunkSize = 15;
+      const matched = [];
+      for (let i = 0; i < total; i += chunkSize) {
+        const chunk = list.slice(i, i + chunkSize);
+        let resolved = chunk;
+        if (typeof state !== 'undefined' && state && state.serverPort) {
+          try {
+            const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/batch-match-tracks`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ tracks: chunk, autoLyrics: true })
+            });
+            const data = await res.json().catch(() => null);
+            if (data && Array.isArray(data.tracks) && data.tracks.length) {
+              resolved = data.tracks;
+            }
+          } catch (_) {}
+        }
+        for (const m of resolved) {
+          matched.push({
+            id: m.id || ('ext_' + Math.random().toString(36).slice(2, 10)),
+            title: m.title,
+            artist: m.artist || 'Unknown Artist',
+            duration: Number(m.duration) || 0,
+            thumbnail: m.thumbnail || m.cover || '',
+            cover: m.cover || m.thumbnail || '',
+            url: m.url || (m.id && /^[a-zA-Z0-9_-]{11}$/.test(m.id) ? `https://www.youtube.com/watch?v=${m.id}` : ''),
+            searchQuery: `${m.artist || ''} - ${m.title}`.trim(),
+            platform: m.platform || 'ytmusic',
+            hasSyncedLyrics: !!m.hasSyncedLyrics,
+            addedAt: Date.now()
+          });
+        }
+        if (typeof onProgress === 'function') {
+          onProgress(Math.min(i + chunkSize, total), total, label);
+        }
+      }
+      return matched;
+    }
+
     const controller = {
       state: 'unpaired',
-      pkceStatus: 'unpaired',
+      activeTab: 'window',
       bridgeStatus: 'not_installed',
       activeOp: null,
       currentOperationId: 0,
       countdownTimer: null,
       unsubscribeResult: null,
+      profile: null,
+      playlists: [],
+      likedTracks: [],
+      isImporting: false,
 
       nextOperationId() {
         this.currentOperationId += 1;
@@ -17341,6 +17419,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       },
 
+      setImportStatus(msg) {
+        if (!importStatusEl) return;
+        if (!msg) {
+          importStatusEl.textContent = '';
+          importStatusEl.classList.add('hidden');
+        } else {
+          importStatusEl.textContent = String(msg);
+          importStatusEl.classList.remove('hidden');
+        }
+      },
+
       stopCountdown() {
         if (this.countdownTimer) {
           clearInterval(this.countdownTimer);
@@ -17359,51 +17448,312 @@ document.addEventListener('DOMContentLoaded', () => {
             this.stopCountdown();
             if (this.state === 'pairing') {
               this.activeOp = null;
-              this.applyState('error', { error: 'Pairing timed out. Try Official OAuth PKCE or Manual Fallback.' });
+              this.applyState('error', { error: 'Pairing timed out. Try Isolated Login Window or retry pairing.' });
             }
           }
         }, 1000);
       },
 
       switchTab(mode) {
+        const target = mode === 'bridge' ? 'bridge' : 'window';
+        this.activeTab = target;
         const tabs = [
-          [tabPkce, panePkce, 'pkce'],
-          [tabBridge, paneBridge, 'bridge'],
-          [tabWindow, paneWindow, 'window']
+          [tabWindow, paneWindow, 'window'],
+          [tabBridge, paneBridge, 'bridge']
         ];
         tabs.forEach(([tab, pane, key]) => {
-          const active = key === mode;
-          if (tab) tab.classList.toggle('active', active);
+          const active = key === target && this.state !== 'connected';
+          if (tab) tab.classList.toggle('active', key === target);
           if (pane) pane.classList.toggle('hidden', !active);
         });
+      },
+
+      renderProfile(profileObj) {
+        const p = profileObj && typeof profileObj === 'object' ? profileObj : {};
+        const name = p.displayName || p.name || p.username || 'Connected Account';
+        const avatar = p.avatar || p.avatarUrl || (Array.isArray(p.images) && p.images[0] && p.images[0].url) || '';
+        if (profileName) profileName.textContent = name;
+        if (profileMeta) {
+          profileMeta.textContent = p.id ? `ID: ${p.id}` : 'Web session active';
+        }
+        if (profileAvatar) {
+          if (avatar) {
+            profileAvatar.src = avatar;
+            profileAvatar.style.display = 'block';
+          } else {
+            profileAvatar.removeAttribute('src');
+            profileAvatar.style.display = 'none';
+          }
+        }
+      },
+
+      renderPlaylists() {
+        if (!playlistsListEl) return;
+        const items = Array.isArray(this.playlists) ? this.playlists : [];
+        if (!items.length) {
+          playlistsListEl.innerHTML = '<div class="browser-profiles-empty">No playlists found in this account.</div>';
+          return;
+        }
+        playlistsListEl.innerHTML = '';
+        items.forEach((pl) => {
+          const row = document.createElement('div');
+          row.className = 'extension-path-box';
+          row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0;padding:8px 10px;';
+
+          const left = document.createElement('div');
+          left.style.cssText = 'display:flex;align-items:center;gap:10px;min-width:0;';
+
+          const coverUrl = pl.cover || pl.image || pl.thumbnail || (Array.isArray(pl.images) && pl.images[0] && pl.images[0].url) || '';
+          if (coverUrl) {
+            const img = document.createElement('img');
+            img.src = coverUrl;
+            img.alt = '';
+            img.style.cssText = 'width:34px;height:34px;border-radius:6px;object-fit:cover;flex-shrink:0;';
+            left.appendChild(img);
+          }
+
+          const info = document.createElement('div');
+          info.style.minWidth = '0';
+          const titleEl = document.createElement('div');
+          titleEl.style.cssText = 'font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+          titleEl.textContent = pl.name || pl.title || 'Untitled Playlist';
+          const countEl = document.createElement('div');
+          countEl.style.cssText = 'font-size:11px;opacity:0.75;';
+          const count = pl.trackCount ?? pl.total ?? (Array.isArray(pl.tracks) ? pl.tracks.length : null);
+          countEl.textContent = count !== null && count !== undefined ? `${count} tracks` : 'Playlist';
+          info.appendChild(titleEl);
+          info.appendChild(countEl);
+          left.appendChild(info);
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn-outline-pill';
+          btn.style.cssText = 'padding:4px 10px;font-size:12px;flex-shrink:0;';
+          btn.textContent = 'Import';
+          btn.disabled = this.isImporting;
+          btn.addEventListener('click', () => this.importPlaylist(pl, btn));
+
+          row.appendChild(left);
+          row.appendChild(btn);
+          playlistsListEl.appendChild(row);
+        });
+      },
+
+      async loadConnectedData(statusObj = null) {
+        const api = getApi();
+        if (!api) return;
+        if (statusObj) {
+          this.profile = statusObj;
+          this.renderProfile(statusObj);
+        }
+        if (likedCountEl) likedCountEl.textContent = 'Loading...';
+        if (btnImportLiked) btnImportLiked.disabled = true;
+        if (playlistsListEl) playlistsListEl.innerHTML = '<div class="browser-profiles-empty">Loading playlists...</div>';
+
+        const tasks = [];
+        if (typeof api.externalSessionGetProfile === 'function') {
+          tasks.push(
+            api.externalSessionGetProfile().then((res) => {
+              if (res && res.success && res.profile) {
+                this.profile = { ...(this.profile || {}), ...res.profile };
+                this.renderProfile(this.profile);
+              }
+            }).catch(() => {})
+          );
+        }
+        if (typeof api.externalSessionGetPlaylists === 'function') {
+          tasks.push(
+            api.externalSessionGetPlaylists().then((res) => {
+              const list = Array.isArray(res) ? res : (res && (res.playlists || res.items)) || [];
+              this.playlists = Array.isArray(list) ? list : [];
+              this.renderPlaylists();
+            }).catch(() => {
+              this.playlists = [];
+              this.renderPlaylists();
+            })
+          );
+        } else if (playlistsListEl) {
+          playlistsListEl.innerHTML = '<div class="browser-profiles-empty">Playlist API unavailable.</div>';
+        }
+
+        if (typeof api.externalSessionGetLikedTracks === 'function') {
+          tasks.push(
+            api.externalSessionGetLikedTracks().then((res) => {
+              const list = Array.isArray(res) ? res : (res && (res.tracks || res.items)) || [];
+              this.likedTracks = Array.isArray(list) ? list : [];
+              if (likedCountEl) likedCountEl.textContent = `${this.likedTracks.length} tracks`;
+              if (btnImportLiked) btnImportLiked.disabled = this.likedTracks.length === 0 || this.isImporting;
+            }).catch(() => {
+              this.likedTracks = [];
+              if (likedCountEl) likedCountEl.textContent = 'Unavailable';
+            })
+          );
+        } else if (likedCountEl) {
+          likedCountEl.textContent = 'Unavailable';
+        }
+
+        await Promise.allSettled(tasks);
+      },
+
+      async importPlaylist(pl, triggerBtn = null) {
+        if (!pl || this.isImporting) return;
+        const api = getApi();
+        this.isImporting = true;
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.textContent = 'Syncing...';
+        }
+        const plName = pl.name || pl.title || 'Imported Playlist';
+        this.setImportStatus(`Fetching tracks for "${plName}"...`);
+        try {
+          let rawTracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+          if (!rawTracks.length && api && typeof api.externalSessionGetPlaylistItems === 'function' && pl.id) {
+            const res = await api.externalSessionGetPlaylistItems({ playlistId: pl.id });
+            if (res && res.success === false) {
+              throw new Error(res.error || 'Failed to fetch playlist tracks');
+            }
+            rawTracks = (res && (res.tracks || res.items)) || [];
+          }
+          if (!rawTracks.length) {
+            this.setImportStatus(`"${plName}" has no tracks to import.`);
+            if (triggerBtn) triggerBtn.textContent = 'Empty';
+            return;
+          }
+          const matched = await matchExternalTracks(rawTracks, plName, (done, total) => {
+            this.setImportStatus(`Matching "${plName}" (${done}/${total})...`);
+          });
+          const cover = pl.cover || pl.image || pl.thumbnail || (Array.isArray(pl.images) && pl.images[0] && pl.images[0].url) || '';
+          if (typeof state !== 'undefined' && Array.isArray(state.playlists)) {
+            const existing = state.playlists.find(p =>
+              (pl.id && p.externalId === pl.id) ||
+              ((p.name || '').trim().toLowerCase() === plName.trim().toLowerCase())
+            );
+            if (existing) {
+              const seen = new Set((existing.tracks || []).map(t => t.id || t.url || `${t.title}::${t.artist}`));
+              let added = 0;
+              for (const t of matched) {
+                const key = t.id || t.url || `${t.title}::${t.artist}`;
+                if (!seen.has(key)) {
+                  existing.tracks.push(t);
+                  seen.add(key);
+                  added += 1;
+                }
+              }
+              if (pl.id) existing.externalId = pl.id;
+              if (cover && !existing.cover) existing.cover = cover;
+              this.setImportStatus(`Synced "${plName}": +${added} new tracks (${matched.length} matched).`);
+            } else if (typeof createPlaylist === 'function') {
+              const created = createPlaylist(plName, matched, cover);
+              if (created && pl.id) created.externalId = pl.id;
+              this.setImportStatus(`Imported "${plName}" (${matched.length} tracks).`);
+            } else {
+              state.playlists.push({
+                id: 'pl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                name: plName,
+                cover,
+                tracks: matched,
+                externalId: pl.id || undefined,
+                createdAt: Date.now()
+              });
+              this.setImportStatus(`Imported "${plName}" (${matched.length} tracks).`);
+            }
+            try { localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists)); } catch (_) {}
+            if (typeof renderPlaylistsList === 'function') renderPlaylistsList();
+          }
+          if (triggerBtn) triggerBtn.textContent = 'Synced';
+          if (typeof showToast === 'function') showToast(`Synced "${plName}"`, 'success');
+        } catch (err) {
+          this.setImportStatus((err && err.message) || `Failed to import "${plName}".`);
+          if (triggerBtn) triggerBtn.textContent = 'Retry';
+        } finally {
+          this.isImporting = false;
+          if (triggerBtn) triggerBtn.disabled = false;
+          if (btnImportLiked) btnImportLiked.disabled = this.likedTracks.length === 0;
+        }
+      },
+
+      async importLikedTracks() {
+        if (this.isImporting || !this.likedTracks.length) return;
+        this.isImporting = true;
+        if (btnImportLiked) {
+          btnImportLiked.disabled = true;
+          btnImportLiked.textContent = 'Importing...';
+        }
+        try {
+          const matched = await matchExternalTracks(this.likedTracks, 'Liked Songs', (done, total) => {
+            this.setImportStatus(`Matching Liked Songs (${done}/${total})...`);
+          });
+          if (typeof state !== 'undefined' && Array.isArray(state.favorites)) {
+            const seen = new Set(state.favorites.map(t => t.id || t.url || `${t.title}::${t.artist}`));
+            let added = 0;
+            for (const t of matched) {
+              const key = t.id || t.url || `${t.title}::${t.artist}`;
+              if (!seen.has(key)) {
+                state.favorites.push(t);
+                seen.add(key);
+                added += 1;
+              }
+            }
+            const sanitized = typeof sanitizeTrackForStorage === 'function'
+              ? state.favorites.map(sanitizeTrackForStorage)
+              : state.favorites;
+            try { localStorage.setItem('devsize_favorites', JSON.stringify(sanitized)); } catch (_) {}
+            if (typeof renderFavoritesView === 'function' && state.currentView === 'favorites') {
+              renderFavoritesView();
+            }
+            this.setImportStatus(`Imported ${added} new Liked Songs into Favorites.`);
+            if (typeof showToast === 'function') showToast(`Imported ${added} Liked Songs`, 'success');
+          }
+          if (btnImportLiked) btnImportLiked.textContent = 'Imported';
+        } catch (err) {
+          this.setImportStatus((err && err.message) || 'Failed to import Liked Songs.');
+          if (btnImportLiked) btnImportLiked.textContent = 'Retry';
+        } finally {
+          this.isImporting = false;
+          if (btnImportLiked) btnImportLiked.disabled = this.likedTracks.length === 0;
+        }
+      },
+
+      async syncAllPlaylists() {
+        if (this.isImporting || !this.playlists.length) return;
+        if (btnSyncAll) btnSyncAll.disabled = true;
+        for (const pl of this.playlists) {
+          await this.importPlaylist(pl);
+        }
+        if (btnSyncAll) btnSyncAll.disabled = false;
       },
 
       applyState(nextState, meta = {}) {
         const normalized = VALID_STATES.has(nextState) ? nextState : 'error';
         this.state = normalized;
 
-        if (meta.pkceStatus) this.pkceStatus = meta.pkceStatus;
         if (meta.bridgeStatus) this.bridgeStatus = meta.bridgeStatus;
 
         if (badgeState) {
           badgeState.textContent = `State: ${normalized}`;
           badgeState.dataset.state = normalized;
         }
-        if (badgePkce) {
-          badgePkce.textContent = `Official OAuth (PKCE): ${this.pkceStatus}`;
-        }
         if (badgeBridge) {
-          badgeBridge.textContent = `Experimental Bridge: ${this.bridgeStatus}`;
+          badgeBridge.textContent = `Eclipse Connect: ${this.bridgeStatus}`;
+        }
+
+        const isConnected = normalized === 'connected';
+        if (connectedPanel) connectedPanel.classList.toggle('hidden', !isConnected);
+        if (modesBar) modesBar.classList.toggle('hidden', isConnected);
+        if (consentBox) consentBox.classList.toggle('hidden', isConnected);
+        if (isConnected) {
+          if (paneWindow) paneWindow.classList.add('hidden');
+          if (paneBridge) paneBridge.classList.add('hidden');
+        } else {
+          this.switchTab(this.activeTab || 'window');
         }
 
         const consented = this.hasConsent();
         const busy = this.activeOp !== null || normalized === 'pairing';
 
-        if (btnStartPkce) btnStartPkce.disabled = !consented || busy;
         if (btnStartPairing) btnStartPairing.disabled = !consented || busy;
         if (btnOpenLoginWindow) btnOpenLoginWindow.disabled = !consented || busy;
 
-        if (btnCancelPkce) btnCancelPkce.classList.toggle('hidden', this.activeOp !== 'pkce');
         if (btnCancelPairing) btnCancelPairing.classList.toggle('hidden', this.activeOp !== 'pairing');
         if (pairingInfo) pairingInfo.classList.toggle('hidden', this.activeOp !== 'pairing');
 
@@ -17428,7 +17778,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const api = getApi();
         if (!api || typeof api.externalSessionGetStatus !== 'function') {
           this.applyState('not_installed', {
-            pkceStatus: 'unavailable',
             bridgeStatus: 'not_installed'
           });
           return;
@@ -17438,63 +17787,19 @@ document.addEventListener('DOMContentLoaded', () => {
           const res = await api.externalSessionGetStatus();
           if (this.isStaleOp(opId)) return;
           const statusObj = (res && res.status) || res || {};
-          const state = (res && VALID_STATES.has(res.state))
+          const stateVal = (res && VALID_STATES.has(res.state))
             ? res.state
             : (statusObj.connected ? 'connected' : (statusObj.sessionStatus === 'EXPIRED' ? 'expired' : 'unpaired'));
-          const pkceLabel = state === 'connected' && statusObj.displayName
-            ? `connected (${statusObj.displayName})`
-            : (state === 'connected' ? 'connected' : 'ready');
-          this.applyState(state, {
-            pkceStatus: (res && res.pkceStatus) || pkceLabel,
-            bridgeStatus: (res && res.bridgeStatus) || 'experimental / not verified',
+          this.applyState(stateVal, {
+            bridgeStatus: (res && res.bridgeStatus) || (stateVal === 'connected' ? 'connected' : 'ready'),
             error: formatExternalSessionError(statusObj) || (res && res.error ? res.error : '')
           });
-        } catch (err) {
-          if (this.isStaleOp(opId)) return;
-          this.applyState('error', { error: (err && err.message) || 'Failed to query external session status' });
-        }
-      },
-
-      async startPkce() {
-        if (this.activeOp || !this.hasConsent()) return;
-        const spInput = document.getElementById('sp-client-id');
-        const rawClientId = (spInput && typeof spInput.value === 'string' && spInput.value.trim())
-          ? spInput.value.trim()
-          : String(localStorage.getItem('eclipse_spotify_client_id') || '').trim();
-        if (!/^[a-f0-9]{32}$/i.test(rawClientId)) {
-          this.setError('Missing or invalid Spotify Client ID. Enter your 32-character hex Client ID in Settings before connecting.', 'error');
-          return;
-        }
-        const api = getApi();
-        if (!api || typeof api.externalSessionStartPkce !== 'function') {
-          this.applyState('error', { error: 'Official PKCE IPC is unavailable in this runtime.' });
-          return;
-        }
-        const opId = this.nextOperationId();
-        this.activeOp = 'pkce';
-        this.setError('');
-        this.applyState('pairing', { pkceStatus: 'authorizing' });
-        try {
-          const res = await api.externalSessionStartPkce({ operationId: opId, clientId: rawClientId });
-          if (this.isStaleOp(opId)) return;
-          this.activeOp = null;
-          if (res && res.canceled) {
-            this.applyState('unpaired', { pkceStatus: 'unpaired' });
-          } else if (res && res.success) {
-            this.applyState('connected', { pkceStatus: 'connected' });
-          } else {
-            this.applyState('error', {
-              pkceStatus: 'error',
-              error: formatExternalSessionError(res) || 'Official OAuth (PKCE) authorization failed.'
-            });
+          if (stateVal === 'connected') {
+            this.loadConnectedData(statusObj);
           }
         } catch (err) {
           if (this.isStaleOp(opId)) return;
-          this.activeOp = null;
-          this.applyState('error', {
-            pkceStatus: 'error',
-            error: (err && err.message) || 'Official PKCE authorization failed.'
-          });
+          this.applyState('error', { error: (err && err.message) || 'Failed to query external session status' });
         }
       },
 
@@ -17508,7 +17813,6 @@ document.addEventListener('DOMContentLoaded', () => {
           try { await api.externalSessionCancelPairing(); } catch (_) {}
         }
         this.applyState('unpaired', {
-          pkceStatus: prevOp === 'pkce' ? 'unpaired' : this.pkceStatus,
           bridgeStatus: prevOp === 'pairing' ? 'unpaired' : this.bridgeStatus
         });
       },
@@ -17517,7 +17821,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (this.activeOp || !this.hasConsent()) return;
         const api = getApi();
         if (!api || typeof api.externalSessionStartPairing !== 'function') {
-          this.applyState('not_installed', { bridgeStatus: 'not_installed', error: 'Experimental Bridge IPC is unavailable.' });
+          this.applyState('not_installed', { bridgeStatus: 'not_installed', error: 'Eclipse Connect IPC is unavailable.' });
           return;
         }
         const opId = this.nextOperationId();
@@ -17536,7 +17840,7 @@ document.addEventListener('DOMContentLoaded', () => {
             this.activeOp = null;
             this.applyState('error', {
               bridgeStatus: 'error',
-              error: (res && res.error) || 'Failed to start experimental pairing.'
+              error: (res && res.error) || 'Failed to start extension pairing.'
             });
           }
         } catch (err) {
@@ -17544,7 +17848,7 @@ document.addEventListener('DOMContentLoaded', () => {
           this.activeOp = null;
           this.applyState('error', {
             bridgeStatus: 'error',
-            error: (err && err.message) || 'Failed to start experimental pairing.'
+            error: (err && err.message) || 'Failed to start extension pairing.'
           });
         }
       },
@@ -17571,7 +17875,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const row = document.createElement('div');
             row.className = 'extension-path-box';
             row.style.margin = '4px 0';
-            row.textContent = `${p.browser || 'Browser'} — ${p.label || p.profileId || 'Profile'} (${p.status || 'Experimental / Not verified'})`;
+            row.textContent = `${p.browser || 'Browser'} — ${p.label || p.profileId || 'Profile'} (${p.status || 'Ready'})`;
             profilesList.appendChild(row);
           });
         } catch (_) {
@@ -17590,17 +17894,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const opId = this.nextOperationId();
         this.activeOp = 'window';
         this.setError('');
-        this.applyState('manual_fallback');
+        this.applyState('pairing', { bridgeStatus: 'authorizing' });
         try {
           const res = await api.externalSessionOpenLoginWindow({ operationId: opId });
           if (this.isStaleOp(opId)) return;
           this.activeOp = null;
-          if (res && (res.webSessionUnverified || res.error === 'spotify_web_session_unverified')) {
-            this.applyState('unpaired', {
-              bridgeStatus: 'unverified local web session',
-              error: 'Unverified local web session captured. This does not authenticate your account — use Official OAuth PKCE to connect.',
-              errorTone: 'warning'
-            });
+          const statusObj = (res && res.status) || res || {};
+          if (res && (res.success || statusObj.connected)) {
+            this.applyState('connected', { bridgeStatus: 'connected (isolated window)' });
+            this.loadConnectedData(statusObj);
           } else if (res && res.canceled) {
             this.applyState('unpaired');
           } else {
@@ -17617,18 +17919,23 @@ document.addEventListener('DOMContentLoaded', () => {
         this.nextOperationId();
         this.activeOp = null;
         this.stopCountdown();
+        this.profile = null;
+        this.playlists = [];
+        this.likedTracks = [];
+        this.setImportStatus('');
         const api = getApi();
         this.applyState('disconnect');
         if (api && typeof api.externalSessionLogout === 'function') {
           try { await api.externalSessionLogout(); } catch (_) {}
         }
-        this.applyState('unpaired', { pkceStatus: 'unpaired', bridgeStatus: 'unpaired' });
+        this.applyState('unpaired', { bridgeStatus: 'unpaired' });
+        this.switchTab('window');
       },
 
       open() {
         dialog.classList.remove('hidden');
         dialog.classList.add('visible');
-        this.switchTab('pkce');
+        this.switchTab('window');
         this.syncStatus();
       },
 
@@ -17648,17 +17955,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (payload.operationId !== undefined && controller.isStaleOp(payload.operationId)) return;
         controller.activeOp = null;
         controller.stopCountdown();
-        if (payload.success && !payload.webSessionUnverified && payload.error !== 'spotify_web_session_unverified') {
+        if (payload.success) {
           controller.applyState('connected', {
-            pkceStatus: payload.method === 'pkce' ? 'connected' : controller.pkceStatus,
-            bridgeStatus: controller.bridgeStatus
+            bridgeStatus: payload.method === 'window' ? 'connected (isolated window)' : 'connected (extension)'
           });
-        } else if (payload.webSessionUnverified || payload.error === 'spotify_web_session_unverified') {
-          controller.applyState('unpaired', {
-            bridgeStatus: 'unverified local web session',
-            error: 'Unverified local web session captured. This does not authenticate your account — use Official OAuth PKCE to connect.',
-            errorTone: 'warning'
-          });
+          controller.loadConnectedData(payload.status || payload);
         } else if (payload.canceled) {
           controller.applyState('unpaired');
         } else {
@@ -17672,11 +17973,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnOpen) btnOpen.addEventListener('click', () => controller.open());
     if (btnClose) btnClose.addEventListener('click', () => controller.close());
     if (chkConsent) chkConsent.addEventListener('change', () => controller.applyState(controller.state));
-    if (tabPkce) tabPkce.addEventListener('click', () => controller.switchTab('pkce'));
     if (tabBridge) tabBridge.addEventListener('click', () => controller.switchTab('bridge'));
     if (tabWindow) tabWindow.addEventListener('click', () => controller.switchTab('window'));
-    if (btnStartPkce) btnStartPkce.addEventListener('click', () => controller.startPkce());
-    if (btnCancelPkce) btnCancelPkce.addEventListener('click', () => controller.cancelActiveOp());
     if (btnStartPairing) btnStartPairing.addEventListener('click', () => controller.startPairing());
     if (btnCancelPairing) btnCancelPairing.addEventListener('click', () => controller.cancelActiveOp());
     const copyWithFeedback = (btn, text) => {
@@ -17698,10 +17996,13 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     if (btnRefreshProfiles) btnRefreshProfiles.addEventListener('click', () => controller.refreshProfiles());
     if (btnOpenLoginWindow) btnOpenLoginWindow.addEventListener('click', () => controller.openLoginWindow());
+    if (btnRefreshLibrary) btnRefreshLibrary.addEventListener('click', () => controller.loadConnectedData(controller.profile));
+    if (btnImportLiked) btnImportLiked.addEventListener('click', () => controller.importLikedTracks());
+    if (btnSyncAll) btnSyncAll.addEventListener('click', () => controller.syncAllPlaylists());
     if (btnDisconnect) btnDisconnect.addEventListener('click', () => controller.disconnect());
     if (btnReconnect) btnReconnect.addEventListener('click', () => {
       controller.applyState('reconnect');
-      controller.switchTab('pkce');
+      controller.switchTab('window');
     });
     if (btnManualFallback) btnManualFallback.addEventListener('click', () => {
       controller.applyState('manual_fallback');

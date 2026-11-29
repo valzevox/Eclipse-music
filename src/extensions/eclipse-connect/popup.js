@@ -270,16 +270,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const resJson = await response.json().catch(() => ({}));
 
     if (response.ok && resJson.success) {
-      if (resJson.transferAccepted && (resJson.authenticated === false || resJson.sessionStatus === 'UNVERIFIED_WEB_SESSION')) {
-        showStatus('Session transferred to Eclipse. This web session is unverified. Complete Official OAuth PKCE in Eclipse to connect your Spotify account.', 'warning');
-        nonceInput.value = '';
-        btnPair.disabled = false;
-      } else if (resJson.authenticated !== false && resJson.sessionStatus !== 'UNVERIFIED_WEB_SESSION') {
-        showStatus('Connected successfully! You can close this popup.', 'success');
+      if (resJson.authenticated !== false) {
+        showStatus('Session transferred to Eclipse! Connected successfully.', 'success');
         nonceInput.value = '';
         setTimeout(() => { window.close(); }, 2500);
       } else {
-        showStatus('Session transferred to Eclipse. Complete Official OAuth PKCE in Eclipse to connect your Spotify account.', 'warning');
+        showStatus('Session transferred to Eclipse!', 'success');
         nonceInput.value = '';
         btnPair.disabled = false;
       }
