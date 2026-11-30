@@ -43,6 +43,7 @@
         ? options.fetch
         : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
       this.getTargetTime = typeof options.getTargetTime === 'function' ? options.getTargetTime : null;
+      this.onVideoElement = typeof options.onVideoElement === 'function' ? options.onVideoElement : null;
 
       this.video = null;
       this._preloadVideo = null;
@@ -313,6 +314,7 @@
           try { this.video.parentNode.removeChild(this.video); } catch (_) {}
         }
         this.video = null;
+        this.onVideoElement?.(null);
       }
       this.state = 'IDLE';
     }
@@ -395,6 +397,7 @@
         aspectBox.appendChild(video);
       }
       this.video = video;
+      this.onVideoElement?.(video);
       return video;
     }
 
@@ -652,6 +655,7 @@
         }
 
         this.video = bgVideo;
+        this.onVideoElement?.(bgVideo);
         this._ready = true;
         this._bindVideoEvents(bgVideo);
         this._startWatchdog(bgVideo);
@@ -1307,7 +1311,8 @@
         wrapper: this.wrapper,
         apiBase: this.apiBase,
         apiToken: this.apiToken,
-        quality: options.quality || '720p'
+        quality: options.quality || '720p',
+        onVideoElement: options.onVideoElement
       });
 
       const SyncCtrl = typeof window !== 'undefined' && window.MvSyncController

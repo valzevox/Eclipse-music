@@ -37,6 +37,9 @@ const inflightLookups = new Map();
 const streamCache = new Map();
 const inflightStreamLookups = new Map();
 const streamLookupVersionByVid = new Map();
+const storyboardCache = new Map();
+const inflightStoryboardLookups = new Map();
+const storyboardLookupVersionByVid = new Map();
 
 let innertubePromise = null;
 async function getInnertube() {
@@ -147,6 +150,9 @@ function clearCache() {
   streamCache.clear();
   inflightStreamLookups.clear();
   streamLookupVersionByVid.clear();
+  storyboardCache.clear();
+  inflightStoryboardLookups.clear();
+  storyboardLookupVersionByVid.clear();
 }
 
 function scoreCandidate(candidate, track = {}) {
@@ -1142,11 +1148,256 @@ async function resolveMvVideoStreams(videoId, opts = {}) {
   };
 }
 
+// ============================================================================
+// P2-A: Storyboard Spec Parser & Frame Resolver (YouTube CDN)
+// ============================================================================
+
+const ALLOWED_STORYBOARD_HOSTS = new Set([
+  'i.ytimg.com',
+  'i1.ytimg.com',
+  'i2.ytimg.com',
+  'i3.ytimg.com',
+  'i4.ytimg.com',
+  'i9.ytimg.com',
+  's.ytimg.com'
+]);
+
+function isTrustedStoryboardUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_STORYBOARD_HOSTS.has(host) || host.endsWith('.ytimg.com');
+  } catch (_) {
+    return false;
+  }
+}
+
+function parseStoryboardSpec(specString) {
+  if (typeof specString !== 'string' || !specString.trim()) return null;
+  const parts = specString.trim().split('|');
+  if (parts.length < 2) return null;
+
+  const baseUrl = parts[0].trim();
+  if (!isTrustedStoryboardUrl(baseUrl)) return null;
+
+  const levels = [];
+  for (let i = 1; i < parts.length; i++) {
+    const seg = parts[i].trim();
+    if (!seg) continue;
+    const fields = seg.split('#');
+    if (fields.length < 8) continue;
+
+    const width = Number(fields[0]);
+    const height = Number(fields[1]);
+    const count = Number(fields[2]);
+    const cols = Number(fields[3]);
+    const rows = Number(fields[4]);
+    const intervalMs = Number(fields[5]);
+    const name = String(fields[6] || '').trim();
+    const sigh = String(fields[7] || '').trim();
+
+    if (
+      !Number.isFinite(width) || width <= 0 ||
+      !Number.isFinite(height) || height <= 0 ||
+      !Number.isFinite(count) || count <= 0 ||
+      !Number.isFinite(cols) || cols <= 0 ||
+      !Number.isFinite(rows) || rows <= 0 ||
+      !Number.isFinite(intervalMs) || intervalMs < 0 ||
+      !name || !sigh
+    ) {
+      continue;
+    }
+
+    levels.push({
+      levelIndex: i - 1,
+      width,
+      height,
+      count,
+      cols,
+      rows,
+      intervalMs,
+      name,
+      sigh
+    });
+  }
+
+  if (levels.length === 0) return null;
+  return { baseUrl, levels };
+}
+
+function resolveStoryboardFrame(parsedSpec, timeSec, durationSec = 0, preferredLevel = -1) {
+  if (!parsedSpec || !Array.isArray(parsedSpec.levels) || parsedSpec.levels.length === 0) {
+    return null;
+  }
+
+  // Select highest-resolution level by default unless preferredLevel is specified
+  const levelIdx = (preferredLevel >= 0 && preferredLevel < parsedSpec.levels.length)
+    ? preferredLevel
+    : parsedSpec.levels.length - 1;
+  const level = parsedSpec.levels[levelIdx];
+
+  const dur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+  const clampedSec = dur > 0
+    ? Math.max(0, Math.min(dur, Number(timeSec) || 0))
+    : Math.max(0, Number(timeSec) || 0);
+
+  const intervalSec = level.intervalMs > 0
+    ? level.intervalMs / 1000
+    : (dur > 0 && level.count > 1 ? dur / level.count : 2);
+
+  let frameIndex = intervalSec > 0 ? Math.floor(clampedSec / intervalSec) : 0;
+  frameIndex = Math.max(0, Math.min(level.count - 1, frameIndex));
+
+  const perSheet = level.cols * level.rows;
+  const sheetIndex = Math.floor(frameIndex / perSheet);
+  const indexInSheet = frameIndex % perSheet;
+  const row = Math.floor(indexInSheet / level.cols);
+  const col = indexInSheet % level.cols;
+
+  let sheetUrl = parsedSpec.baseUrl
+    .replace('$L', String(level.levelIndex))
+    .replace('$N', level.name)
+    .replace('$M', String(sheetIndex));
+
+  if (sheetUrl.includes('?')) {
+    sheetUrl += `&sigh=${encodeURIComponent(level.sigh)}`;
+  } else {
+    sheetUrl += `?sigh=${encodeURIComponent(level.sigh)}`;
+  }
+
+  if (!isTrustedStoryboardUrl(sheetUrl)) return null;
+
+  return {
+    sheetUrl,
+    sheetIndex,
+    frameIndex,
+    row,
+    col,
+    width: level.width,
+    height: level.height,
+    cols: level.cols,
+    rows: level.rows,
+    x: col * level.width,
+    y: row * level.height,
+    timeSec: clampedSec
+  };
+}
+
+function getCachedStoryboard(videoId, now = Date.now()) {
+  const entry = storyboardCache.get(videoId);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    storyboardCache.delete(videoId);
+    return undefined;
+  }
+  storyboardCache.delete(videoId);
+  storyboardCache.set(videoId, entry);
+  return entry.value;
+}
+
+function setCachedStoryboard(videoId, value, ttlMs = STREAM_CACHE_TTL_MS, now = Date.now()) {
+  if (!videoId) return;
+  if (storyboardCache.has(videoId)) {
+    storyboardCache.delete(videoId);
+  } else if (storyboardCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = storyboardCache.keys().next().value;
+    if (oldestKey !== undefined) storyboardCache.delete(oldestKey);
+  }
+  storyboardCache.set(videoId, { value, expiresAt: now + ttlMs });
+}
+
+async function resolveStoryboardSpec(videoId, opts = {}) {
+  const vid = String(videoId || '').trim();
+  if (!VIDEO_ID_RE.test(vid)) return null;
+
+  const forceRefresh = Boolean(opts.forceRefresh);
+  if (!forceRefresh) {
+    const cached = getCachedStoryboard(vid);
+    if (cached !== undefined) return cached;
+  }
+
+  const ver = (storyboardLookupVersionByVid.get(vid) || 0) + 1;
+  storyboardLookupVersionByVid.set(vid, ver);
+  if (forceRefresh) {
+    inflightStoryboardLookups.delete(vid);
+  }
+
+  let pending = !forceRefresh ? inflightStoryboardLookups.get(vid) : null;
+  if (!pending) {
+    pending = (async () => {
+      const fetchImpl = opts.fetch || globalThis.fetch;
+      if (typeof fetchImpl !== 'function') return null;
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+        try {
+          const res = await fetchImpl('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)',
+              'X-Goog-Api-Format-Version': '2'
+            },
+            body: JSON.stringify({
+              context: {
+                client: {
+                  clientName: 'IOS',
+                  clientVersion: '19.45.4',
+                  hl: 'en',
+                  gl: 'US'
+                }
+              },
+              videoId: vid,
+              contentCheckOk: true,
+              racyCheckOk: true
+            }),
+            signal: controller.signal
+          });
+          if (!res || !res.ok) return null;
+          const data = await res.json();
+          const rawSpec = data?.storyboards?.playerStoryboardSpecRenderer?.spec;
+          if (!rawSpec) return null;
+          return parseStoryboardSpec(rawSpec);
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (_) {
+        return null;
+      }
+    })();
+
+    pending.catch(() => {});
+    if (!forceRefresh) {
+      inflightStoryboardLookups.set(vid, pending);
+    }
+    pending.finally(() => {
+      if (!forceRefresh && inflightStoryboardLookups.get(vid) === pending) {
+        inflightStoryboardLookups.delete(vid);
+      }
+    });
+  }
+
+  const result = await pending;
+  if (storyboardLookupVersionByVid.get(vid) === ver) {
+    setCachedStoryboard(vid, result, STREAM_CACHE_TTL_MS);
+    return result;
+  }
+  const fresher = getCachedStoryboard(vid);
+  return fresher !== undefined ? fresher : result;
+}
+
 module.exports = {
   CONFIDENCE_THRESHOLD,
   VIDEO_ID_RE,
   resolveMusicVideo,
   resolveMvVideoStreams,
+  parseStoryboardSpec,
+  resolveStoryboardFrame,
+  resolveStoryboardSpec,
+  isTrustedStoryboardUrl,
   scoreCandidate,
   normalizeText,
   parseIsoDurationSec,

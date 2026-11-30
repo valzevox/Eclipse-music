@@ -70,6 +70,11 @@
       }
     }
 
+    getVideoTimeForSongTime(songSec) {
+      const s = Number.isFinite(songSec) ? songSec : 0;
+      return Math.max(0, s + (this.offsetMs || 0) / 1000);
+    }
+
     setQuality(quality) {
       this.quality = quality || '720p';
       if (this.engine && typeof this.engine.setQuality === 'function') {

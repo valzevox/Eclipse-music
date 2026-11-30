@@ -8100,6 +8100,7 @@ const TOKEN_PROTECTED_ROUTES = new Set([
   '/api/yandex-import',
   '/api/ytm/mv',
   '/api/ytm/mv-stream',
+  '/api/ytm/mv-storyboard',
   '/api/ytm/mv/override',
   '/api/ytm/mv/invalidate',
   '/api/track-source',
@@ -11485,6 +11486,33 @@ const server = http.createServer(async (req, res) => {
       const status = e && e.status === 400 ? 400 : (e && e.code === 'NO_VIDEO_STREAM' ? 404 : 502);
       res.writeHead(status, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ success: false, error: e?.message || 'Stream resolution failed' }));
+    }
+  }
+
+  if (parsedUrl.pathname === '/api/ytm/mv-storyboard' && req.method === 'GET') {
+    const videoId = (parsedUrl.query.videoId || '').toString().trim();
+    const forceRefresh = parsedUrl.query.forceRefresh === '1' || parsedUrl.query.forceRefresh === 'true';
+    const durationSec = Number(parsedUrl.query.durationSec);
+    const timeSec = parsedUrl.query.timeSec !== undefined ? Number(parsedUrl.query.timeSec) : null;
+    if (!ytmMv.VIDEO_ID_RE.test(videoId)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: 'Invalid videoId' }));
+    }
+    try {
+      const storyboard = await ytmMv.resolveStoryboardSpec(videoId, { forceRefresh });
+      const frame = storyboard && Number.isFinite(timeSec)
+        ? ytmMv.resolveStoryboardFrame(storyboard, timeSec, Number.isFinite(durationSec) ? durationSec : undefined)
+        : null;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        success: true,
+        videoId,
+        storyboard: storyboard || null,
+        ...(frame ? { frame } : {})
+      }));
+    } catch (_) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: true, videoId, storyboard: null }));
     }
   }
 

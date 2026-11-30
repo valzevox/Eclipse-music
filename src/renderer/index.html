@@ -2453,6 +2453,17 @@
                   <button type="button" class="mv-quality-option" data-value="360p" role="option" aria-selected="false"><span>360p</span><span class="mv-quality-opt-badge"></span></button>
                 </div>
               </div>
+              <div id="mv-aspect-select" class="mv-quality-dropdown" data-value="original" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-label="MV Aspect Ratio">
+                <button type="button" class="mv-quality-trigger" id="mv-aspect-trigger" title="MV Aspect Ratio" data-i18n-attr="title">
+                  <span class="mv-quality-label" id="mv-aspect-label">Original</span>
+                  <svg class="mv-quality-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
+                <div class="mv-quality-menu hidden" id="mv-aspect-menu" role="listbox">
+                  <button type="button" class="mv-quality-option active" data-value="original" role="option" aria-selected="true"><span data-i18n>Original</span></button>
+                  <button type="button" class="mv-quality-option" data-value="fill" role="option" aria-selected="false"><span data-i18n>Zoom to Fill</span></button>
+                  <button type="button" class="mv-quality-option" data-value="auto" role="option" aria-selected="false"><span data-i18n>Ultrawide 21:9</span></button>
+                </div>
+              </div>
               <button class="mv-action-btn" id="btn-mv-popout" title="Toggle MV size" data-i18n-attr="title">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
               </button>
@@ -4270,6 +4281,8 @@
   <script src="audio/next-track-coordinator.js"></script>
   <script src="ui/update-notifier.js"></script>
   <script src="mv/mv-sync-controller.js"></script>
+  <script src="mv/storyboard-preview.js"></script>
+  <script src="mv/mv-aspect.js"></script>
   <script src="mv/mv-player.js"></script>
   <script src="audio/track-source-ui.js"></script>
   <script src="audio/top-moments.js"></script>

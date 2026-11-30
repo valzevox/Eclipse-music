@@ -4497,6 +4497,89 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
   
   let _eclipseMvPlayer = null;
+  let _mvAspectController = null;
+  let _storyboardPreview = null;
+  let _storyboardFetchGen = 0;
+
+  function ensureMvAspectAndStoryboard() {
+    if (!_mvAspectController && typeof window.MvAspectController === 'function') {
+      const savedMode = localStorage.getItem('eclipse_mv_aspect') || 'original';
+      _mvAspectController = new window.MvAspectController({
+        initialMode: savedMode,
+        onPersist: (m) => { try { localStorage.setItem('eclipse_mv_aspect', m); } catch (_) {} },
+        isVisible: () => Boolean(_eclipseMvPlayer && _eclipseMvPlayer.isMvActive() && !document.hidden)
+      });
+      const aspectSelect = document.getElementById('mv-aspect-select');
+      const aspectTrigger = document.getElementById('mv-aspect-trigger');
+      const aspectMenu = document.getElementById('mv-aspect-menu');
+      const aspectLabel = document.getElementById('mv-aspect-label');
+      const labels = { original: 'Original', fill: 'Zoom to Fill', auto: 'Ultrawide 21:9' };
+      const syncAspectUi = (mode) => {
+        if (aspectSelect) aspectSelect.dataset.value = mode;
+        if (aspectLabel) aspectLabel.textContent = labels[mode] || 'Original';
+        aspectMenu?.querySelectorAll('.mv-quality-option').forEach((opt) => {
+          const active = opt.dataset.value === mode;
+          opt.classList.toggle('active', active);
+          opt.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+      };
+      syncAspectUi(_mvAspectController.getMode());
+      aspectTrigger?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = aspectMenu?.classList.toggle('hidden') === false;
+        aspectTrigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+      aspectMenu?.addEventListener('click', (e) => {
+        const opt = e.target.closest('.mv-quality-option');
+        if (!opt) return;
+        const mode = opt.dataset.value || 'original';
+        _mvAspectController.setMode(mode);
+        syncAspectUi(mode);
+        aspectMenu.classList.add('hidden');
+        aspectTrigger?.setAttribute('aria-expanded', 'false');
+      });
+      document.addEventListener('click', () => {
+        aspectMenu?.classList.add('hidden');
+        aspectTrigger?.setAttribute('aria-expanded', 'false');
+      });
+    }
+    if (!_storyboardPreview && typeof window.StoryboardPreviewController === 'function') {
+      _storyboardPreview = new window.StoryboardPreviewController({
+        getDurationSec: () => Number(el.nativeAudio?.duration) || 0,
+        getVideoTimeForSongTime: (s) => _eclipseMvPlayer?.sync?.getVideoTimeForSongTime?.(s) ?? Math.max(0, Number(s) || 0),
+        isMvActive: () => Boolean(_eclipseMvPlayer && _eclipseMvPlayer.isMvActive())
+      });
+      _storyboardPreview.attachToSeekbar(el.scrubberTrack || document.getElementById('scrubber-track'));
+      _storyboardPreview.attachToSeekbar(document.getElementById('tvk-scrubber-track'));
+    }
+  }
+
+  async function refreshMvStoryboard(videoId) {
+    ensureMvAspectAndStoryboard();
+    if (!_storyboardPreview) return;
+    const gen = ++_storyboardFetchGen;
+    if (!videoId) {
+      _storyboardPreview.clear();
+      return;
+    }
+    try {
+      const port = state.serverPort || 3000;
+      const token = state.serverToken || '';
+      const res = await fetch(`http://127.0.0.1:${port}/api/ytm/mv-storyboard?videoId=${encodeURIComponent(videoId)}&token=${encodeURIComponent(token)}`);
+      if (gen !== _storyboardFetchGen) return;
+      if (!res.ok) { _storyboardPreview.clear(); return; }
+      const data = await res.json();
+      if (gen !== _storyboardFetchGen) return;
+      if (data?.success && data.storyboard) {
+        _storyboardPreview.setStoryboard(data.storyboard, videoId);
+      } else {
+        _storyboardPreview.clear();
+      }
+    } catch (_) {
+      if (gen === _storyboardFetchGen) _storyboardPreview.clear();
+    }
+  }
+
   function ensureMvPlayer() {
     if (_eclipseMvPlayer) return _eclipseMvPlayer;
     if (typeof window === 'undefined' || typeof window.EclipseMvPlayer !== 'function') return null;
@@ -4515,6 +4598,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       statusBadge: document.getElementById('mv-status-badge'),
       apiBase: `http://127.0.0.1:${port}`,
       apiToken: token,
+      onVideoElement: (v) => { ensureMvAspectAndStoryboard(); _mvAspectController?.attachVideo(v); },
       onAdvanceQueue: () => { try { playNext(); } catch (_) {} },
       onAbortAutoMix: (reason) => { try { abortAutoMixIfActive(reason); } catch (_) {} },
       onOpenPanel: () => {
@@ -4543,12 +4627,15 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       }
       const res = p.switchToVideo();
       syncCanvasVideoBgVisibility();
+      refreshMvStoryboard(p.sync?.currentVideoId);
       return res;
     },
     hideMv() {
       if (!_eclipseMvPlayer) return;
       const res = _eclipseMvPlayer.switchToSong();
       syncCanvasVideoBgVisibility();
+      _storyboardPreview?.clear();
+      _mvAspectController?.detach();
       return res;
     },
     toggle() {
@@ -4560,6 +4647,12 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       }
       const res = p.toggle();
       syncCanvasVideoBgVisibility();
+      if (p.isMvActive()) {
+        refreshMvStoryboard(p.sync?.currentVideoId);
+      } else {
+        _storyboardPreview?.clear();
+        _mvAspectController?.detach();
+      }
       return res;
     },
     onTrackChanged(track) {

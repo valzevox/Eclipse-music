@@ -1221,3 +1221,44 @@ test('P1-A & P1-C: RVFC cancel on old video after swap, recovery unlocks on play
     global.document = prevDoc;
   }
 });
+
+test('P2-A: getVideoTimeForSongTime applies positive/negative offsetMs and storyboard preview never mutates audio currentTime', () => {
+  const { StoryboardPreviewController } = require('../src/renderer/mv/storyboard-preview');
+  const audio = { currentTime: 42.5, paused: false, playbackRate: 1 };
+  const sync = new MvSyncController({
+    audioElement: audio,
+    engine: {
+      getState: () => 'PLAYING',
+      getCurrentTime: () => 42.5,
+      seek: () => {},
+      play: () => {},
+      pause: () => {},
+      setPlaybackRate: () => {},
+      destroy: () => {}
+    }
+  });
+
+  sync.setOffsetMs(2500);
+  assert.equal(sync.getVideoTimeForSongTime(10), 12.5);
+  sync.setOffsetMs(-5000);
+  assert.equal(sync.getVideoTimeForSongTime(3), 0);
+  assert.equal(sync.getVideoTimeForSongTime(10), 5);
+
+  const preview = new StoryboardPreviewController({
+    getDurationSec: () => 120,
+    getVideoTimeForSongTime: (s) => sync.getVideoTimeForSongTime(s),
+    isMvActive: () => true
+  });
+  preview.setStoryboard({
+    baseUrl: 'https://i.ytimg.com/sb/dQw4w9WgXcQ/storyboard3_L$L/$N.jpg',
+    levels: [{ levelIndex: 0, width: 160, height: 90, count: 60, cols: 5, rows: 5, intervalMs: 2000, name: 'M$M', sigh: 'rs$abc' }]
+  }, 'dQw4w9WgXcQ');
+
+  const frame = preview.resolveFrameAtSongTime(20);
+  assert.ok(frame);
+  assert.equal(frame.timeSec, 15); // 20s song - 5s offset = 15s video
+  assert.equal(audio.currentTime, 42.5); // never mutated
+
+  preview.clear();
+  assert.equal(preview.resolveFrameAtSongTime(20), null);
+});
