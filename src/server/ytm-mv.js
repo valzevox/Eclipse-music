@@ -62,8 +62,10 @@ function redactApiKey(input, apiKey = '') {
 function normalizeText(str) {
   return String(str || '')
     .toLowerCase()
+    .replace(/[「【『［\[\(][^」】』］\]\)]*(?:vietsub|engsub|romaji|hiragana|kanji|lyrics?|karaoke|sub\b|audio|official)[^」】』］\]\)]*[」】』］\]\)]/gi, ' ')
     .replace(/\((?:official\s*(?:music\s*)?video|mv|m\/v|hd|4k|explicit|clean)[^)]*\)/gi, ' ')
     .replace(/\[(?:official\s*(?:music\s*)?video|mv|m\/v|hd|4k)[^\]]*\]/gi, ' ')
+    .replace(/[「【『［].*?[」】』］]/gu, ' ')
     .replace(/\b(?:feat\.?|ft\.?|featuring)\b/gi, ' ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
@@ -242,11 +244,20 @@ function buildQueryVariants(title, artist) {
   const rawBase = `${artist} ${title}`.trim();
   const normBase = `${normArtist} ${normTitle}`.trim();
   const variants = [];
-  if (rawBase) variants.push(`${rawBase} official music video`);
+  if (rawBase) {
+    variants.push(`${rawBase} official music video`);
+    variants.push(`${rawBase} MV`);
+    variants.push(`${rawBase} Music Video`);
+    variants.push(`${rawBase} Official MV`);
+    variants.push(`${rawBase} Karaoke`);
+    variants.push(rawBase);
+  }
   if (normBase && normBase !== rawBase.toLowerCase()) {
     variants.push(`${normBase} official music video`);
+    variants.push(`${normBase} MV`);
+    variants.push(`${normBase} official video`);
+    variants.push(normBase);
   }
-  if (normBase) variants.push(`${normBase} official video`);
   return [...new Set(variants)];
 }
 
@@ -407,9 +418,18 @@ function extractInnertubeItems(searchRes) {
 function buildInnertubeQueryVariants(title, artist, customQuery) {
   const q = String(customQuery || '').trim();
   if (q) return [q];
+  const rawBase = `${artist} ${title}`.trim();
+  const normTitle = normalizeText(title);
+  const normArtist = normalizeText(artist);
+  const normBase = `${normArtist} ${normTitle}`.trim();
   const variants = [
     `${artist} ${title} official music video`.trim(),
     `${artist} ${title} MV`.trim(),
+    `${artist} ${title} Music Video`.trim(),
+    `${artist} ${title} Official MV`.trim(),
+    `${artist} ${title} Karaoke`.trim(),
+    rawBase,
+    normBase && normBase !== rawBase.toLowerCase() ? `${normBase} MV` : null,
     `${title} ${artist}`.trim()
   ].filter(Boolean);
   return [...new Set(variants)];
@@ -636,7 +656,14 @@ async function resolveMusicVideo(input, legacyTitle = '', legacyArtist = '') {
   }
 
   if (!best || best.score < CONFIDENCE_THRESHOLD) {
-    if (!customQuery && VIDEO_ID_RE.test(songId)) {
+    let canUseSongIdFallback = !customQuery && VIDEO_ID_RE.test(songId);
+    if (canUseSongIdFallback && Number.isFinite(durationSec) && durationSec > 0 && best && Number.isFinite(best.durationSec) && best.durationSec > 0) {
+      const durDiff = Math.abs(best.durationSec - durationSec);
+      if (durDiff > 15) {
+        canUseSongIdFallback = false;
+      }
+    }
+    if (canUseSongIdFallback) {
       const fallbackResult = {
         found: true,
         videoId: songId,
@@ -850,9 +877,12 @@ async function fetchPlayerFormatsViaYtDlp(videoId, ytDlpRunner) {
     info = await ytDlpRunner(videoId);
   } else {
     const { bin, args } = ytDlpCommand([
+      '--no-config',
       '-J',
       '--no-playlist',
       '--no-warnings',
+      '--extractor-args',
+      'youtube:player_client=android,web_embedded,ios',
       `https://www.youtube.com/watch?v=${videoId}`
     ]);
     info = await new Promise((resolve, reject) => {
@@ -994,7 +1024,7 @@ async function fetchPlayerFormatsViaInnertubeHttp(videoId, fetchImpl) {
     }
   }
   if (bestFormats.length > 0) return bestFormats;
-  throw lastErr || new Error('Failed to resolve video streams');
+  return [];
 }
 
 async function resolveMvVideoStreams(videoId, opts = {}) {
@@ -1045,22 +1075,25 @@ async function resolveMvVideoStreams(videoId, opts = {}) {
         }
 
         const canUseYtDlp = Boolean(opts.ytDlp) || !opts.fetch;
-        if (canUseYtDlp && !hasAdaptiveVideoFormats(collected)) {
+        if (canUseYtDlp && (!hasAdaptiveVideoFormats(collected) || collected.length === 0)) {
           try {
             const ytDlpFormats = await fetchPlayerFormatsViaYtDlp(vid, opts.ytDlp);
             collected = mergeVideoFormats(collected, ytDlpFormats);
           } catch (ytDlpErr) {
-            if (collected.length === 0) {
-              throw lastErr || ytDlpErr;
-            }
+            lastErr = ytDlpErr;
           }
         }
 
         if (collected.length === 0) {
-          throw lastErr || new Error('Failed to resolve video streams');
+          const err = new Error(lastErr?.message || 'Failed to resolve video streams');
+          err.code = 'NO_VIDEO_STREAM';
+          err.status = 404;
+          throw err;
         }
         return collected;
       })();
+      // Attach silent rejection handler to prevent unhandledRejection events while pending is inflight
+      pending.catch(() => {});
       inflightStreamLookups.set(vid, pending);
       pending.finally(() => {
         if (inflightStreamLookups.get(vid) === pending) {

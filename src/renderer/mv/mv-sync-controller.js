@@ -164,6 +164,9 @@
         }
         this.correctDrift();
       }, DRIFT_CHECK_INTERVAL_MS);
+      if (this._driftTimer && typeof this._driftTimer.unref === 'function') {
+        this._driftTimer.unref();
+      }
     }
 
     _stopDriftLoop() {
@@ -304,11 +307,16 @@
       if (!resolved || !resolved.found || !resolved.videoId) {
         this.activeMode = 'song';
         this._emitState();
-        if (resolved?.reason === 'OFFLINE' || resolved?.reason === 'NETWORK_ERROR') {
+        if (resolved?.reason === 'OFFLINE') {
           if (typeof this.onErrorNotice === 'function') {
-            this.onErrorNotice({ code: 'OFFLINE', reason: 'offline', track });
+            this.onErrorNotice({ code: 'OFFLINE', reason: 'offline', track, resolved });
           }
           return;
+        }
+        if (resolved?.reason === 'AUTH_ERROR' || resolved?.reason === 'QUOTA_EXCEEDED' || resolved?.reason === 'NETWORK_ERROR' || resolved?.reason === 'STREAM_RESOLVE_FAILED' || resolved?.reason === 'NO_VIDEO_STREAM') {
+          if (typeof this.onErrorNotice === 'function') {
+            this.onErrorNotice({ code: resolved.reason, reason: resolved.reason, track, resolved });
+          }
         }
         if (typeof this.onCandidates === 'function') {
           this.onCandidates({

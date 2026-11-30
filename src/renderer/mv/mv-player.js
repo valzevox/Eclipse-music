@@ -1112,6 +1112,16 @@
               msg = tr('Music Video player timed out before becoming ready, keeping audio mode');
             } else if (reason === 'offline' || code === 'OFFLINE') {
               msg = tr('Playing offline — MV requires an internet connection');
+            } else if (code === 'AUTH_ERROR' || reason === 'AUTH_ERROR') {
+              msg = tr('Authentication required to access music video stream');
+            } else if (code === 'QUOTA_EXCEEDED' || reason === 'QUOTA_EXCEEDED') {
+              msg = tr('YouTube API quota reached, candidate picker opened');
+            } else if (code === 'STREAM_RESOLVE_FAILED' || reason === 'STREAM_RESOLVE_FAILED') {
+              msg = tr('Could not resolve video stream, switched to audio mode');
+            } else if (code === 'NO_VIDEO_STREAM' || reason === 'NO_VIDEO_STREAM') {
+              msg = tr('No direct video stream found for this video');
+            } else if (code === 'NETWORK_ERROR' || reason === 'NETWORK_ERROR') {
+              msg = tr('Network connection issue while retrieving music video');
             }
             window.showToast(msg, 'info');
           }
@@ -1304,9 +1314,24 @@
         const doFetch = this.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
         if (!doFetch) return { found: false, reason: 'OFFLINE' };
         const resp = await doFetch(url, { headers: this._authHeaders() });
+        if (!resp.ok) {
+          if (resp.status === 401) {
+            return { found: false, reason: 'AUTH_ERROR', status: 401 };
+          }
+          if (resp.status === 403) {
+            return { found: false, reason: 'QUOTA_EXCEEDED', status: 403 };
+          }
+          if (resp.status >= 500) {
+            return { found: false, reason: 'STREAM_RESOLVE_FAILED', status: resp.status };
+          }
+          return { found: false, reason: 'NETWORK_ERROR', status: resp.status };
+        }
         return await resp.json();
-      } catch (_) {
-        return { found: false, reason: 'OFFLINE' };
+      } catch (fetchErr) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return { found: false, reason: 'OFFLINE' };
+        }
+        return { found: false, reason: 'NETWORK_ERROR', error: fetchErr?.message };
       } finally {
         if (this.loadingOverlay) this.loadingOverlay.classList.add('hidden');
       }
@@ -1463,14 +1488,15 @@
       }
     }
 
-    _showCandidatePicker({ candidates = [], track, forceOpen = false, query = '' }) {
-      if (!candidates.length && !forceOpen) {
-        if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
-          window.showToast(tr('No confident MV match found — keeping audio playing'), 'info');
+    _showCandidatePicker({ candidates = [], track, forceOpen = false, query = '', reason = '' }) {
+      if (typeof document === 'undefined') {
+        if (!candidates.length && !forceOpen) {
+          if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+            window.showToast(tr('No confident MV match found — keeping audio playing'), 'info');
+          }
         }
         return;
       }
-      if (typeof document === 'undefined') return;
       let modal = document.getElementById('mv-candidate-picker-modal');
       if (!modal) {
         modal = document.createElement('div');
@@ -1490,6 +1516,8 @@
       header.appendChild(closeBtn);
       modal.appendChild(header);
 
+      const defaultSearchQuery = query || [track?.title, track?.artist || (track?.artists && track.artists[0]?.name)].filter(Boolean).join(' ');
+
       const searchRow = document.createElement('div');
       searchRow.className = 'mv-candidate-search-row';
       const input = document.createElement('input');
@@ -1497,7 +1525,7 @@
       input.id = 'mv-candidate-search-input';
       input.className = 'mv-candidate-search-input';
       input.placeholder = tr('Search MV or Karaoke...');
-      input.value = query || [track?.title, track?.artist || (track?.artists && track.artists[0]?.name)].filter(Boolean).join(' ');
+      input.value = defaultSearchQuery;
       const searchBtn = document.createElement('button');
       searchBtn.type = 'button';
       searchBtn.id = 'mv-candidate-search-submit';
@@ -1532,6 +1560,9 @@
 
       this._renderCandidateList(candidates, track);
       modal.classList.remove('hidden');
+      setTimeout(() => {
+        try { input.focus(); input.select(); } catch (_) {}
+      }, 50);
     }
   }
 
