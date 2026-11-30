@@ -42,7 +42,8 @@ class NetworkDiagnostics {
       playback: 0,
       prefetch: 0,
       backgroundDownload: 0,
-      artwork: 0
+      artwork: 0,
+      mvUpgrade: 0
     };
 
     this.imageCache = {

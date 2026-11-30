@@ -2414,7 +2414,7 @@ async function prefetchTrack(trackUrl, trackId, platform) {
         isLocal: false,
         streamUrl,
         isHls,
-        proxyUrl: `http://127.0.0.1:${getActiveServerPort()}/api/audio-proxy?url=${encodeURIComponent(streamUrl)}`
+        proxyUrl: `http://127.0.0.1:${getActiveServerPort()}/api/audio-proxy?url=${encodeURIComponent(streamUrl)}&token=${encodeURIComponent(SERVER_TOKEN)}`
       };
       cacheSet(streamUrlCache, cacheKey, { timestamp: Date.now(), data });
       if (cleanId) cacheSet(streamUrlCache, cleanId + '_' + quality, { timestamp: Date.now(), data });
@@ -3653,7 +3653,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     const inflightUrl = await streamInfoInflight.get(cacheKey).catch(() => null);
     if (inflightUrl) {
       const isHls = inflightUrl.includes('.m3u8');
-      const proxyUrl = `http://127.0.0.1:${getActiveServerPort()}/api/audio-proxy?url=${encodeURIComponent(inflightUrl)}`;
+      const proxyUrl = `http://127.0.0.1:${getActiveServerPort()}/api/audio-proxy?url=${encodeURIComponent(inflightUrl)}&token=${encodeURIComponent(SERVER_TOKEN)}`;
       const data = { success: true, isLocal: false, streamUrl: inflightUrl, isHls, proxyUrl };
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(data));
@@ -3698,7 +3698,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
         return res.end(JSON.stringify({ success: true, streamUrl: url, shareWebUrl }));
       }
       const isHls = url.includes('.m3u8');
-      const proxyUrl = `http://127.0.0.1:${getActiveServerPort()}/api/audio-proxy?url=${encodeURIComponent(url)}`;
+      const proxyUrl = `http://127.0.0.1:${getActiveServerPort()}/api/audio-proxy?url=${encodeURIComponent(url)}&token=${encodeURIComponent(SERVER_TOKEN)}`;
       if (!resolutionMeta.mimeType) {
         try {
           const uObj = new URL(url);
@@ -4142,7 +4142,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   }
 
   const isHls = streamUrl.includes('.m3u8');
-  const proxyUrl = `http://127.0.0.1:${getActiveServerPort()}/api/audio-proxy?url=${encodeURIComponent(streamUrl)}`;
+  const proxyUrl = `http://127.0.0.1:${getActiveServerPort()}/api/audio-proxy?url=${encodeURIComponent(streamUrl)}&token=${encodeURIComponent(SERVER_TOKEN)}`;
   const data = {
     success: true,
     isLocal: false,
@@ -5518,12 +5518,14 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
       bufferedChunks.length = 0;
       bufferedBytes = 0;
     }
+    const isUpgradeReq = (options && options.isUpgrade) || /[?&]upgrade=1(?:&|$)/.test(req.url || '');
+    const reqCategory = req.headers['x-eclipse-prefetch'] ? 'prefetch' : (isUpgradeReq ? 'mvUpgrade' : 'playback');
     networkDiagnostics.recordProxyRequest({
       cacheHit: false,
       upstreamStatus: hadRange ? 206 : 200,
       ttfbMs: Date.now() - proxyStartMs,
       bytes: totalStreamed,
-      category: req.headers['x-eclipse-prefetch'] ? 'prefetch' : 'playback'
+      category: reqCategory
     });
     if (!res.writableEnded) res.end();
   } catch (e) {
@@ -5601,7 +5603,8 @@ async function handleAudioProxy(req, res, targetUrl, redirectsLeft = 5, origUrl 
     // Check generalized seek-aware range cache (supports any contained finite range or complete tail)
     const rangeHdr = forward['range'] || '';
     const proxyStartMs = Date.now();
-    const reqCategory = req.headers['x-eclipse-prefetch'] ? 'prefetch' : 'playback';
+    const isUpgradeReq = (options && options.isUpgrade) || /[?&]upgrade=1(?:&|$)/.test(req.url || '');
+    const reqCategory = req.headers['x-eclipse-prefetch'] ? 'prefetch' : (isUpgradeReq ? 'mvUpgrade' : 'playback');
     const parsedReqRangeForPriority = parseRangeHeader(rangeHdr);
     const isSeekReq = Boolean(parsedReqRangeForPriority && parsedReqRangeForPriority.start > 0);
     const proxyPriority = reqCategory === 'prefetch'
@@ -8054,7 +8057,9 @@ const TOKEN_PROTECTED_ROUTES = new Set([
   '/api/ytm/mv/invalidate',
   '/api/track-source',
   '/api/track-source/block',
-  '/api/track-source/reset'
+  '/api/track-source/reset',
+  '/api/audio-proxy',
+  '/proxy'
 ]);
 
 function getServerToken() {
@@ -11410,18 +11415,19 @@ const server = http.createServer(async (req, res) => {
   if (parsedUrl.pathname === '/api/ytm/mv-stream' && req.method === 'GET') {
     const videoId = (parsedUrl.query.videoId || '').toString().trim();
     const quality = (parsedUrl.query.quality || '720p').toString().trim();
+    const forceRefresh = parsedUrl.query.forceRefresh === '1' || parsedUrl.query.forceRefresh === 'true';
     if (!ytmMv.VIDEO_ID_RE.test(videoId)) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ success: false, error: 'Invalid videoId' }));
     }
     try {
-      const resolved = await ytmMv.resolveMvVideoStreams(videoId, { quality });
+      const resolved = await ytmMv.resolveMvVideoStreams(videoId, { quality, forceRefresh });
       const { selected, availableQualities } = resolved;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({
         success: true,
         videoId: resolved.videoId,
-        streamUrl: '/proxy?url=' + encodeURIComponent(selected.url),
+        streamUrl: '/proxy?url=' + encodeURIComponent(selected.url) + '&token=' + encodeURIComponent(SERVER_TOKEN),
         mimeType: selected.mimeType,
         qualityLabel: selected.qualityLabel,
         height: selected.height,
@@ -12090,7 +12096,7 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
       if (directUrl) {
         const addr = server.address();
         const curPort = (addr && typeof addr === 'object' && addr.port) ? addr.port : PORT;
-        const proxyUrl = 'http://127.0.0.1:' + curPort + '/api/audio-proxy?url=' + encodeURIComponent(directUrl);
+        const proxyUrl = 'http://127.0.0.1:' + curPort + '/api/audio-proxy?url=' + encodeURIComponent(directUrl) + '&token=' + encodeURIComponent(SERVER_TOKEN);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ success: true, resolvedId: vid, url: proxyUrl, rawUrl: directUrl }));
       }

@@ -655,7 +655,7 @@ test('Phase MV-Direct-Server: GET /api/ytm/mv-stream validates videoId and retur
       assert.equal(ok.status, 200);
       assert.equal(ok.json.success, true);
       assert.equal(ok.json.videoId, 'dQw4w9WgXcQ');
-      assert.equal(ok.json.streamUrl, '/proxy?url=' + encodeURIComponent('https://rr1---sn.googlevideo.com/videoplayback?itag=136'));
+      assert.equal(ok.json.streamUrl, '/proxy?url=' + encodeURIComponent('https://rr1---sn.googlevideo.com/videoplayback?itag=136') + '&token=' + encodeURIComponent(token));
       assert.equal(ok.json.qualityLabel, '720p');
       assert.deepEqual(ok.json.availableQualities, ['auto', '1080p', '720p', '480p', '360p']);
     } finally {

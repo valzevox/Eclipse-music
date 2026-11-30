@@ -59,6 +59,14 @@
       this._loadGen = 0;
       this._listeners = new Map();
       this._videoUnsubs = [];
+      this._preloadAbort = null;
+      this._watchdogTimer = null;
+      this._rvfcId = null;
+      this._lastFrameCount = 0;
+      this._lastFrameProgressMs = 0;
+      this._watchdogGraceUntilMs = 0;
+      this._stallRecoveryAttempted = false;
+      this._isRecovering = false;
     }
 
     on(event, handler) {
@@ -91,6 +99,10 @@
     }
 
     _cleanupPreload() {
+      if (this._preloadAbort) {
+        try { this._preloadAbort.abort(); } catch (_) {}
+        this._preloadAbort = null;
+      }
       if (this._preloadCleanup) {
         try { this._preloadCleanup(); } catch (_) {}
         this._preloadCleanup = null;
@@ -109,7 +121,95 @@
       }
     }
 
+    _stopWatchdog() {
+      if (this._watchdogTimer) {
+        clearInterval(this._watchdogTimer);
+        this._watchdogTimer = null;
+      }
+      if (this._rvfcId !== null && this.video && typeof this.video.cancelVideoFrameCallback === 'function') {
+        try { this.video.cancelVideoFrameCallback(this._rvfcId); } catch (_) {}
+      }
+      this._rvfcId = null;
+    }
+
+    _startWatchdog(video) {
+      this._stopWatchdog();
+      if (!video || this._disposed) return;
+      const now = Date.now();
+      this._watchdogGraceUntilMs = now + 3500;
+      this._lastFrameProgressMs = now;
+      this._lastFrameCount = typeof video.getVideoPlaybackQuality === 'function'
+        ? (video.getVideoPlaybackQuality()?.totalVideoFrames || 0)
+        : 0;
+
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        const onFrame = () => {
+          if (this._disposed || this.video !== video) return;
+          this._lastFrameProgressMs = Date.now();
+          this._rvfcId = video.requestVideoFrameCallback(onFrame);
+        };
+        this._rvfcId = video.requestVideoFrameCallback(onFrame);
+      }
+
+      this._watchdogTimer = setInterval(() => {
+        if (this._disposed || this.video !== video) {
+          this._stopWatchdog();
+          return;
+        }
+        const t = Date.now();
+        if (t < this._watchdogGraceUntilMs || this._isRecovering || this.state !== 'PLAYING' || video.paused) {
+          this._lastFrameProgressMs = t;
+          return;
+        }
+        if (typeof video.getVideoPlaybackQuality === 'function') {
+          const curFrames = video.getVideoPlaybackQuality()?.totalVideoFrames || 0;
+          if (curFrames > this._lastFrameCount) {
+            this._lastFrameCount = curFrames;
+            this._lastFrameProgressMs = t;
+            return;
+          }
+        }
+        if (t - this._lastFrameProgressMs >= 4500) {
+          this._handleDecoderStall(video);
+        }
+      }, 1000);
+      if (this._watchdogTimer && typeof this._watchdogTimer.unref === 'function') {
+        this._watchdogTimer.unref();
+      }
+    }
+
+    async _handleDecoderStall(video) {
+      if (this._disposed || this._isRecovering || this.video !== video) return;
+      if (this._stallRecoveryAttempted) {
+        this._stopWatchdog();
+        this.state = 'ERROR';
+        this._emit('error', 'DECODER_STALL_RECOVERY_FAILED');
+        return;
+      }
+      this._stallRecoveryAttempted = true;
+      this._isRecovering = true;
+      this._emit('recoveryState', true);
+      const gen = this._loadGen;
+      const targetSec = this.getTargetTime ? this.getTargetTime() : this.getPosition();
+      try {
+        const info = await this._fetchStreamInfo(this.currentVideoId, this.quality, { forceRefresh: true });
+        if (this._disposed || gen !== this._loadGen) return;
+        this._applySourceAndSeek(video, info.fullUrl, targetSec, true);
+        this._watchdogGraceUntilMs = Date.now() + 3500;
+        this._lastFrameProgressMs = Date.now();
+      } catch (err) {
+        if (this._disposed || gen !== this._loadGen) return;
+        this._stopWatchdog();
+        this.state = 'ERROR';
+        this._emit('error', err?.message || 'DECODER_STALL_RECOVERY_FAILED');
+      } finally {
+        this._isRecovering = false;
+        this._emit('recoveryState', false);
+      }
+    }
+
     _destroyCurrentPlayer() {
+      this._stopWatchdog();
       this._cleanupPreload();
       this._clearVideoListeners();
       this._ready = false;
@@ -209,14 +309,17 @@
       return video;
     }
 
-    async _fetchStreamInfo(videoId, quality) {
+    async _fetchStreamInfo(videoId, quality, opts = {}) {
       if (typeof this.fetchImpl !== 'function') {
         throw new Error('FETCH_UNAVAILABLE');
       }
       const q = normalizeQuality(quality || this.quality);
-      const url = `${this.apiBase}/api/ytm/mv-stream?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(q)}`;
+      let url = `${this.apiBase}/api/ytm/mv-stream?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(q)}`;
+      if (opts && opts.forceRefresh) url += '&forceRefresh=1';
       const headers = this.apiToken ? { 'X-Eclipse-Token': this.apiToken } : {};
-      const resp = await this.fetchImpl(url, { headers });
+      const fetchOpts = { headers };
+      if (opts && opts.signal) fetchOpts.signal = opts.signal;
+      const resp = await this.fetchImpl(url, fetchOpts);
       if (!resp || !resp.ok) {
         throw new Error(`MV_STREAM_HTTP_${resp?.status || 0}`);
       }
@@ -258,6 +361,7 @@
         video.addEventListener('loadedmetadata', onMeta);
       }
 
+      this._startWatchdog(video);
       video.src = fullUrl;
       if (typeof video.load === 'function') {
         video.load();
@@ -343,9 +447,10 @@
     }
 
     async _preloadAndUpgrade(videoId, targetQuality, gen, currentUrl) {
+      this._preloadAbort = typeof AbortController === 'function' ? new AbortController() : null;
       let info;
       try {
-        info = await this._fetchStreamInfo(videoId, targetQuality);
+        info = await this._fetchStreamInfo(videoId, targetQuality, this._preloadAbort ? { signal: this._preloadAbort.signal } : {});
       } catch (_) {
         return;
       }
@@ -476,7 +581,8 @@
         bgVideo.addEventListener('error', onError);
       }
 
-      bgVideo.src = info.fullUrl;
+      const upgradeUrl = info.fullUrl.includes('?') ? `${info.fullUrl}&upgrade=1` : `${info.fullUrl}?upgrade=1`;
+      bgVideo.src = upgradeUrl;
       if (typeof bgVideo.load === 'function') {
         bgVideo.load();
       }

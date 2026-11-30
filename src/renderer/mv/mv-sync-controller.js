@@ -33,6 +33,7 @@
       this._visible = true;
       this._endedHandledGen = -1;
       this._disposed = false;
+      this._isRecovering = false;
 
       if (this.audioElement) {
         this._attachAudioListeners();
@@ -194,7 +195,7 @@
     }
 
     correctDrift() {
-      if (this._disposed || !this._visible || this.activeMode !== 'video' || !this.engine || !this.audioElement) {
+      if (this._disposed || !this._visible || this._isRecovering || this.activeMode !== 'video' || !this.engine || !this.audioElement) {
         return;
       }
       if (this.audioElement.paused) {
@@ -346,7 +347,12 @@
         }));
         unsubs.push(this.engine.on('error', (code) => {
           if (this._disposed || gen !== this.generation) return;
+          this._isRecovering = false;
           this._handleEngineError(code, track, resolved);
+        }));
+        unsubs.push(this.engine.on('recoveryState', (recovering) => {
+          if (this._disposed || gen !== this.generation) return;
+          this._isRecovering = Boolean(recovering);
         }));
         unsubs.push(this.engine.on('autoplayBlocked', () => {
           if (this._disposed || gen !== this.generation) return;

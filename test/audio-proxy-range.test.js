@@ -702,3 +702,131 @@ test('Audio Proxy P1-1 (8): wrong byte count on ?range= 200 and seek offset reje
     upstreamServer.close();
   }
 });
+
+test('Audio Proxy & /proxy Route Auth: missing/invalid token returns 403; valid token allows GET, HEAD, Range 206, redirects, and enforces SSRF', async () => {
+  const payload = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  const upstreamServer = http.createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { Location: '/media.mp4' });
+      return res.end();
+    }
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Type': 'video/mp4',
+        'Content-Length': String(payload.length),
+        'Accept-Ranges': 'bytes'
+      });
+      return res.end();
+    }
+    const range = req.headers['range'];
+    if (range) {
+      const m = /^bytes=(\d+)-(\d*)$/i.exec(range);
+      if (m) {
+        const s = Number(m[1]);
+        const e = m[2] !== '' ? Math.min(Number(m[2]), payload.length - 1) : payload.length - 1;
+        const slice = payload.subarray(s, e + 1);
+        res.writeHead(206, {
+          'Content-Type': 'video/mp4',
+          'Content-Range': `bytes ${s}-${e}/${payload.length}`,
+          'Content-Length': String(slice.length),
+          'Accept-Ranges': 'bytes'
+        });
+        return res.end(slice);
+      }
+    }
+    res.writeHead(200, {
+      'Content-Type': 'video/mp4',
+      'Content-Length': String(payload.length),
+      'Accept-Ranges': 'bytes'
+    });
+    res.end(payload);
+  });
+
+  await new Promise(r => upstreamServer.listen(0, '127.0.0.1', r));
+  const upPort = upstreamServer.address().port;
+
+  const { startServer, stopServer, getServerToken } = require('../src/server/server.js');
+  const port = await startServer(0);
+  const token = getServerToken();
+  const base = `http://127.0.0.1:${port}`;
+  const validTarget = `http://127.0.0.1:${upPort}/media.mp4`;
+
+  try {
+    // 1. Missing token -> 403 on both /api/audio-proxy and /proxy
+    const noTokAudio = await fetch(`${base}/api/audio-proxy?url=${encodeURIComponent(validTarget)}`);
+    assert.strictEqual(noTokAudio.status, 403);
+    const noTokVideo = await fetch(`${base}/proxy?url=${encodeURIComponent(validTarget)}`);
+    assert.strictEqual(noTokVideo.status, 403);
+
+    // 2. Invalid token -> 403
+    const badTokAudio = await fetch(`${base}/api/audio-proxy?url=${encodeURIComponent(validTarget)}&token=invalid_token_123`);
+    assert.strictEqual(badTokAudio.status, 403);
+    const badTokVideo = await fetch(`${base}/proxy?url=${encodeURIComponent(validTarget)}&token=invalid_token_123`);
+    assert.strictEqual(badTokVideo.status, 403);
+
+    // 3. Valid token via query param -> SSRF guard still blocks loopback/private targets with 403
+    const ssrfRes = await fetch(`${base}/proxy?url=${encodeURIComponent(validTarget)}&token=${encodeURIComponent(token)}`);
+    assert.strictEqual(ssrfRes.status, 403);
+
+    // 4. Valid token via X-Eclipse-Token header -> SSRF guard still blocks private IP with 403
+    const ssrfHeaderRes = await fetch(`${base}/api/audio-proxy?url=${encodeURIComponent('http://10.0.0.1/media.mp4')}`, {
+      headers: { 'X-Eclipse-Token': token }
+    });
+    assert.strictEqual(ssrfHeaderRes.status, 403);
+
+    // 5. Valid token allows GET, HEAD, Range 206, and upstream redirect when not blocked by SSRF
+    const { handleAudioProxy } = require('../src/server/server.js');
+    const customPinLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+    const customHttpClient = {
+      request: (targetUrl, requestOpts, callback) => {
+        const parsedTarget = new URL(targetUrl);
+        return http.request({
+          ...requestOpts,
+          host: '127.0.0.1',
+          port: upPort,
+          path: parsedTarget.pathname + parsedTarget.search
+        }, callback);
+      }
+    };
+    const runWithPin = async (urlStr, method = 'GET', rangeHdr = null) => {
+      const mockReq = new stream.PassThrough();
+      mockReq.method = method;
+      mockReq.headers = rangeHdr ? { range: rangeHdr } : {};
+      mockReq.end();
+      let statusCode = 0;
+      let headers = {};
+      const chunks = [];
+      const mockRes = new stream.PassThrough();
+      mockRes.writeHead = (st, hdrs) => { statusCode = st; headers = hdrs; };
+      mockRes.on('data', (c) => chunks.push(c));
+      const done = new Promise((resolve) => {
+        mockRes.on('finish', resolve);
+        mockRes.on('end', resolve);
+        mockRes.on('close', resolve);
+      });
+      await handleAudioProxy(mockReq, mockRes, urlStr, 5, null, { lookup: customPinLookup, httpClient: customHttpClient });
+      await done;
+      return { statusCode, headers, body: Buffer.concat(chunks) };
+    };
+
+    const getRes = await runWithPin(`http://cdn.example.com:${upPort}/media.mp4`, 'GET');
+    assert.strictEqual(getRes.statusCode, 200);
+    assert.ok(getRes.body.equals(payload));
+
+    const headRes = await runWithPin(`http://cdn.example.com:${upPort}/media.mp4`, 'HEAD');
+    assert.strictEqual(headRes.statusCode, 200);
+    assert.strictEqual(headRes.headers['content-length'] || headRes.headers['Content-Length'], String(payload.length));
+    assert.strictEqual(headRes.body.length, 0);
+
+    const rangeRes = await runWithPin(`http://cdn.example.com:${upPort}/media.mp4`, 'GET', 'bytes=5-14');
+    assert.strictEqual(rangeRes.statusCode, 206);
+    assert.ok(rangeRes.body.equals(payload.subarray(5, 15)));
+
+    const redirRes = await runWithPin(`http://cdn.example.com:${upPort}/redirect`, 'GET');
+    assert.strictEqual(redirRes.statusCode, 200);
+    assert.ok(redirRes.body.equals(payload));
+  } finally {
+    await stopServer();
+    upstreamServer.close();
+  }
+});

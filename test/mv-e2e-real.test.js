@@ -140,6 +140,7 @@ test('MV Real E2E: Search MV by track title + artist, resolve real stream format
       assert.equal(apiRes.status, 200);
       assert.equal(apiRes.json.success, true);
       assert.ok(apiRes.json.streamUrl.startsWith('/proxy?url='));
+      assert.ok(apiRes.json.streamUrl.includes('&token=' + encodeURIComponent(token)));
     } finally {
       ytmMv.resolveMvVideoStreams = origResolve;
     }

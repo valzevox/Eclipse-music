@@ -1041,7 +1041,7 @@ async function resolveMvVideoStreams(videoId, opts = {}) {
 
   let formats = !forceRefresh ? getCachedStreamFormats(vid) : null;
   if (!formats) {
-    let pending = inflightStreamLookups.get(vid);
+    let pending = !forceRefresh ? inflightStreamLookups.get(vid) : null;
     if (!pending) {
       pending = (async () => {
         let collected = [];

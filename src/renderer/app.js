@@ -5104,7 +5104,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
       if (retryStage === 0 && currentSrc && !currentSrc.includes('/api/audio-proxy') && !currentSrc.includes('127.0.0.1')) {
         cur._errorRetryStage = 1;
-        const proxied = `http://127.0.0.1:${state.serverPort}/api/audio-proxy?url=${encodeURIComponent(currentSrc)}`;
+        const token = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
+        const proxied = `http://127.0.0.1:${state.serverPort}/api/audio-proxy?url=${encodeURIComponent(currentSrc)}&token=${encodeURIComponent(token)}`;
         el.nativeAudio.src = proxied;
         playSmooth();
         return;
@@ -12261,7 +12262,8 @@ function bindCoverHoldZoom(wrapEl) {
         let fetchUrl = audioSourceUrl;
         const isLoopback = fetchUrl.startsWith('http://127.0.0.1') || fetchUrl.startsWith('http://localhost');
         if (!isLoopback) {
-          fetchUrl = `http://127.0.0.1:${state.serverPort}/api/audio-proxy?url=${encodeURIComponent(audioSourceUrl)}`;
+          const token = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
+          fetchUrl = `http://127.0.0.1:${state.serverPort}/api/audio-proxy?url=${encodeURIComponent(audioSourceUrl)}&token=${encodeURIComponent(token)}`;
         }
 
         const resFile = await fetch(fetchUrl, { signal: downloadAbort.signal });
