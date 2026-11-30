@@ -10,6 +10,9 @@ on:
         description: 'Expected SemVer (e.g. 1.5.2)'
         required: true
 
+permissions:
+  contents: write
+
 jobs:
   preflight-and-ubuntu-tests:
     runs-on: ubuntu-latest
@@ -116,11 +119,28 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Ensure zip utility installed
+        run: which zip || (sudo apt-get update && sudo apt-get install -y zip)
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Build extension
+        run: npm run build:extension
+
+      - name: Verify extension artifact
+        run: |
+          if [ ! -s "dist/extension/eclipse-connect.zip" ]; then
+            echo "ERROR: dist/extension/eclipse-connect.zip missing or empty"
+            exit 1
+          fi
+
       - name: Build Linux AppImage & tar.gz
         run: npx electron-builder --linux AppImage tar.gz --x64 --publish never
+
+      - name: Smoke check Linux bundle resources
+        run: |
+          tar -tzf dist/eclipse-${{ inputs.version }}-linux-x64.tar.gz | grep "resources/extension/eclipse-connect.zip" || (echo "ERROR: missing extension zip in linux bundle" && exit 1)
 
       - name: Generate Linux provenance
         run: node scripts/generate-provenance.js --commit "${{ inputs.commit_sha }}" --run-id "${{ github.run_id }}" --runner-os "${{ runner.os }}" --out dist/linux-provenance.json
@@ -154,8 +174,23 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Build extension
+        run: npm run build:extension
+
+      - name: Verify extension artifact
+        run: |
+          if [ ! -s "dist/extension/eclipse-connect.zip" ]; then
+            echo "ERROR: dist/extension/eclipse-connect.zip missing or empty"
+            exit 1
+          fi
+
       - name: Build macOS DMG (arm64 + x64) & ZIP
         run: npx electron-builder --mac dmg zip --x64 --arm64 --publish never
+
+      - name: Smoke check macOS bundle resources
+        run: |
+          unzip -l "dist/Eclipse-${{ inputs.version }}-mac-arm64.zip" | grep "Resources/extension/eclipse-connect.zip" || (echo "ERROR: missing extension zip in mac arm64 zip" && exit 1)
+          unzip -l "dist/Eclipse-${{ inputs.version }}-mac-x64.zip" | grep "Resources/extension/eclipse-connect.zip" || (echo "ERROR: missing extension zip in mac x64 zip" && exit 1)
 
       - name: Generate macOS provenance
         run: node scripts/generate-provenance.js --commit "${{ inputs.commit_sha }}" --run-id "${{ github.run_id }}" --runner-os "${{ runner.os }}" --out dist/macos-provenance.json
@@ -219,3 +254,53 @@ jobs:
             dist/latest.yml
             dist/release-provenance.json
           if-no-files-found: error
+
+      - name: Publish all release assets to GitHub Release v${{ inputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ inputs.version }}"
+          echo "Publishing assets to GitHub Release $TAG..."
+          
+          # Upload binaries, zips, blockmaps, provenance (excluding latest.yml initially)
+          ASSET_FILES=$(find dist -maxdepth 1 -type f ! -name "latest.yml" ! -name ".*")
+          for file in $ASSET_FILES; do
+            echo "Uploading $file..."
+            gh release upload "$TAG" "$file" --clobber
+          done
+          
+          # Upload latest.yml last to guarantee manifest points to present assets
+          echo "Uploading dist/latest.yml..."
+          gh release upload "$TAG" "dist/latest.yml" --clobber
+
+      - name: Verify GitHub Release assets completeness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ inputs.version }}"
+          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          echo "Release $TAG assets:"
+          echo "$ASSETS"
+          
+          REQUIRED_PATTERNS=(
+            "eclipse-${{ inputs.version }}-win-x64.exe"
+            "eclipse-${{ inputs.version }}-win-ia32.exe"
+            "eclipse-${{ inputs.version }}-win.exe"
+            "eclipse-${{ inputs.version }}-win-x64.zip"
+            "Eclipse-${{ inputs.version }}-mac-arm64.dmg"
+            "Eclipse-${{ inputs.version }}-mac-x64.dmg"
+            "Eclipse-${{ inputs.version }}-mac-arm64.zip"
+            "Eclipse-${{ inputs.version }}-mac-x64.zip"
+            "eclipse-${{ inputs.version }}-linux-x64.AppImage"
+            "eclipse-${{ inputs.version }}-linux-x64.tar.gz"
+            "latest.yml"
+          )
+          
+          for pattern in "${REQUIRED_PATTERNS[@]}"; do
+            if ! echo "$ASSETS" | grep -F -q "$pattern"; then
+              echo "ERROR: Missing required asset pattern: $pattern"
+              exit 1
+            fi
+            echo "Found asset: $pattern"
+          done
+          echo "All cross-platform release assets verified successfully!"
