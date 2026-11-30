@@ -1046,8 +1046,15 @@ async function resolveMvVideoStreams(videoId, opts = {}) {
     const lookupVersion = (streamLookupVersionByVid.get(vid) || 0) + 1;
     streamLookupVersionByVid.set(vid, lookupVersion);
 
+    // If forceRefresh, clear any existing inflight normal lookup so future requests won't join stale work
+    if (forceRefresh) {
+      inflightStreamLookups.delete(vid);
+    }
+
     let pending = !forceRefresh ? inflightStreamLookups.get(vid) : null;
+    let ownLookup = false;
     if (!pending) {
+      ownLookup = true;
       pending = (async () => {
         let collected = [];
         let lastErr = null;
@@ -1111,6 +1118,12 @@ async function resolveMvVideoStreams(videoId, opts = {}) {
     formats = await pending;
     if (streamLookupVersionByVid.get(vid) === lookupVersion) {
       setCachedStreamFormats(vid, formats, STREAM_CACHE_TTL_MS);
+    } else {
+      // If our lookup version is older than a newer forceRefresh that completed, use the freshly cached formats instead of stale collected ones
+      const fresherCached = getCachedStreamFormats(vid);
+      if (fresherCached && fresherCached.length > 0) {
+        formats = fresherCached;
+      }
     }
   }
 

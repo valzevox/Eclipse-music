@@ -926,28 +926,37 @@ test('P1-E: resolveMvVideoStreams forceRefresh concurrency maintains generation 
     return { ok: true, status: 200, json: async () => formatsFast };
   };
 
-  // 1. Start slower normal lookup
+  // 1. Start slower normal lookup (A)
   const pSlow = ytmMv.resolveMvVideoStreams('raceVid1234', {
     quality: '720p',
     fetch: async () => mockFetch('https://example.com/slow')
   });
 
-  // 2. Start faster forceRefresh lookup
+  // 2. Start faster forceRefresh lookup (B)
   const pFast = ytmMv.resolveMvVideoStreams('raceVid1234', {
     quality: '1080p',
     forceRefresh: true,
     fetch: async () => mockFetch('https://example.com/fresh')
   });
 
+  // 3. Start normal lookup (C) while A is still pending -> C must NOT join A's stale promise
+  const pNormalC = ytmMv.resolveMvVideoStreams('raceVid1234', {
+    quality: '1080p',
+    fetch: async () => mockFetch('https://example.com/fresh')
+  });
+
   const resFast = await pFast;
   assert.equal(resFast.selected.url, 'https://cdn.example/fresh-1080.mp4');
 
-  // Now resolve slower lookup
+  const resNormalC = await pNormalC;
+  assert.equal(resNormalC.selected.url, 'https://cdn.example/fresh-1080.mp4');
+
+  // Now resolve slower lookup A -> A gets fresher cached formats instead of overwriting cache
   normalFetchResolve();
   const resSlow = await pSlow;
-  assert.equal(resSlow.selected.url, 'https://cdn.example/slow-720.mp4');
+  assert.equal(resSlow.selected.url, 'https://cdn.example/fresh-720.mp4');
 
-  // Verify cached entry is the fresh lookup (from forceRefresh), NOT overwritten by slower lookup
+  // Verify cached entry is still the fresh lookup (from forceRefresh B), NOT overwritten by slower lookup A
   const cached = await ytmMv.resolveMvVideoStreams('raceVid1234', { quality: '1080p' });
   assert.equal(cached.selected.url, 'https://cdn.example/fresh-1080.mp4');
 

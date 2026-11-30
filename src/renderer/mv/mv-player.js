@@ -61,12 +61,15 @@
       this._videoUnsubs = [];
       this._preloadAbort = null;
       this._watchdogTimer = null;
+      this._watchdogVideo = null;
       this._rvfcId = null;
       this._lastFrameCount = 0;
       this._lastFrameProgressMs = 0;
       this._watchdogGraceUntilMs = 0;
       this._stallRecoveryAttempted = false;
       this._isRecovering = false;
+      this._recoveryGen = 0;
+      this._recoveryTimeoutTimer = null;
     }
 
     on(event, handler) {
@@ -126,15 +129,24 @@
         clearInterval(this._watchdogTimer);
         this._watchdogTimer = null;
       }
-      if (this._rvfcId !== null && this.video && typeof this.video.cancelVideoFrameCallback === 'function') {
-        try { this.video.cancelVideoFrameCallback(this._rvfcId); } catch (_) {}
+      if (this._rvfcId !== null && this._watchdogVideo && typeof this._watchdogVideo.cancelVideoFrameCallback === 'function') {
+        try { this._watchdogVideo.cancelVideoFrameCallback(this._rvfcId); } catch (_) {}
       }
       this._rvfcId = null;
+      this._watchdogVideo = null;
     }
 
-    _startWatchdog(video, { isRecovery = false } = {}) {
+    _clearRecoveryTimeout() {
+      if (this._recoveryTimeoutTimer) {
+        clearTimeout(this._recoveryTimeoutTimer);
+        this._recoveryTimeoutTimer = null;
+      }
+    }
+
+    _startWatchdog(video, { isRecovery = false, recoveryToken = null } = {}) {
       this._stopWatchdog();
       if (!video || this._disposed) return;
+      this._watchdogVideo = video;
       const now = Date.now();
       this._watchdogGraceUntilMs = Math.max(this._watchdogGraceUntilMs, now + 3500);
       this._lastFrameProgressMs = now;
@@ -143,28 +155,56 @@
         : 0;
 
       let recoveryUnlocked = !isRecovery;
-      const unlockRecovery = () => {
-        if (!recoveryUnlocked) {
+      let hasReceivedFrame = false;
+
+      const tryUnlockRecovery = () => {
+        if (recoveryUnlocked || !this._isRecovering) return;
+        if (recoveryToken !== null && recoveryToken !== this._recoveryGen) return;
+        const isPlayingState = this.state === 'PLAYING' || Boolean(video && !video.paused);
+        if (isPlayingState && hasReceivedFrame) {
           recoveryUnlocked = true;
+          this._clearRecoveryTimeout();
+          this._isRecovering = false;
+          this._emit('recoveryState', false);
+        }
+      };
+
+      if (isRecovery) {
+        this._clearRecoveryTimeout();
+        this._recoveryTimeoutTimer = setTimeout(() => {
+          if (this._disposed || (recoveryToken !== null && recoveryToken !== this._recoveryGen)) return;
           if (this._isRecovering) {
             this._isRecovering = false;
             this._emit('recoveryState', false);
+            if (this._stallRecoveryAttempted) {
+              this._stopWatchdog();
+              this.state = 'ERROR';
+              this._emit('error', 'DECODER_STALL_RECOVERY_FAILED');
+            }
           }
+        }, 8000);
+        if (this._recoveryTimeoutTimer && typeof this._recoveryTimeoutTimer.unref === 'function') {
+          this._recoveryTimeoutTimer.unref();
         }
+      }
+
+      const onFrameProgress = () => {
+        hasReceivedFrame = true;
+        this._lastFrameProgressMs = Date.now();
+        tryUnlockRecovery();
       };
 
       if (typeof video.requestVideoFrameCallback === 'function') {
         const onFrame = () => {
-          if (this._disposed || this.video !== video) return;
-          this._lastFrameProgressMs = Date.now();
-          unlockRecovery();
+          if (this._disposed || this._watchdogVideo !== video) return;
+          onFrameProgress();
           this._rvfcId = video.requestVideoFrameCallback(onFrame);
         };
         this._rvfcId = video.requestVideoFrameCallback(onFrame);
       }
 
       this._watchdogTimer = setInterval(() => {
-        if (this._disposed || this.video !== video) {
+        if (this._disposed || this._watchdogVideo !== video || this.video !== video) {
           this._stopWatchdog();
           return;
         }
@@ -184,8 +224,7 @@
           const curFrames = video.getVideoPlaybackQuality()?.totalVideoFrames || 0;
           if (curFrames > this._lastFrameCount) {
             this._lastFrameCount = curFrames;
-            this._lastFrameProgressMs = t;
-            unlockRecovery();
+            onFrameProgress();
             return;
           }
         }
@@ -208,22 +247,27 @@
       }
       this._stallRecoveryAttempted = true;
       this._isRecovering = true;
+      const currentRecoveryToken = ++this._recoveryGen;
       this._emit('recoveryState', true);
       const gen = this._loadGen;
       const targetSec = this.getTargetTime ? this.getTargetTime() : this.getPosition();
       try {
         const info = await this._fetchStreamInfo(this.currentVideoId, this.quality, { forceRefresh: true });
-        if (this._disposed || gen !== this._loadGen) {
-          this._isRecovering = false;
-          this._emit('recoveryState', false);
+        if (this._disposed || gen !== this._loadGen || currentRecoveryToken !== this._recoveryGen) {
+          if (currentRecoveryToken === this._recoveryGen) {
+            this._clearRecoveryTimeout();
+            this._isRecovering = false;
+            this._emit('recoveryState', false);
+          }
           return;
         }
-        this._applySourceAndSeek(video, info.fullUrl, targetSec, true, { isRecovery: true });
+        this._applySourceAndSeek(video, info.fullUrl, targetSec, true, { isRecovery: true, recoveryToken: currentRecoveryToken });
         this._watchdogGraceUntilMs = Date.now() + 3500;
         this._lastFrameProgressMs = Date.now();
       } catch (err) {
-        if (this._disposed || gen !== this._loadGen) return;
+        if (this._disposed || gen !== this._loadGen || currentRecoveryToken !== this._recoveryGen) return;
         this._stopWatchdog();
+        this._clearRecoveryTimeout();
         this._isRecovering = false;
         this._emit('recoveryState', false);
         this.state = 'ERROR';
@@ -409,6 +453,8 @@
 
       const gen = ++this._loadGen;
       this._stallRecoveryAttempted = false;
+      this._recoveryGen++;
+      this._clearRecoveryTimeout();
       if (this._isRecovering) {
         this._isRecovering = false;
         this._emit('recoveryState', false);
@@ -627,6 +673,8 @@
 
       const gen = ++this._loadGen;
       this._stallRecoveryAttempted = false;
+      this._recoveryGen++;
+      this._clearRecoveryTimeout();
       if (this._isRecovering) {
         this._isRecovering = false;
         this._emit('recoveryState', false);
@@ -742,6 +790,8 @@
       this._disposed = true;
       this._loadGen++;
       this._stallRecoveryAttempted = false;
+      this._recoveryGen++;
+      this._clearRecoveryTimeout();
       if (this._isRecovering) {
         this._isRecovering = false;
         this._emit('recoveryState', false);
@@ -1031,6 +1081,8 @@
 
       const gen = ++this._loadGen;
       this._stallRecoveryAttempted = false;
+      this._recoveryGen++;
+      this._clearRecoveryTimeout();
       if (this._isRecovering) {
         this._isRecovering = false;
         this._emit('recoveryState', false);

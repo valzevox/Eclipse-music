@@ -5038,6 +5038,7 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
   let curReq = null;
   let curPr = null;
   let totalStreamed = 0;
+  let totalUpstreamBytes = 0;
   let recordedDiagnostics = false;
   const isUpgradeReq = (options && options.isUpgrade) || /[?&]upgrade=1(?:&|$)/.test(req.url || '');
   const reqCategory = req.headers['x-eclipse-prefetch'] ? 'prefetch' : (isUpgradeReq ? 'mvUpgrade' : 'playback');
@@ -5051,9 +5052,12 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
         try { fn(); } catch (_) {}
       }
       activeAbortFns.clear();
-      if (!recordedDiagnostics && isUpgradeReq && totalStreamed > 0) {
+      if (!recordedDiagnostics && isUpgradeReq && (totalUpstreamBytes > 0 || totalStreamed > 0)) {
         recordedDiagnostics = true;
-        networkDiagnostics.recordUpgradeBytes({ bytes: totalStreamed, status: 'aborted' });
+        networkDiagnostics.recordUpgradeBytes({
+          bytes: Math.max(totalUpstreamBytes, totalStreamed),
+          status: 'aborted'
+        });
       }
     }
   };
@@ -5101,6 +5105,7 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
     };
     const onAbort = () => fail(new Error('aborted'));
     const onData = (d) => {
+      totalUpstreamBytes += d.length;
       if (aborted) return fail(new Error('aborted'));
       totalBytes += d.length;
       if (totalBytes > expectedLen) {
@@ -5419,6 +5424,7 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
           const onClose = () => { try { pr.destroy(); } catch (_) {} finish(); };
           activeAbortFns.add(onClose);
           pr.on('data', (d) => {
+            totalUpstreamBytes += d.length;
             if (aborted || got >= maxBytesToSend) {
               try { pr.destroy(); } catch (_) {}
               return finish();
@@ -5791,6 +5797,24 @@ async function handleAudioProxy(req, res, targetUrl, redirectsLeft = 5, origUrl 
 
           let streamedBytes = 0;
           let recordedNonGv = false;
+          const onAbortedOrError = () => {
+            if (!recordedNonGv && isUpgradeReq && streamedBytes > 0) {
+              recordedNonGv = true;
+              networkDiagnostics.recordUpgradeBytes({ bytes: streamedBytes, status: 'aborted' });
+            }
+          };
+          res.on('close', () => {
+            if (!res.writableEnded) {
+              onAbortedOrError();
+              try { proxyReq.destroy(); } catch (_) {}
+              try { proxyRes.destroy(); } catch (_) {}
+            }
+          });
+          req.on('aborted', () => {
+            onAbortedOrError();
+            try { proxyReq.destroy(); } catch (_) {}
+            try { proxyRes.destroy(); } catch (_) {}
+          });
           proxyRes.on('data', (c) => {
             streamedBytes += c.length;
           });
@@ -5811,12 +5835,6 @@ async function handleAudioProxy(req, res, targetUrl, redirectsLeft = 5, origUrl 
             }
             finishProxy();
           });
-          const onAbortedOrError = () => {
-            if (!recordedNonGv && isUpgradeReq && streamedBytes > 0) {
-              recordedNonGv = true;
-              networkDiagnostics.recordUpgradeBytes({ bytes: streamedBytes, status: 'aborted' });
-            }
-          };
           proxyRes.on('aborted', () => {
             onAbortedOrError();
             evictStreamCache(initialUrl);

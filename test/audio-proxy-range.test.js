@@ -863,3 +863,108 @@ test('P1-D: Upgrade byte accounting records completed, aborted, and wasted bytes
     wastedBytes: 524288
   });
 });
+
+test('P1-D: Integration - client abort during upgrade=1 proxy records aborted and wasted upstream bytes', async () => {
+  const bigPayload = Buffer.alloc(256 * 1024, 0x42);
+  let upstreamClosed = false;
+  let resolveUpstreamClose;
+  const upstreamClosedPromise = new Promise((r) => { resolveUpstreamClose = r; });
+  let interval = null;
+
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'video/mp4',
+      'Content-Length': String(bigPayload.length),
+      'Accept-Ranges': 'bytes'
+    });
+    let sent = 0;
+    interval = setInterval(() => {
+      if (sent >= bigPayload.length || upstreamClosed) {
+        clearInterval(interval);
+        interval = null;
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      const slice = bigPayload.subarray(sent, sent + 32 * 1024);
+      sent += slice.length;
+      res.write(slice);
+    }, 10);
+    req.on('close', () => {
+      upstreamClosed = true;
+      if (interval) { clearInterval(interval); interval = null; }
+      resolveUpstreamClose();
+    });
+    res.on('close', () => {
+      upstreamClosed = true;
+      if (interval) { clearInterval(interval); interval = null; }
+      resolveUpstreamClose();
+    });
+  });
+
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const upPort = upstream.address().port;
+
+  const { startServer, stopServer, networkDiagnostics, handleAudioProxy } = require('../src/server/server.js');
+  await startServer(0);
+
+  const prevAborted = networkDiagnostics.upgradeMetrics.abortedBytes;
+  const prevWasted = networkDiagnostics.upgradeMetrics.wastedBytes;
+
+  let mockReq = null;
+  let mockRes = null;
+
+  try {
+    const customPinLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+    const customHttpClient = {
+      request: (targetUrl, requestOpts, callback) => {
+        const parsedTarget = new URL(targetUrl);
+        return http.request({
+          ...requestOpts,
+          host: '127.0.0.1',
+          port: upPort,
+          path: parsedTarget.pathname + parsedTarget.search
+        }, callback);
+      }
+    };
+
+    mockReq = new stream.PassThrough();
+    mockReq.method = 'GET';
+    mockReq.url = `/proxy?url=http%3A%2F%2Fcdn.example.com%3A${upPort}%2Fupgrade.mp4&upgrade=1`;
+    mockReq.headers = {};
+    mockReq.end();
+
+    mockRes = new stream.PassThrough();
+    mockRes.writeHead = () => {};
+
+    let bytesReceived = 0;
+    let aborted = false;
+    mockRes.on('data', (chunk) => {
+      bytesReceived += chunk.length;
+      if (!aborted && bytesReceived >= 64 * 1024) {
+        aborted = true;
+        mockRes.destroy();
+      }
+    });
+
+    await handleAudioProxy(mockReq, mockRes, `http://cdn.example.com:${upPort}/upgrade.mp4`, 5, null, {
+      lookup: customPinLookup,
+      httpClient: customHttpClient,
+      isUpgrade: true
+    });
+
+    await Promise.race([
+      upstreamClosedPromise,
+      new Promise((r) => setTimeout(r, 1000))
+    ]);
+
+    assert.ok(bytesReceived >= 64 * 1024, 'Expected at least 64 KiB received before abort');
+    assert.ok(networkDiagnostics.upgradeMetrics.abortedBytes > prevAborted, 'Expected abortedBytes to increase');
+    assert.ok(networkDiagnostics.upgradeMetrics.wastedBytes > prevWasted, 'Expected wastedBytes to increase');
+  } finally {
+    if (interval) { clearInterval(interval); interval = null; }
+    try { mockReq && mockReq.destroy(); } catch (_) {}
+    try { mockRes && mockRes.destroy(); } catch (_) {}
+    await stopServer();
+    await new Promise((r) => upstream.close(r));
+  }
+});
