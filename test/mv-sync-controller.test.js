@@ -322,6 +322,135 @@ test('Quality switching: DirectVideoEngine fetches new quality stream and seeks 
   }
 });
 
+test('P1-A & P1-C: RVFC cancel on old video after swap, recovery unlocks on playing+frame (with and without rVFC), and stale promise guard', async () => {
+  const prevDoc = global.document;
+  const createdVideos = [];
+  const aspectBox = createMockElement('div');
+  aspectBox.classList.add('mv-player-aspect');
+  aspectBox.appendChild = (child) => { child.parentNode = aspectBox; return child; };
+
+  global.document = {
+    createElement: (tag) => {
+      if (tag === 'video') {
+        const v = createMockVideoElement();
+        v.rvfcCallbacks = new Map();
+        v.nextRvfcId = 1;
+        v.canceledRvfcIds = [];
+        v.requestVideoFrameCallback = (cb) => {
+          const id = v.nextRvfcId++;
+          v.rvfcCallbacks.set(id, cb);
+          return id;
+        };
+        v.cancelVideoFrameCallback = (id) => {
+          v.canceledRvfcIds.push(id);
+          v.rvfcCallbacks.delete(id);
+        };
+        v.triggerRvfc = () => {
+          const entries = Array.from(v.rvfcCallbacks.entries());
+          v.rvfcCallbacks.clear();
+          for (const [, cb] of entries) cb();
+        };
+        createdVideos.push(v);
+        return v;
+      }
+      return createMockElement(tag);
+    }
+  };
+
+  try {
+    const recoveryEvents = [];
+    let deferredFetchResolve = null;
+    let useDeferredFetch = false;
+
+    const engine = new DirectVideoEngine({
+      wrapper: aspectBox,
+      apiBase: 'http://127.0.0.1:38472',
+      quality: '1080p',
+      fetch: async (url) => {
+        if (useDeferredFetch) {
+          useDeferredFetch = false;
+          await new Promise((r) => { deferredFetchResolve = r; });
+        }
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get('quality') || '1080p';
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            videoId: 'dQw4w9WgXcQ',
+            streamUrl: `/proxy?url=https%3A%2F%2Fexample.com%2F${q}.mp4`,
+            qualityLabel: q,
+            availableQualities: ['auto', '1080p', '720p', '480p', '360p']
+          })
+        };
+      }
+    });
+    engine.on('recoveryState', (recovering) => recoveryEvents.push(recovering));
+
+    // 1. Progressive upgrade cancels rVFC on old video and starts new rVFC on bgVideo
+    await engine.load({ type: 'direct', videoId: 'dQw4w9WgXcQ', quality: '1080p' }, 0);
+    await new Promise((r) => setTimeout(r, 10));
+    const oldVideo = createdVideos[0];
+    const bgVideo = createdVideos[1];
+    assert.ok(oldVideo.rvfcCallbacks.size > 0);
+    bgVideo.emit('canplay');
+    assert.ok(oldVideo.canceledRvfcIds.length > 0, 'Old video rVFC must be canceled on swap');
+    assert.ok(bgVideo.rvfcCallbacks.size > 0, 'New bgVideo must have active rVFC');
+
+    // 2. Recovery unlocks ONLY when BOTH playing event AND frame presentation occur
+    await engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+    assert.equal(recoveryEvents[recoveryEvents.length - 1], true);
+
+    // Frame arrives without playing event -> still locked
+    bgVideo.triggerRvfc();
+    assert.equal(engine._isRecovering, true);
+
+    // Playing event arrives -> unlocks!
+    bgVideo.emit('playing');
+    assert.equal(engine._isRecovering, false);
+    assert.equal(recoveryEvents[recoveryEvents.length - 1], false);
+
+    // 3. Fallback without rVFC (getVideoPlaybackQuality polling)
+    delete bgVideo.requestVideoFrameCallback;
+    delete bgVideo.cancelVideoFrameCallback;
+    let frames = 10;
+    bgVideo.getVideoPlaybackQuality = () => ({ totalVideoFrames: frames });
+    engine._stallRecoveryAttempted = false;
+    await engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+    bgVideo.emit('playing');
+    frames = 15;
+    // Wait for 1s watchdog interval tick
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal(engine._isRecovering, false, 'Fallback polling must unlock recovery when rVFC is unavailable');
+
+    // 4. Stale deferred promise from Track A cannot unlock Track B's recovery
+    engine._stallRecoveryAttempted = false;
+    useDeferredFetch = true;
+    const stallPromiseA = engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+
+    // Switch to Track B while Track A recovery fetch is pending
+    await engine.load({ type: 'direct', videoId: 'trackB12345', quality: '360p' }, 0);
+    const videoB = createdVideos[createdVideos.length - 1];
+    assert.equal(engine._isRecovering, false);
+
+    // Start recovery on Track B
+    await engine._handleDecoderStall(videoB);
+    assert.equal(engine._isRecovering, true);
+
+    // Now resolve stale Track A promise -> must NOT unlock Track B
+    deferredFetchResolve();
+    await stallPromiseA;
+    assert.equal(engine._isRecovering, true, 'Stale Track A recovery promise must not unlock Track B');
+
+    engine.dispose();
+  } finally {
+    global.document = prevDoc;
+  }
+});
+
 test('Error fallback: <video> error falls back cleanly to Song mode without interrupting nativeAudio', async () => {
   const audio = createMockAudio({ paused: false, currentTime: 18 });
   const engine = createMockEngine({ autoConfirm: true });
@@ -817,6 +946,135 @@ test('Progressive MV loading: starts at 360p, preloads target quality, swaps at 
   }
 });
 
+test('P1-A & P1-C: RVFC cancel on old video after swap, recovery unlocks on playing+frame (with and without rVFC), and stale promise guard', async () => {
+  const prevDoc = global.document;
+  const createdVideos = [];
+  const aspectBox = createMockElement('div');
+  aspectBox.classList.add('mv-player-aspect');
+  aspectBox.appendChild = (child) => { child.parentNode = aspectBox; return child; };
+
+  global.document = {
+    createElement: (tag) => {
+      if (tag === 'video') {
+        const v = createMockVideoElement();
+        v.rvfcCallbacks = new Map();
+        v.nextRvfcId = 1;
+        v.canceledRvfcIds = [];
+        v.requestVideoFrameCallback = (cb) => {
+          const id = v.nextRvfcId++;
+          v.rvfcCallbacks.set(id, cb);
+          return id;
+        };
+        v.cancelVideoFrameCallback = (id) => {
+          v.canceledRvfcIds.push(id);
+          v.rvfcCallbacks.delete(id);
+        };
+        v.triggerRvfc = () => {
+          const entries = Array.from(v.rvfcCallbacks.entries());
+          v.rvfcCallbacks.clear();
+          for (const [, cb] of entries) cb();
+        };
+        createdVideos.push(v);
+        return v;
+      }
+      return createMockElement(tag);
+    }
+  };
+
+  try {
+    const recoveryEvents = [];
+    let deferredFetchResolve = null;
+    let useDeferredFetch = false;
+
+    const engine = new DirectVideoEngine({
+      wrapper: aspectBox,
+      apiBase: 'http://127.0.0.1:38472',
+      quality: '1080p',
+      fetch: async (url) => {
+        if (useDeferredFetch) {
+          useDeferredFetch = false;
+          await new Promise((r) => { deferredFetchResolve = r; });
+        }
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get('quality') || '1080p';
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            videoId: 'dQw4w9WgXcQ',
+            streamUrl: `/proxy?url=https%3A%2F%2Fexample.com%2F${q}.mp4`,
+            qualityLabel: q,
+            availableQualities: ['auto', '1080p', '720p', '480p', '360p']
+          })
+        };
+      }
+    });
+    engine.on('recoveryState', (recovering) => recoveryEvents.push(recovering));
+
+    // 1. Progressive upgrade cancels rVFC on old video and starts new rVFC on bgVideo
+    await engine.load({ type: 'direct', videoId: 'dQw4w9WgXcQ', quality: '1080p' }, 0);
+    await new Promise((r) => setTimeout(r, 10));
+    const oldVideo = createdVideos[0];
+    const bgVideo = createdVideos[1];
+    assert.ok(oldVideo.rvfcCallbacks.size > 0);
+    bgVideo.emit('canplay');
+    assert.ok(oldVideo.canceledRvfcIds.length > 0, 'Old video rVFC must be canceled on swap');
+    assert.ok(bgVideo.rvfcCallbacks.size > 0, 'New bgVideo must have active rVFC');
+
+    // 2. Recovery unlocks ONLY when BOTH playing event AND frame presentation occur
+    await engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+    assert.equal(recoveryEvents[recoveryEvents.length - 1], true);
+
+    // Frame arrives without playing event -> still locked
+    bgVideo.triggerRvfc();
+    assert.equal(engine._isRecovering, true);
+
+    // Playing event arrives -> unlocks!
+    bgVideo.emit('playing');
+    assert.equal(engine._isRecovering, false);
+    assert.equal(recoveryEvents[recoveryEvents.length - 1], false);
+
+    // 3. Fallback without rVFC (getVideoPlaybackQuality polling)
+    delete bgVideo.requestVideoFrameCallback;
+    delete bgVideo.cancelVideoFrameCallback;
+    let frames = 10;
+    bgVideo.getVideoPlaybackQuality = () => ({ totalVideoFrames: frames });
+    engine._stallRecoveryAttempted = false;
+    await engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+    bgVideo.emit('playing');
+    frames = 15;
+    // Wait for 1s watchdog interval tick
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal(engine._isRecovering, false, 'Fallback polling must unlock recovery when rVFC is unavailable');
+
+    // 4. Stale deferred promise from Track A cannot unlock Track B's recovery
+    engine._stallRecoveryAttempted = false;
+    useDeferredFetch = true;
+    const stallPromiseA = engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+
+    // Switch to Track B while Track A recovery fetch is pending
+    await engine.load({ type: 'direct', videoId: 'trackB12345', quality: '360p' }, 0);
+    const videoB = createdVideos[createdVideos.length - 1];
+    assert.equal(engine._isRecovering, false);
+
+    // Start recovery on Track B
+    await engine._handleDecoderStall(videoB);
+    assert.equal(engine._isRecovering, true);
+
+    // Now resolve stale Track A promise -> must NOT unlock Track B
+    deferredFetchResolve();
+    await stallPromiseA;
+    assert.equal(engine._isRecovering, true, 'Stale Track A recovery promise must not unlock Track B');
+
+    engine.dispose();
+  } finally {
+    global.document = prevDoc;
+  }
+});
+
 test('Non-YouTube track resolves MV by title + artist without passing non-YouTube ID as songId/trustedVideoId', async () => {
   const prevDoc = global.document;
   const prevWin = global.window;
@@ -1086,6 +1344,135 @@ test('P1-B & P1-C: Recovery per playback generation and track switch cleans up r
     assert.equal(engine._stallRecoveryAttempted, false);
 
     ctrl.dispose();
+  } finally {
+    global.document = prevDoc;
+  }
+});
+
+test('P1-A & P1-C: RVFC cancel on old video after swap, recovery unlocks on playing+frame (with and without rVFC), and stale promise guard', async () => {
+  const prevDoc = global.document;
+  const createdVideos = [];
+  const aspectBox = createMockElement('div');
+  aspectBox.classList.add('mv-player-aspect');
+  aspectBox.appendChild = (child) => { child.parentNode = aspectBox; return child; };
+
+  global.document = {
+    createElement: (tag) => {
+      if (tag === 'video') {
+        const v = createMockVideoElement();
+        v.rvfcCallbacks = new Map();
+        v.nextRvfcId = 1;
+        v.canceledRvfcIds = [];
+        v.requestVideoFrameCallback = (cb) => {
+          const id = v.nextRvfcId++;
+          v.rvfcCallbacks.set(id, cb);
+          return id;
+        };
+        v.cancelVideoFrameCallback = (id) => {
+          v.canceledRvfcIds.push(id);
+          v.rvfcCallbacks.delete(id);
+        };
+        v.triggerRvfc = () => {
+          const entries = Array.from(v.rvfcCallbacks.entries());
+          v.rvfcCallbacks.clear();
+          for (const [, cb] of entries) cb();
+        };
+        createdVideos.push(v);
+        return v;
+      }
+      return createMockElement(tag);
+    }
+  };
+
+  try {
+    const recoveryEvents = [];
+    let deferredFetchResolve = null;
+    let useDeferredFetch = false;
+
+    const engine = new DirectVideoEngine({
+      wrapper: aspectBox,
+      apiBase: 'http://127.0.0.1:38472',
+      quality: '1080p',
+      fetch: async (url) => {
+        if (useDeferredFetch) {
+          useDeferredFetch = false;
+          await new Promise((r) => { deferredFetchResolve = r; });
+        }
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get('quality') || '1080p';
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            videoId: 'dQw4w9WgXcQ',
+            streamUrl: `/proxy?url=https%3A%2F%2Fexample.com%2F${q}.mp4`,
+            qualityLabel: q,
+            availableQualities: ['auto', '1080p', '720p', '480p', '360p']
+          })
+        };
+      }
+    });
+    engine.on('recoveryState', (recovering) => recoveryEvents.push(recovering));
+
+    // 1. Progressive upgrade cancels rVFC on old video and starts new rVFC on bgVideo
+    await engine.load({ type: 'direct', videoId: 'dQw4w9WgXcQ', quality: '1080p' }, 0);
+    await new Promise((r) => setTimeout(r, 10));
+    const oldVideo = createdVideos[0];
+    const bgVideo = createdVideos[1];
+    assert.ok(oldVideo.rvfcCallbacks.size > 0);
+    bgVideo.emit('canplay');
+    assert.ok(oldVideo.canceledRvfcIds.length > 0, 'Old video rVFC must be canceled on swap');
+    assert.ok(bgVideo.rvfcCallbacks.size > 0, 'New bgVideo must have active rVFC');
+
+    // 2. Recovery unlocks ONLY when BOTH playing event AND frame presentation occur
+    await engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+    assert.equal(recoveryEvents[recoveryEvents.length - 1], true);
+
+    // Frame arrives without playing event -> still locked
+    bgVideo.triggerRvfc();
+    assert.equal(engine._isRecovering, true);
+
+    // Playing event arrives -> unlocks!
+    bgVideo.emit('playing');
+    assert.equal(engine._isRecovering, false);
+    assert.equal(recoveryEvents[recoveryEvents.length - 1], false);
+
+    // 3. Fallback without rVFC (getVideoPlaybackQuality polling)
+    delete bgVideo.requestVideoFrameCallback;
+    delete bgVideo.cancelVideoFrameCallback;
+    let frames = 10;
+    bgVideo.getVideoPlaybackQuality = () => ({ totalVideoFrames: frames });
+    engine._stallRecoveryAttempted = false;
+    await engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+    bgVideo.emit('playing');
+    frames = 15;
+    // Wait for 1s watchdog interval tick
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal(engine._isRecovering, false, 'Fallback polling must unlock recovery when rVFC is unavailable');
+
+    // 4. Stale deferred promise from Track A cannot unlock Track B's recovery
+    engine._stallRecoveryAttempted = false;
+    useDeferredFetch = true;
+    const stallPromiseA = engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+
+    // Switch to Track B while Track A recovery fetch is pending
+    await engine.load({ type: 'direct', videoId: 'trackB12345', quality: '360p' }, 0);
+    const videoB = createdVideos[createdVideos.length - 1];
+    assert.equal(engine._isRecovering, false);
+
+    // Start recovery on Track B
+    await engine._handleDecoderStall(videoB);
+    assert.equal(engine._isRecovering, true);
+
+    // Now resolve stale Track A promise -> must NOT unlock Track B
+    deferredFetchResolve();
+    await stallPromiseA;
+    assert.equal(engine._isRecovering, true, 'Stale Track A recovery promise must not unlock Track B');
+
+    engine.dispose();
   } finally {
     global.document = prevDoc;
   }

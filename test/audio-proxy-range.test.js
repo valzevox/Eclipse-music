@@ -957,6 +957,7 @@ test('P1-D: Integration - client abort during upgrade=1 proxy records aborted an
       new Promise((r) => setTimeout(r, 1000))
     ]);
 
+    assert.strictEqual(upstreamClosed, true, 'Expected upstream connection to close after client abort');
     assert.ok(bytesReceived >= 64 * 1024, 'Expected at least 64 KiB received before abort');
     assert.ok(networkDiagnostics.upgradeMetrics.abortedBytes > prevAborted, 'Expected abortedBytes to increase');
     assert.ok(networkDiagnostics.upgradeMetrics.wastedBytes > prevWasted, 'Expected wastedBytes to increase');
