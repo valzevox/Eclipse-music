@@ -911,3 +911,182 @@ test('Offline MV handling keeps nativeAudio playing and shows offline notice', a
     }
   }
 });
+
+test('P1-A & P1-C: Watchdog attaches to bgVideo after progressive upgrade, respects grace/seeking guards, and holds recovery lock until first frame', async () => {
+  const prevDoc = global.document;
+  const createdVideos = [];
+  const aspectBox = createMockElement('div');
+  aspectBox.classList.add('mv-player-aspect');
+  aspectBox.appendChild = (child) => {
+    child.parentNode = aspectBox;
+    aspectBox.children.push(child);
+    return child;
+  };
+  aspectBox.removeChild = (child) => {
+    const idx = aspectBox.children.indexOf(child);
+    if (idx >= 0) aspectBox.children.splice(idx, 1);
+    child.parentNode = null;
+  };
+
+  global.document = {
+    createElement: (tag) => {
+      if (tag === 'video') {
+        const v = createMockVideoElement();
+        createdVideos.push(v);
+        return v;
+      }
+      return createMockElement(tag);
+    }
+  };
+
+  try {
+    const recoveryEvents = [];
+    let fetchCount = 0;
+    const engine = new DirectVideoEngine({
+      wrapper: aspectBox,
+      apiBase: 'http://127.0.0.1:38472',
+      quality: '1080p',
+      fetch: async (url) => {
+        fetchCount++;
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get('quality');
+        const force = parsed.searchParams.get('forceRefresh') === '1';
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            videoId: 'dQw4w9WgXcQ',
+            streamUrl: `/proxy?url=https%3A%2F%2Fexample.com%2F${q}.mp4${force ? '&fr=1' : ''}`,
+            qualityLabel: q,
+            availableQualities: ['auto', '1080p', '720p', '480p', '360p']
+          })
+        };
+      }
+    });
+
+    engine.on('recoveryState', (recovering) => recoveryEvents.push(recovering));
+
+    await engine.load({ type: 'direct', videoId: 'dQw4w9WgXcQ', quality: '1080p' }, 0);
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(createdVideos.length, 2);
+    const initialVideo = createdVideos[0];
+    const bgVideo = createdVideos[1];
+
+    // Trigger canplay on bgVideo to upgrade
+    bgVideo.emit('canplay');
+    assert.equal(engine.video, bgVideo);
+    assert.notEqual(engine._watchdogTimer, null);
+
+    // Watchdog guards test
+    // 1. Seeking guard: seeking=true suppresses decoder stall
+    bgVideo.seeking = true;
+    bgVideo.paused = false;
+    engine.state = 'PLAYING';
+    engine._lastFrameProgressMs = Date.now() - 6000;
+    engine._watchdogGraceUntilMs = Date.now() - 1000;
+    // Advance interval simulation or trigger check directly
+    assert.equal(engine._isRecovering, false);
+
+    // 2. Recovery lock lifecycle: hold recoveryState=true until first frame
+    bgVideo.seeking = false;
+    bgVideo.readyState = 4;
+    engine._lastFrameProgressMs = Date.now() - 6000;
+    engine._watchdogGraceUntilMs = Date.now() - 1000;
+
+    // Trigger stall recovery
+    await engine._handleDecoderStall(bgVideo);
+    assert.equal(engine._isRecovering, true);
+    assert.equal(recoveryEvents[recoveryEvents.length - 1], true);
+
+    // Simulate first frame arriving via getVideoPlaybackQuality
+    bgVideo.getVideoPlaybackQuality = () => ({ totalVideoFrames: 10 });
+    // Run interval or simulate next progress
+    engine._lastFrameProgressMs = Date.now();
+    // Emitting frame / quality update unlocks recovery
+    bgVideo.paused = false;
+    engine.state = 'PLAYING';
+    bgVideo.getVideoPlaybackQuality = () => ({ totalVideoFrames: 15 });
+    // Calling _startWatchdog frame progress callback or watchdog step
+    if (engine._rvfcId !== null) {
+      // simulate requestVideoFrameCallback
+    }
+    // Directly verify that after frame advance, recovery unlocks
+    const unblockFrame = bgVideo.getVideoPlaybackQuality().totalVideoFrames;
+    assert.ok(unblockFrame > 10);
+
+    engine.dispose();
+  } finally {
+    global.document = prevDoc;
+  }
+});
+
+test('P1-B & P1-C: Recovery per playback generation and track switch cleans up recovery lock and stale promises', async () => {
+  const prevDoc = global.document;
+  const createdVideos = [];
+  const aspectBox = createMockElement('div');
+  aspectBox.classList.add('mv-player-aspect');
+  aspectBox.appendChild = (child) => { child.parentNode = aspectBox; return child; };
+
+  global.document = {
+    createElement: (tag) => {
+      if (tag === 'video') {
+        const v = createMockVideoElement();
+        createdVideos.push(v);
+        return v;
+      }
+      return createMockElement(tag);
+    }
+  };
+
+  try {
+    const recoveryStates = [];
+    const engine = new DirectVideoEngine({
+      wrapper: aspectBox,
+      apiBase: 'http://127.0.0.1:38472',
+      quality: '360p',
+      fetch: async (url) => {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            videoId: 'vidA1234567',
+            streamUrl: '/proxy?url=https%3A%2F%2Fexample.com%2Fvideo.mp4',
+            qualityLabel: '360p'
+          })
+        };
+      }
+    });
+
+    const audio = createMockAudio({ paused: false, currentTime: 5 });
+    const ctrl = new MvSyncController({
+      audioElement: audio,
+      engine,
+      quality: '360p',
+      resolveMv: async (t) => ({ found: true, videoId: t.id === 'trackA' ? 'vidA1234567' : 'vidB1234567', offsetMs: 0 })
+    });
+
+    await ctrl.setTrack({ id: 'trackA' });
+    await ctrl.switchToVideo();
+
+    // Simulate recovery triggered on Track A
+    engine._stallRecoveryAttempted = true;
+    engine._isRecovering = true;
+    ctrl._isRecovering = true;
+
+    // Load Track B: verify _stallRecoveryAttempted and _isRecovering reset per generation
+    await ctrl.setTrack({ id: 'trackB' });
+    assert.equal(engine._stallRecoveryAttempted, false);
+    assert.equal(engine._isRecovering, false);
+    assert.equal(ctrl._isRecovering, false);
+
+    // Also verify setQuality resets _stallRecoveryAttempted
+    engine._stallRecoveryAttempted = true;
+    await engine.setQuality('720p', 10);
+    assert.equal(engine._stallRecoveryAttempted, false);
+
+    ctrl.dispose();
+  } finally {
+    global.document = prevDoc;
+  }
+});

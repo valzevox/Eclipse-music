@@ -46,6 +46,12 @@ class NetworkDiagnostics {
       mvUpgrade: 0
     };
 
+    this.upgradeMetrics = {
+      completedBytes: 0,
+      abortedBytes: 0,
+      wastedBytes: 0
+    };
+
     this.imageCache = {
       hits: 0,
       staleHits: 0,
@@ -120,6 +126,18 @@ class NetworkDiagnostics {
     this.addBytes(category, bytes);
   }
 
+  recordUpgradeBytes({ bytes = 0, status = 'completed' } = {}) {
+    const num = Math.round(Number(bytes) || 0);
+    if (num <= 0) return;
+    if (status === 'aborted') {
+      this.upgradeMetrics.abortedBytes += num;
+      this.upgradeMetrics.wastedBytes += num;
+    } else {
+      this.upgradeMetrics.completedBytes += num;
+    }
+    this.addBytes('mvUpgrade', num);
+  }
+
   recordPlaybackTiming({ firstPlayingMs = null, firstBufferedMs = null, waitingDeltaMs = 0 } = {}) {
     if (Number.isFinite(firstPlayingMs) && firstPlayingMs >= 0) {
       this.audioProxy.firstPlayingMs = Math.round(firstPlayingMs);
@@ -181,6 +199,7 @@ class NetworkDiagnostics {
       streamInfo: { ...this.streamInfo, stages: { ...this.streamInfo.stages } },
       audioProxy: { ...this.audioProxy },
       bytesByCategory: { ...this.bytesByCategory },
+      upgradeMetrics: { ...this.upgradeMetrics },
       imageCache: { ...this.imageCache }
     };
   }

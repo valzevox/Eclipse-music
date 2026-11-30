@@ -225,6 +225,7 @@
     _stopOldEngine() {
       this._stopDriftLoop();
       this._detachEngineListeners();
+      this._isRecovering = false;
       if (this.engine) {
         try { this.engine.setMuted?.(true); } catch (_) {}
         try { this.engine.pause?.(); } catch (_) {}

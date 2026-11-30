@@ -132,20 +132,32 @@
       this._rvfcId = null;
     }
 
-    _startWatchdog(video) {
+    _startWatchdog(video, { isRecovery = false } = {}) {
       this._stopWatchdog();
       if (!video || this._disposed) return;
       const now = Date.now();
-      this._watchdogGraceUntilMs = now + 3500;
+      this._watchdogGraceUntilMs = Math.max(this._watchdogGraceUntilMs, now + 3500);
       this._lastFrameProgressMs = now;
       this._lastFrameCount = typeof video.getVideoPlaybackQuality === 'function'
         ? (video.getVideoPlaybackQuality()?.totalVideoFrames || 0)
         : 0;
 
+      let recoveryUnlocked = !isRecovery;
+      const unlockRecovery = () => {
+        if (!recoveryUnlocked) {
+          recoveryUnlocked = true;
+          if (this._isRecovering) {
+            this._isRecovering = false;
+            this._emit('recoveryState', false);
+          }
+        }
+      };
+
       if (typeof video.requestVideoFrameCallback === 'function') {
         const onFrame = () => {
           if (this._disposed || this.video !== video) return;
           this._lastFrameProgressMs = Date.now();
+          unlockRecovery();
           this._rvfcId = video.requestVideoFrameCallback(onFrame);
         };
         this._rvfcId = video.requestVideoFrameCallback(onFrame);
@@ -157,7 +169,14 @@
           return;
         }
         const t = Date.now();
-        if (t < this._watchdogGraceUntilMs || this._isRecovering || this.state !== 'PLAYING' || video.paused) {
+        if (
+          t < this._watchdogGraceUntilMs ||
+          this._isRecovering ||
+          this.state !== 'PLAYING' ||
+          video.paused ||
+          video.seeking ||
+          (typeof video.readyState === 'number' && video.readyState < 2)
+        ) {
           this._lastFrameProgressMs = t;
           return;
         }
@@ -166,6 +185,7 @@
           if (curFrames > this._lastFrameCount) {
             this._lastFrameCount = curFrames;
             this._lastFrameProgressMs = t;
+            unlockRecovery();
             return;
           }
         }
@@ -193,18 +213,21 @@
       const targetSec = this.getTargetTime ? this.getTargetTime() : this.getPosition();
       try {
         const info = await this._fetchStreamInfo(this.currentVideoId, this.quality, { forceRefresh: true });
-        if (this._disposed || gen !== this._loadGen) return;
-        this._applySourceAndSeek(video, info.fullUrl, targetSec, true);
+        if (this._disposed || gen !== this._loadGen) {
+          this._isRecovering = false;
+          this._emit('recoveryState', false);
+          return;
+        }
+        this._applySourceAndSeek(video, info.fullUrl, targetSec, true, { isRecovery: true });
         this._watchdogGraceUntilMs = Date.now() + 3500;
         this._lastFrameProgressMs = Date.now();
       } catch (err) {
         if (this._disposed || gen !== this._loadGen) return;
         this._stopWatchdog();
-        this.state = 'ERROR';
-        this._emit('error', err?.message || 'DECODER_STALL_RECOVERY_FAILED');
-      } finally {
         this._isRecovering = false;
         this._emit('recoveryState', false);
+        this.state = 'ERROR';
+        this._emit('error', err?.message || 'DECODER_STALL_RECOVERY_FAILED');
       }
     }
 
@@ -333,7 +356,7 @@
       return { ...data, fullUrl };
     }
 
-    _applySourceAndSeek(video, fullUrl, targetSec, shouldPlay) {
+    _applySourceAndSeek(video, fullUrl, targetSec, shouldPlay, opts = {}) {
       video.muted = true;
       video.defaultMuted = true;
       video.playsInline = true;
@@ -361,7 +384,7 @@
         video.addEventListener('loadedmetadata', onMeta);
       }
 
-      this._startWatchdog(video);
+      this._startWatchdog(video, opts);
       video.src = fullUrl;
       if (typeof video.load === 'function') {
         video.load();
@@ -385,6 +408,11 @@
       }
 
       const gen = ++this._loadGen;
+      this._stallRecoveryAttempted = false;
+      if (this._isRecovering) {
+        this._isRecovering = false;
+        this._emit('recoveryState', false);
+      }
       this._destroyCurrentPlayer();
       this.currentVideoId = source.videoId;
       if (source.quality) {
@@ -558,6 +586,7 @@
         this.video = bgVideo;
         this._ready = true;
         this._bindVideoEvents(bgVideo);
+        this._startWatchdog(bgVideo);
         if (wasPlaying) {
           this.play();
         }
@@ -597,6 +626,11 @@
       if (this._disposed || !this.currentVideoId) return;
 
       const gen = ++this._loadGen;
+      this._stallRecoveryAttempted = false;
+      if (this._isRecovering) {
+        this._isRecovering = false;
+        this._emit('recoveryState', false);
+      }
       this._cleanupPreload();
       const wasPlaying = this.state === 'PLAYING' || Boolean(this.video && !this.video.paused);
       const targetSec = Number.isFinite(seekSec)
@@ -662,6 +696,7 @@
     seek(sec) {
       const target = Math.max(0, Number(sec) || 0);
       this.position = target;
+      this._watchdogGraceUntilMs = Math.max(this._watchdogGraceUntilMs, Date.now() + 3000);
       if (this.video) {
         try { this.video.currentTime = target; } catch (_) {}
       }
@@ -706,6 +741,11 @@
       if (this._disposed) return;
       this._disposed = true;
       this._loadGen++;
+      this._stallRecoveryAttempted = false;
+      if (this._isRecovering) {
+        this._isRecovering = false;
+        this._emit('recoveryState', false);
+      }
       this._destroyCurrentPlayer();
       this._listeners.clear();
       this.state = 'IDLE';
@@ -990,6 +1030,11 @@
       }
 
       const gen = ++this._loadGen;
+      this._stallRecoveryAttempted = false;
+      if (this._isRecovering) {
+        this._isRecovering = false;
+        this._emit('recoveryState', false);
+      }
       this._destroyCurrentPlayer();
       this.state = 'LOADING';
       this.position = Math.max(0, Math.floor(startSec || 0));

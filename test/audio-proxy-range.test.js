@@ -830,3 +830,36 @@ test('Audio Proxy & /proxy Route Auth: missing/invalid token returns 403; valid 
     upstreamServer.close();
   }
 });
+
+test('P1-D: Upgrade byte accounting records completed, aborted, and wasted bytes', () => {
+  const { NetworkDiagnostics } = require('../src/server/network-diagnostics');
+  const diag = new NetworkDiagnostics();
+
+  // Initially zero
+  assert.strictEqual(diag.upgradeMetrics.completedBytes, 0);
+  assert.strictEqual(diag.upgradeMetrics.abortedBytes, 0);
+  assert.strictEqual(diag.upgradeMetrics.wastedBytes, 0);
+  assert.strictEqual(diag.bytesByCategory.mvUpgrade, 0);
+
+  // Completed upgrade
+  diag.recordUpgradeBytes({ bytes: 1048576, status: 'completed' });
+  assert.strictEqual(diag.upgradeMetrics.completedBytes, 1048576);
+  assert.strictEqual(diag.upgradeMetrics.abortedBytes, 0);
+  assert.strictEqual(diag.upgradeMetrics.wastedBytes, 0);
+  assert.strictEqual(diag.bytesByCategory.mvUpgrade, 1048576);
+
+  // Aborted upgrade (e.g. user switched songs mid-upgrade) -> counts as both aborted and wasted
+  diag.recordUpgradeBytes({ bytes: 524288, status: 'aborted' });
+  assert.strictEqual(diag.upgradeMetrics.completedBytes, 1048576);
+  assert.strictEqual(diag.upgradeMetrics.abortedBytes, 524288);
+  assert.strictEqual(diag.upgradeMetrics.wastedBytes, 524288);
+  assert.strictEqual(diag.bytesByCategory.mvUpgrade, 1048576 + 524288);
+
+  // Summary includes upgradeMetrics
+  const summary = diag.getSummary();
+  assert.deepStrictEqual(summary.upgradeMetrics, {
+    completedBytes: 1048576,
+    abortedBytes: 524288,
+    wastedBytes: 524288
+  });
+});

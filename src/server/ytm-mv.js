@@ -36,6 +36,7 @@ const discoveryCache = new Map();
 const inflightLookups = new Map();
 const streamCache = new Map();
 const inflightStreamLookups = new Map();
+const streamLookupVersionByVid = new Map();
 
 let innertubePromise = null;
 async function getInnertube() {
@@ -145,6 +146,7 @@ function clearCache() {
   inflightLookups.clear();
   streamCache.clear();
   inflightStreamLookups.clear();
+  streamLookupVersionByVid.clear();
 }
 
 function scoreCandidate(candidate, track = {}) {
@@ -1041,6 +1043,9 @@ async function resolveMvVideoStreams(videoId, opts = {}) {
 
   let formats = !forceRefresh ? getCachedStreamFormats(vid) : null;
   if (!formats) {
+    const lookupVersion = (streamLookupVersionByVid.get(vid) || 0) + 1;
+    streamLookupVersionByVid.set(vid, lookupVersion);
+
     let pending = !forceRefresh ? inflightStreamLookups.get(vid) : null;
     if (!pending) {
       pending = (async () => {
@@ -1094,15 +1099,19 @@ async function resolveMvVideoStreams(videoId, opts = {}) {
       })();
       // Attach silent rejection handler to prevent unhandledRejection events while pending is inflight
       pending.catch(() => {});
-      inflightStreamLookups.set(vid, pending);
+      if (!forceRefresh) {
+        inflightStreamLookups.set(vid, pending);
+      }
       pending.finally(() => {
-        if (inflightStreamLookups.get(vid) === pending) {
+        if (!forceRefresh && inflightStreamLookups.get(vid) === pending) {
           inflightStreamLookups.delete(vid);
         }
       });
     }
     formats = await pending;
-    setCachedStreamFormats(vid, formats, STREAM_CACHE_TTL_MS);
+    if (streamLookupVersionByVid.get(vid) === lookupVersion) {
+      setCachedStreamFormats(vid, formats, STREAM_CACHE_TTL_MS);
+    }
   }
 
   const picked = selectVideoFormat(formats, quality);

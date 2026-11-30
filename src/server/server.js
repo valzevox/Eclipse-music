@@ -5037,6 +5037,10 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
   let aborted = false;
   let curReq = null;
   let curPr = null;
+  let totalStreamed = 0;
+  let recordedDiagnostics = false;
+  const isUpgradeReq = (options && options.isUpgrade) || /[?&]upgrade=1(?:&|$)/.test(req.url || '');
+  const reqCategory = req.headers['x-eclipse-prefetch'] ? 'prefetch' : (isUpgradeReq ? 'mvUpgrade' : 'playback');
   const activeAbortFns = new Set();
   const onClientClose = () => {
     if (!res.writableEnded) {
@@ -5047,6 +5051,10 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
         try { fn(); } catch (_) {}
       }
       activeAbortFns.clear();
+      if (!recordedDiagnostics && isUpgradeReq && totalStreamed > 0) {
+        recordedDiagnostics = true;
+        networkDiagnostics.recordUpgradeBytes({ bytes: totalStreamed, status: 'aborted' });
+      }
     }
   };
   res.on('close', onClientClose);
@@ -5346,7 +5354,7 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
 
     let pos = start;
     let first = true;
-    let totalStreamed = 0;
+    totalStreamed = 0;
     const bufferedChunks = [];
     let bufferedBytes = 0;
     while (pos <= finalEnd && !aborted) {
@@ -5518,15 +5526,20 @@ async function handleGoogleVideoChunkedProxy(req, res, targetUrl, initialUrl, op
       bufferedChunks.length = 0;
       bufferedBytes = 0;
     }
-    const isUpgradeReq = (options && options.isUpgrade) || /[?&]upgrade=1(?:&|$)/.test(req.url || '');
-    const reqCategory = req.headers['x-eclipse-prefetch'] ? 'prefetch' : (isUpgradeReq ? 'mvUpgrade' : 'playback');
-    networkDiagnostics.recordProxyRequest({
-      cacheHit: false,
-      upstreamStatus: hadRange ? 206 : 200,
-      ttfbMs: Date.now() - proxyStartMs,
-      bytes: totalStreamed,
-      category: reqCategory
-    });
+    if (!recordedDiagnostics) {
+      recordedDiagnostics = true;
+      if (isUpgradeReq) {
+        networkDiagnostics.recordUpgradeBytes({ bytes: totalStreamed, status: 'completed' });
+      } else {
+        networkDiagnostics.recordProxyRequest({
+          cacheHit: false,
+          upstreamStatus: hadRange ? 206 : 200,
+          ttfbMs: Date.now() - proxyStartMs,
+          bytes: totalStreamed,
+          category: reqCategory
+        });
+      }
+    }
     if (!res.writableEnded) res.end();
   } catch (e) {
     if (aborted || (e && e.message === 'aborted')) return;
@@ -5777,25 +5790,41 @@ async function handleAudioProxy(req, res, targetUrl, redirectsLeft = 5, origUrl 
           }
 
           let streamedBytes = 0;
+          let recordedNonGv = false;
           proxyRes.on('data', (c) => {
             streamedBytes += c.length;
           });
           proxyRes.on('end', () => {
-            networkDiagnostics.recordProxyRequest({
-              cacheHit: false,
-              upstreamStatus: proxyRes.statusCode,
-              ttfbMs,
-              bytes: streamedBytes,
-              category: reqCategory
-            });
+            if (!recordedNonGv) {
+              recordedNonGv = true;
+              if (isUpgradeReq) {
+                networkDiagnostics.recordUpgradeBytes({ bytes: streamedBytes, status: 'completed' });
+              } else {
+                networkDiagnostics.recordProxyRequest({
+                  cacheHit: false,
+                  upstreamStatus: proxyRes.statusCode,
+                  ttfbMs,
+                  bytes: streamedBytes,
+                  category: reqCategory
+                });
+              }
+            }
             finishProxy();
           });
+          const onAbortedOrError = () => {
+            if (!recordedNonGv && isUpgradeReq && streamedBytes > 0) {
+              recordedNonGv = true;
+              networkDiagnostics.recordUpgradeBytes({ bytes: streamedBytes, status: 'aborted' });
+            }
+          };
           proxyRes.on('aborted', () => {
+            onAbortedOrError();
             evictStreamCache(initialUrl);
             evictStreamCache(targetUrl);
             finishProxy();
           });
           proxyRes.on('error', () => {
+            onAbortedOrError();
             evictStreamCache(initialUrl);
             evictStreamCache(targetUrl);
             try { res.destroy(); } catch (e) {}

@@ -890,3 +890,66 @@ test('Phase MV-Discovery-Fix: resolveMvVideoStreams falls back to yt-dlp -J when
 
   ytmMv.clearCache();
 });
+
+test('P1-E: resolveMvVideoStreams forceRefresh concurrency maintains generation version guard so forceRefresh wins cache', async () => {
+  ytmMv.clearCache();
+
+  let normalFetchResolve;
+  const normalFetchPromise = new Promise((resolve) => {
+    normalFetchResolve = resolve;
+  });
+
+  const formatsSlow = {
+    playabilityStatus: { status: 'OK' },
+    streamingData: {
+      adaptiveFormats: [
+        { itag: 136, url: 'https://cdn.example/slow-720.mp4', mimeType: 'video/mp4; codecs="avc1.4d401f"', height: 720, fps: 30, bitrate: 1500000, qualityLabel: '720p' }
+      ]
+    }
+  };
+
+  const formatsFast = {
+    playabilityStatus: { status: 'OK' },
+    streamingData: {
+      adaptiveFormats: [
+        { itag: 137, url: 'https://cdn.example/fresh-1080.mp4', mimeType: 'video/mp4; codecs="avc1.640028"', height: 1080, fps: 30, bitrate: 3000000, qualityLabel: '1080p' },
+        { itag: 136, url: 'https://cdn.example/fresh-720.mp4', mimeType: 'video/mp4; codecs="avc1.4d401f"', height: 720, fps: 30, bitrate: 1500000, qualityLabel: '720p' }
+      ]
+    }
+  };
+
+  const mockFetch = async (url) => {
+    if (url.includes('slow')) {
+      await normalFetchPromise;
+      return { ok: true, status: 200, json: async () => formatsSlow };
+    }
+    return { ok: true, status: 200, json: async () => formatsFast };
+  };
+
+  // 1. Start slower normal lookup
+  const pSlow = ytmMv.resolveMvVideoStreams('raceVid1234', {
+    quality: '720p',
+    fetch: async () => mockFetch('https://example.com/slow')
+  });
+
+  // 2. Start faster forceRefresh lookup
+  const pFast = ytmMv.resolveMvVideoStreams('raceVid1234', {
+    quality: '1080p',
+    forceRefresh: true,
+    fetch: async () => mockFetch('https://example.com/fresh')
+  });
+
+  const resFast = await pFast;
+  assert.equal(resFast.selected.url, 'https://cdn.example/fresh-1080.mp4');
+
+  // Now resolve slower lookup
+  normalFetchResolve();
+  const resSlow = await pSlow;
+  assert.equal(resSlow.selected.url, 'https://cdn.example/slow-720.mp4');
+
+  // Verify cached entry is the fresh lookup (from forceRefresh), NOT overwritten by slower lookup
+  const cached = await ytmMv.resolveMvVideoStreams('raceVid1234', { quality: '1080p' });
+  assert.equal(cached.selected.url, 'https://cdn.example/fresh-1080.mp4');
+
+  ytmMv.clearCache();
+});
