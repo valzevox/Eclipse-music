@@ -475,7 +475,6 @@ function createCdpSessionCleanup({
         proc.once('error', onError);
       }
       timer = setTimeout(() => done(!isProcAlive()), timeoutMs);
-      if (typeof timer.unref === 'function') timer.unref();
     });
   };
 

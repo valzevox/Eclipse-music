@@ -96,7 +96,6 @@ function createTeardownHelper() {
             try { ipcMain.once('prepare-quit-ack', onAck); } catch (_) {}
           }
           timer = setTimeout(finish, boundedMs);
-          if (timer && typeof timer.unref === 'function') timer.unref();
         });
       }
 
