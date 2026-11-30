@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-concurrency=2 test/*.test.js",
     "build:extension": "node scripts/build-extension.js",
     "predist": "npm run build:extension",
     "dist": "electron-builder",
