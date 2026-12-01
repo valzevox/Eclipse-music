@@ -460,7 +460,7 @@ function cancelActiveYtmPlaylistHydration() {
       try { Promise.resolve(window.electronAPI.cancelLibrarySync(reqId)).catch(() => {}); } catch (_) {}
     } else if (typeof fetch === 'function' && typeof state !== 'undefined' && state && state.serverPort) {
       try {
-        fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/cancel-sync`, {
+        fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/library-cancel`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ requestId: reqId })
@@ -755,7 +755,7 @@ async function openAlbum(album) {
         if (window.electronAPI && typeof window.electronAPI.ytmPublicAlbum === 'function') {
           publicRes = await window.electronAPI.ytmPublicAlbum(album.id, { title: album.title || '', artist: album.artist || '' });
         } else if (typeof fetch === 'function' && state && state.serverPort) {
-          const resp = await fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/public-album?id=${encodeURIComponent(album.id)}`);
+          const resp = await fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/public-album?albumId=${encodeURIComponent(album.id)}`);
           publicRes = await resp.json();
         }
       } catch (_) {}

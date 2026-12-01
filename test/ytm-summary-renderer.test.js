@@ -421,3 +421,162 @@ test('E: renderer public album browsing calls ytmPublicAlbum without user cookie
   assert.equal(album._tracks.length, 1);
   assert.equal(album._tracks[0].title, 'Public Track');
 });
+
+test('P1.3 A: manual import with 2 playlists (1 ok, 2 error) imports 1 and does not create empty playlist 2', async () => {
+  const toasts = [];
+  const { sandbox } = createImportHarness({
+    googleImportLibrary: async () => ({
+      success: true,
+      accountId: 'accA',
+      tracks: [],
+      playlists: [
+        { id: 'PL_OK', name: 'Good Mix', complete: true, tracksHydrated: true, tracks: [{ id: 't1', title: 'Track 1' }] },
+        { id: 'PL_ERR', name: 'Broken Mix', failed: true, tracksHydrated: false, tracks: [] }
+      ],
+      albums: []
+    })
+  });
+  sandbox.showToast = (msg, type) => toasts.push({ msg, type });
+  sandbox.document.getElementById = () => null;
+  sandbox.document.getElementById = () => null;
+  sandbox.isSameTrack = (a, b) => a && b && a.id === b.id;
+  sandbox.stampAddedAt = (t) => t;
+  sandbox.sanitizeTrackForStorage = (t) => t;
+  sandbox.updateFavoritesBadge = () => {};
+  sandbox.updateFavoriteIcon = () => {};
+  sandbox.hydrateMissingPlaylistCovers = () => {};
+  sandbox.createPlaylist = (name, tracks, cover) => {
+    const pl = { id: 'pl-' + (sandbox.state.playlists.length + 1), name, tracks: tracks || [], cover };
+    sandbox.state.playlists.push(pl);
+    return pl;
+  };
+  await sandbox.handleGoogleLoginImport();
+
+  assert.equal(sandbox.state.playlists.length, 1);
+  assert.equal(sandbox.state.playlists[0].name, 'Good Mix');
+  assert.ok(toasts.some(t => t.msg.includes('Broken Mix')), 'must surface partial import notice naming skipped playlist');
+});
+
+test('P1.3 B: manual import preserves existing local tracks on upstream error', async () => {
+  const { sandbox } = createImportHarness({
+    googleImportLibrary: async () => ({
+      success: true,
+      accountId: 'accA',
+      tracks: [],
+      playlists: [
+        { id: 'PL_ERR', name: 'Local Mix', failed: true, tracksHydrated: false, tracks: [] }
+      ],
+      albums: []
+    })
+  });
+  sandbox.state.playlists = [
+    { id: 'local-1', ytId: 'PL_ERR', accountId: 'accA', name: 'Local Mix', tracks: [{ id: 'keep1', title: 'Keep Me' }] }
+  ];
+  await sandbox.handleGoogleLoginImport();
+
+  assert.equal(sandbox.state.playlists[0].tracks.length, 1);
+  assert.equal(sandbox.state.playlists[0].tracks[0].id, 'keep1');
+});
+
+test('P1.3 C: manual import with partial complete:false does not destructively reconcile existing local tracks', async () => {
+  const { sandbox } = createImportHarness({
+    googleImportLibrary: async () => ({
+      success: true,
+      accountId: 'accA',
+      tracks: [],
+      playlists: [
+        { id: 'PL_PART', name: 'Partial Mix', complete: false, tracks: [{ id: 't1', title: 'Only One' }] }
+      ],
+      albums: []
+    })
+  });
+  sandbox.state.playlists = [
+    { id: 'local-1', ytId: 'PL_PART', accountId: 'accA', name: 'Partial Mix', tracks: [{ id: 't1', title: 'Only One' }, { id: 't2', title: 'Keep Two' }] }
+  ];
+  await sandbox.handleGoogleLoginImport();
+
+  assert.equal(sandbox.state.playlists[0].tracks.length, 2);
+});
+
+test('P1.3 D: manual import with all playlists error + liked tracks ok imports liked tracks and no empty playlists', async () => {
+  const { sandbox } = createImportHarness({
+    googleImportLibrary: async () => ({
+      success: true,
+      accountId: 'accA',
+      tracks: [],
+      likes: [{ id: 'like1', title: 'Liked Song' }],
+      playlists: [
+        { id: 'PL_ERR1', name: 'Err 1', failed: true, tracks: [] }
+      ],
+      albums: []
+    })
+  });
+  sandbox.document.getElementById = () => null;
+  sandbox.isSameTrack = (a, b) => a && b && a.id === b.id;
+  sandbox.stampAddedAt = (t) => t;
+  sandbox.sanitizeTrackForStorage = (t) => t;
+  sandbox.updateFavoritesBadge = () => {};
+  sandbox.updateFavoriteIcon = () => {};
+  sandbox.hydrateMissingPlaylistCovers = () => {};
+  await sandbox.handleGoogleLoginImport();
+
+  assert.equal(sandbox.state.playlists.length, 0);
+  assert.equal(sandbox.state.favorites.length, 1);
+  assert.equal(sandbox.state.favorites[0].id, 'like1');
+});
+
+test('P1.3 E: manual import with all complete works normally', async () => {
+  const { sandbox } = createImportHarness({
+    googleImportLibrary: async () => ({
+      success: true,
+      accountId: 'accA',
+      tracks: [],
+      likes: [{ id: 'like1', title: 'Liked Song' }],
+      playlists: [
+        { id: 'PL_1', name: 'Mix 1', complete: true, tracksHydrated: true, tracks: [{ id: 't1', title: 'T1' }] }
+      ],
+      albums: []
+    })
+  });
+  sandbox.document.getElementById = () => null;
+  sandbox.isSameTrack = (a, b) => a && b && a.id === b.id;
+  sandbox.stampAddedAt = (t) => t;
+  sandbox.sanitizeTrackForStorage = (t) => t;
+  sandbox.updateFavoritesBadge = () => {};
+  sandbox.updateFavoriteIcon = () => {};
+  sandbox.hydrateMissingPlaylistCovers = () => {};
+  sandbox.createPlaylist = (name, tracks, cover) => {
+    const pl = { id: 'pl-' + (sandbox.state.playlists.length + 1), name, tracks: tracks || [], cover };
+    sandbox.state.playlists.push(pl);
+    return pl;
+  };
+  await sandbox.handleGoogleLoginImport();
+
+  assert.equal(sandbox.state.playlists.length, 1);
+  assert.equal(sandbox.state.playlists[0].tracks.length, 1);
+  assert.equal(sandbox.state.favorites.length, 1);
+});
+
+test('P1.3 HTTP fallback: artist.js uses /api/ytm/library-cancel and /api/ytm/public-album?albumId=...', async () => {
+  const fetchCalls = [];
+  const { sandbox } = createArtistHarness({});
+  sandbox.window.electronAPI = {};
+  sandbox.state.serverPort = 45678;
+  sandbox.fetch = async (url, opts) => {
+    fetchCalls.push({ url, opts });
+    return {
+      ok: true,
+      json: async () => ({ success: true, tracks: [{ id: 'pub1', title: 'Pub' }], album: { artist: 'Art', year: '2025' } })
+    };
+  };
+
+  sandbox.activePlaylistRequestId = 'req-123';
+  sandbox.cancelActivePlaylistSync && sandbox.cancelActivePlaylistSync();
+  await sandbox.openAlbum({ id: 'MPREb_HTTP1', platform: 'ytmusic', title: 'HTTP Album' });
+
+  const artistSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'artist.js'), 'utf8');
+  assert.ok(artistSrc.includes('/api/ytm/library-cancel'), 'artist.js must use /api/ytm/library-cancel');
+  assert.ok(!artistSrc.includes('/api/ytm/cancel-sync'), 'artist.js must not use /api/ytm/cancel-sync');
+  assert.ok(artistSrc.includes('/api/ytm/public-album?albumId='), 'artist.js must use /api/ytm/public-album?albumId=');
+  assert.ok(fetchCalls.some(c => c.url.includes('/api/ytm/public-album?albumId=MPREb_HTTP1')), 'openAlbum HTTP fallback must call ?albumId=');
+});

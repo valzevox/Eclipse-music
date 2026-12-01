@@ -313,3 +313,229 @@ test('G: Syntax check for server.js, main.js, preload.js', () => {
   execSync('node --check src/main/main.js', { stdio: 'inherit' });
   execSync('node --check src/main/preload.js', { stdio: 'inherit' });
 });
+
+test('H: HTTP server integration tests A-E (res.on close abort guard & ANDROID_VR album_queue fixture)', async () => {
+  const http = require('node:http');
+  const { startServer } = require('../src/server/server');
+
+  const origPostBrowse = YtmLibraryService.prototype._postBrowse;
+  const origFetchPage = YtmLibraryService.prototype.fetchPlaylistTracksPage;
+  const origFetchAlbum = YtmLibraryService.prototype.fetchPublicAlbum;
+
+  let upstreamAbortCount = 0;
+  let lastSignalAborted = false;
+  let delayMs = 0;
+
+  YtmLibraryService.prototype.fetchPlaylistTracksPage = async function (playlistId, opts = {}) {
+    const sig = opts.signal;
+    if (sig) {
+      sig.addEventListener('abort', () => {
+        upstreamAbortCount++;
+        lastSignalAborted = true;
+      }, { once: true });
+    }
+    if (delayMs > 0) {
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(resolve, delayMs);
+        if (sig) {
+          sig.addEventListener('abort', () => {
+            clearTimeout(t);
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORTED' }));
+          }, { once: true });
+        }
+      });
+    }
+    return {
+      success: true,
+      tracks: [{ id: 'trk_1', title: 'Page Track', artist: 'Artist' }],
+      nextContinuationToken: null,
+      complete: true,
+      pagesFetched: 1,
+      failed: false,
+      errorCode: null
+    };
+  };
+
+  const origFetch = globalThis.fetch;
+  YtmLibraryService.prototype._postBrowse = async function (headers, browseId, cont, signal) {
+    if (signal) {
+      signal.addEventListener('abort', () => {
+        upstreamAbortCount++;
+        lastSignalAborted = true;
+      }, { once: true });
+    }
+    if (delayMs > 0) {
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(resolve, delayMs);
+        if (signal) {
+          signal.addEventListener('abort', () => {
+            clearTimeout(t);
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORTED' }));
+          }, { once: true });
+        }
+      });
+    }
+    const err = new Error('HTTP 403');
+    err.httpStatus = 403;
+    throw err;
+  };
+
+  const mockFetch = async (url, init = {}) => {
+    if (String(url).includes('youtubei/v1/browse') && init.body && String(init.body).includes('ANDROID_VR')) {
+      if (init.signal) {
+        init.signal.addEventListener('abort', () => {
+          upstreamAbortCount++;
+          lastSignalAborted = true;
+        }, { once: true });
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          contents: {
+            singleColumnBrowseResultsRenderer: {
+              tabs: [{
+                tabRenderer: {
+                  content: {
+                    sectionListRenderer: {
+                      contents: [{
+                        musicShelfRenderer: {
+                          contents: [{
+                            musicResponsiveListItemRenderer: {
+                              playlistItemData: { videoId: 'mv_video_99' },
+                              flexColumns: [
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: {
+                                      runs: [{
+                                        text: 'VR Album Song',
+                                        navigationEndpoint: { watchEndpoint: { videoId: 'audio_track_99' } }
+                                      }]
+                                    }
+                                  }
+                                },
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: { runs: [{ text: 'VR Artist' }, { text: ' • ' }, { text: '3:45' }] }
+                                  }
+                                }
+                              ],
+                              thumbnail: {
+                                musicThumbnailRenderer: {
+                                  thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/vr-thumb.jpg', width: 544, height: 544 }] }
+                                }
+                              }
+                            }
+                          }]
+                        }
+                      }]
+                    }
+                  }
+                }
+              }]
+            }
+          }
+        })
+      };
+    }
+    return origFetch(url, init);
+  };
+  YtmLibraryService.prototype.fetchPublicAlbum = async function (albumId, opts = {}) {
+    const prevFetchImpl = this.fetchImpl;
+    this.fetchImpl = mockFetch;
+    try {
+      return await origFetchAlbum.call(this, albumId, opts);
+    } catch (err) {
+    console.error('H_ERR:', err);
+    throw err;
+  } finally {
+      this.fetchImpl = prevFetchImpl;
+    }
+  };
+
+  const port = await startServer(0);
+  const token = getServerToken();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // A: POST /api/ytm/playlist-tracks-page normal -> 200, upstream not aborted
+    upstreamAbortCount = 0;
+    const resA = await fetch(`${baseUrl}/api/ytm/playlist-tracks-page`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Eclipse-Token': token },
+      body: JSON.stringify({ playlistId: 'VLPL_1' })
+    });
+    assert.equal(resA.status, 200);
+    const jsonA = await resA.json();
+    assert.equal(jsonA.success, true);
+    assert.equal(upstreamAbortCount, 0);
+
+    // B: GET /api/ytm/public-album?albumId=... normal -> 200, upstream not aborted + ANDROID_VR fixture check
+    upstreamAbortCount = 0;
+    const resB = await fetch(`${baseUrl}/api/ytm/public-album?albumId=MPREb_VR`, {
+      headers: { 'X-Eclipse-Token': token }
+    });
+    assert.equal(resB.status, 200);
+    const jsonB = await resB.json();
+    assert.equal(jsonB.success, true);
+    assert.equal(jsonB.source, 'ANDROID_VR');
+    assert.equal(upstreamAbortCount, 0);
+    assert.equal(jsonB.tracks.length, 1);
+    assert.equal(jsonB.tracks[0].title, 'VR Album Song');
+    assert.equal(jsonB.tracks[0].artist, 'VR Artist');
+    assert.equal(jsonB.tracks[0].duration, '3:45');
+    assert.equal(jsonB.tracks[0].thumbnail, 'https://lh3.googleusercontent.com/vr-thumb.jpg');
+    assert.equal(jsonB.tracks[0].id, 'audio_track_99');
+
+    // C: POST /api/ytm/public-album normal -> 200, upstream not aborted
+    upstreamAbortCount = 0;
+    const resC = await fetch(`${baseUrl}/api/ytm/public-album`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Eclipse-Token': token },
+      body: JSON.stringify({ albumId: 'MPREb_VR' })
+    });
+    assert.equal(resC.status, 200);
+    const jsonC = await resC.json();
+    assert.equal(jsonC.success, true);
+    assert.equal(upstreamAbortCount, 0);
+
+    // D: Client aborts mid-flight -> upstream AbortSignal aborts
+    delayMs = 500;
+    lastSignalAborted = false;
+    await new Promise((resolve) => {
+      const req = http.request(`${baseUrl}/api/ytm/playlist-tracks-page`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Eclipse-Token': token }
+      }, () => {});
+      req.on('error', () => {});
+      req.write(JSON.stringify({ playlistId: 'VLPL_ABORT' }));
+      req.end();
+      setTimeout(() => {
+        req.destroy();
+        setTimeout(resolve, 60);
+      }, 40);
+    });
+    assert.equal(lastSignalAborted, true);
+
+    // E: Subsequent request after client abort succeeds normally
+    delayMs = 0;
+    upstreamAbortCount = 0;
+    const resE = await fetch(`${baseUrl}/api/ytm/playlist-tracks-page`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Eclipse-Token': token },
+      body: JSON.stringify({ playlistId: 'VLPL_AFTER' })
+    });
+    assert.equal(resE.status, 200);
+    const jsonE = await resE.json();
+    assert.equal(jsonE.success, true);
+    assert.equal(upstreamAbortCount, 0);
+  } catch (err) {
+    console.error('H_ERR:', err);
+    throw err;
+  } finally {
+    YtmLibraryService.prototype._postBrowse = origPostBrowse;
+    YtmLibraryService.prototype.fetchPlaylistTracksPage = origFetchPage;
+    YtmLibraryService.prototype.fetchPublicAlbum = origFetchAlbum;
+    await stopServer();
+  }
+});

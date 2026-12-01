@@ -2959,16 +2959,22 @@ async function handleGoogleLoginImport() {
       hydrateMissingPlaylistCovers(state.favorites);
     }
 
+    const skippedPlaylists = [];
     if (playlists.length > 0) {
       const syncEngine = window.EclipseAlbumSyncEngine || null;
       const normPlId = (raw) => (syncEngine && typeof syncEngine.normalizeUpstreamId === 'function')
         ? syncEngine.normalizeUpstreamId(raw)
         : String(raw || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
       for (const pl of playlists) {
-        const rawPlTracks = pl.tracks || [];
+        const isIncomplete = pl.tracksHydrated === false || pl.failed === true || pl.complete === false || (pl.fetchMeta && (pl.fetchMeta.failed === true || pl.fetchMeta.complete === false));
+        const rawPlTracks = (!isIncomplete && Array.isArray(pl.tracks)) ? pl.tracks : [];
         const plTracks = (syncEngine && typeof syncEngine.deduplicateTracks === 'function')
           ? syncEngine.deduplicateTracks(rawPlTracks)
           : rawPlTracks;
+        if (isIncomplete) {
+          skippedPlaylists.push(pl.name || pl.title || pl.id || 'Playlist');
+          continue;
+        }
         if (targetPlId !== 'new') {
           const targetPl = state.playlists.find(p => p.id === targetPlId);
           if (targetPl) {
@@ -3005,10 +3011,14 @@ async function handleGoogleLoginImport() {
             existingPl.accountId = accId;
             if (pl.cover && !existingPl.cover) existingPl.cover = pl.cover;
             if (syncEngine && typeof syncEngine.reconcilePlaylistTracks === 'function') {
+              const fetchMeta = pl.fetchMeta || {
+                complete: pl.complete === true && pl.failed !== true && pl.tracksHydrated !== false,
+                failed: pl.failed === true
+              };
               const rec = syncEngine.reconcilePlaylistTracks(
                 existingPl.tracks || [],
                 plTracks.map(t => stampAddedAt(t)),
-                pl.fetchMeta || { complete: true, failed: false }
+                fetchMeta
               );
               existingPl.tracks = rec.tracks;
               importedCount += rec.added;
@@ -3065,6 +3075,11 @@ async function handleGoogleLoginImport() {
         });
       }
       for (const pl of playlists) {
+        const isIncomplete = pl.tracksHydrated === false || pl.failed === true || pl.complete === false || (pl.fetchMeta && (pl.fetchMeta.failed === true || pl.fetchMeta.complete === false));
+        const fetchMeta = pl.fetchMeta || {
+          complete: pl.complete === true && pl.failed !== true && pl.tracksHydrated !== false,
+          failed: pl.failed === true
+        };
         incomingEntities.push({
           id: pl.id,
           title: pl.name,
@@ -3073,8 +3088,8 @@ async function handleGoogleLoginImport() {
           type: 'Playlist',
           platform: 'ytmusic',
           accountId: accId,
-          tracks: Array.isArray(pl.tracks) ? pl.tracks : [],
-          fetchMeta: pl.fetchMeta || { complete: true, failed: false },
+          tracks: (!isIncomplete && Array.isArray(pl.tracks)) ? pl.tracks : [],
+          fetchMeta,
           addedAt: Date.now()
         });
       }
@@ -3091,7 +3106,9 @@ async function handleGoogleLoginImport() {
       console.warn('[handleGoogleLoginImport] failed saving albums:', errSaveAlbums);
     }
 
-    const finishMsg = `Imported ${totalTracks} tracks`;
+    const finishMsg = skippedPlaylists.length > 0
+      ? `Imported ${totalTracks} tracks (skipped ${skippedPlaylists.length} failed/incomplete: ${skippedPlaylists.join(', ')})`
+      : `Imported ${totalTracks} tracks`;
     if (activeImportToast) {
       const toast = activeImportToast;
       const iconSpan = toast.querySelector('.toast-icon');

@@ -532,11 +532,18 @@ class YtmLibraryService {
           }
           if (trackRes && trackRes.success) {
             item.tracks = Array.isArray(trackRes.tracks) ? trackRes.tracks : [];
-            item.tracksHydrated = true;
-            item.complete = trackRes.complete;
+            item.complete = trackRes.complete === true;
+            item.failed = Boolean(trackRes.failed);
+            item.errorCode = trackRes.errorCode || null;
+            item.continuationRemaining = Boolean(trackRes.continuationRemaining);
+            item.tracksHydrated = item.complete && !item.failed;
           } else {
             item.tracks = [];
             item.tracksHydrated = false;
+            item.complete = false;
+            item.failed = true;
+            item.errorCode = (trackRes && trackRes.errorCode) || 'FETCH_ERROR';
+            item.continuationRemaining = Boolean(trackRes && trackRes.continuationRemaining);
           }
         }
         playlists.push(item);

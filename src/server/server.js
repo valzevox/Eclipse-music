@@ -11817,7 +11817,7 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
 
   if (parsedUrl.pathname === '/api/ytm/playlist-tracks-page' && req.method === 'POST') {
     const ac = new AbortController();
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) ac.abort();
     });
     let body = '';
@@ -11851,7 +11851,7 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
 
   if (parsedUrl.pathname === '/api/ytm/public-album' && (req.method === 'POST' || req.method === 'GET')) {
     const ac = new AbortController();
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) ac.abort();
     });
     const handlePublicAlbum = async (albumId) => {
