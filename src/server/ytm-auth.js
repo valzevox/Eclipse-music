@@ -47,6 +47,12 @@ class YtmAuthManager {
     return err;
   }
 
+  _masterKeyRecoveryError(message = 'Master key is missing while encrypted accounts exist; recovery required') {
+    const err = new Error(message);
+    err.code = 'MASTER_KEY_RECOVERY_REQUIRED';
+    return err;
+  }
+
   async _getOrCreateMasterKeyAsync() {
     if (this._cachedMasterKey && this._cachedMasterKey.length === 32) return this._cachedMasterKey;
 
@@ -58,9 +64,10 @@ class YtmAuthManager {
           this._cachedMasterKey = Buffer.from(existing.keyHex, 'hex');
           return this._cachedMasterKey;
         }
-        const err = new Error('Hardware vault returned invalid master key format');
-        err.code = 'MASTER_KEY_RECOVERY_REQUIRED';
-        throw err;
+        throw this._masterKeyRecoveryError('Hardware vault returned invalid master key format');
+      }
+      if (fs.existsSync(this.encStoragePath)) {
+        throw this._masterKeyRecoveryError('Hardware vault returned empty master key while encrypted accounts exist');
       }
 
       const newKey = crypto.randomBytes(32);
@@ -121,9 +128,10 @@ class YtmAuthManager {
           }
         }
 
-        const recoveryErr = new Error('Master key file exists but cannot be decrypted by safeStorage and is not valid legacy plaintext hex');
-        recoveryErr.code = 'MASTER_KEY_RECOVERY_REQUIRED';
-        throw recoveryErr;
+        throw this._masterKeyRecoveryError('Master key file exists but cannot be decrypted by safeStorage and is not valid legacy plaintext hex');
+      }
+      if (fs.existsSync(this.encStoragePath)) {
+        throw this._masterKeyRecoveryError('Master key file missing while encrypted accounts exist');
       }
       const newKey = crypto.randomBytes(32);
       const wrapped = ss.encryptString(newKey.toString('hex'));
@@ -146,6 +154,8 @@ class YtmAuthManager {
           return this._cachedMasterKey;
         }
       } catch (_) {}
+    } else if (fs.existsSync(this.encStoragePath)) {
+      throw this._masterKeyRecoveryError('Master key file missing while encrypted accounts exist');
     }
     const newKey = crypto.randomBytes(32);
     fs.writeFileSync(this.masterKeyPath, newKey.toString('hex'), { encoding: 'utf8', mode: 0o600 });
@@ -157,10 +167,17 @@ class YtmAuthManager {
     if (this._cachedMasterKey && this._cachedMasterKey.length === 32) return this._cachedMasterKey;
     if (this.vaultProvider && typeof this.vaultProvider.read === 'function') {
       const existing = this.vaultProvider.read();
-      if (existing !== null && existing !== undefined && typeof existing.keyHex === 'string' && /^[0-9a-f]{64}$/i.test(existing.keyHex)) {
-        this._cachedMasterKey = Buffer.from(existing.keyHex, 'hex');
-        return this._cachedMasterKey;
+      if (existing !== null && existing !== undefined) {
+        if (typeof existing.keyHex === 'string' && /^[0-9a-f]{64}$/i.test(existing.keyHex)) {
+          this._cachedMasterKey = Buffer.from(existing.keyHex, 'hex');
+          return this._cachedMasterKey;
+        }
+        throw this._masterKeyRecoveryError('Hardware vault returned invalid master key format');
       }
+      if (fs.existsSync(this.encStoragePath)) {
+        throw this._masterKeyRecoveryError('Hardware vault returned empty master key while encrypted accounts exist');
+      }
+      throw new Error('Master key not yet loaded or hardware vault is async. Await init() or saveAccounts()');
     }
     if (!this._canUseSafeStorage() && this.isPackaged) {
       throw this._secureStorageUnavailableError();
@@ -190,6 +207,8 @@ class YtmAuthManager {
           }
         } catch (_) {}
       }
+    } else if (fs.existsSync(this.encStoragePath)) {
+      throw this._masterKeyRecoveryError('Master key file missing while encrypted accounts exist');
     }
     throw new Error('Master key not yet loaded or hardware vault is async. Await init() or saveAccounts()');
   }
@@ -225,6 +244,7 @@ class YtmAuthManager {
   }
 
   async loadAccounts() {
+    this._lastLoadError = null;
     try {
       // 1. Try reading encrypted storage first
       if (fs.existsSync(this.encStoragePath)) {
@@ -244,6 +264,11 @@ class YtmAuthManager {
             }
           }
         } catch (encErr) {
+          if (encErr && (encErr.code === 'MASTER_KEY_RECOVERY_REQUIRED' || encErr.code === 'SECURE_STORAGE_UNAVAILABLE')) {
+            this._lastLoadError = encErr;
+            logger.log('warn', `ytm-auth: Recovery/security guard triggered during loadAccounts: ${encErr.message}`);
+            return this.accounts;
+          }
           logger.log('warn', `ytm-auth: Failed to decrypt accounts with master key: ${encErr.message}`);
         }
       }
