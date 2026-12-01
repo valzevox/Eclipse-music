@@ -1271,6 +1271,7 @@ test('P2-A Integration: storyboard defers until MV resolve, switches Track A->B 
 
   let resolveMvA;
   let resolveMvB;
+  let resolveMvC;
   const storyboardRequests = [];
   const storyboardDeferreds = new Map();
 
@@ -1293,6 +1294,7 @@ test('P2-A Integration: storyboard defers until MV resolve, switches Track A->B 
     resolveMv: (track) => new Promise((resolve) => {
       if (track.id === 'trackA') resolveMvA = resolve;
       else if (track.id === 'trackB') resolveMvB = resolve;
+      else if (track.id === 'trackC') resolveMvC = resolve;
     }),
     onStateChange: (st) => preview.handleSyncState(st, sync)
   });
@@ -1333,9 +1335,8 @@ test('P2-A Integration: storyboard defers until MV resolve, switches Track A->B 
   const frameB = preview.resolveFrameAtSongTime(10);
   assert.ok(frameB && frameB.sheetUrl.includes('vidBBBBBBBB'));
 
-  // 5. Late stale resolve for Track A (both via direct resolveMv race AND via late storyboard fetch race) cannot overwrite B
-  await sync.setTrack({ id: 'trackC', title: 'Track C', artist: 'Artist C' });
-  // Simulate trackA starting again while switching to trackD:
+  // 5. Late stale resolve for Track C / Track A (both via direct resolveMv race AND via late storyboard fetch race) cannot overwrite B
+  const trackCPromise = sync.setTrack({ id: 'trackC', title: 'Track C', artist: 'Artist C' });
   const trackAPromiseLate = sync.setTrack({ id: 'trackA', title: 'Track A Late' });
   const trackBPromiseWin = sync.setTrack({ id: 'trackB', title: 'Track B Win' });
   resolveMvB({ found: true, videoId: 'vidBBBBBBBB' });
@@ -1343,9 +1344,10 @@ test('P2-A Integration: storyboard defers until MV resolve, switches Track A->B 
   storyboardDeferreds.get('vidBBBBBBBB')(makeSpec('vidBBBBBBBB'));
   await preview._pendingPromise;
 
-  // Now resolve late Track A promise from an older generation
+  // Now resolve late Track A and Track C promises from older generations
   resolveMvA({ found: true, videoId: 'vidAAAAAAAA' });
-  await trackAPromiseLate;
+  resolveMvC({ found: true, videoId: 'vidCCCCCCCC' });
+  await Promise.all([trackCPromise, trackAPromiseLate, trackBPromiseWin]);
   assert.equal(sync.currentVideoId, 'vidBBBBBBBB');
   assert.equal(preview._videoId, 'vidBBBBBBBB');
 
