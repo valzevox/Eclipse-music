@@ -804,6 +804,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     isMuted: localStorage.getItem('eclipse_muted') === '1',
     volume: savedVolume,
     repeatMode: localStorage.getItem('eclipse_repeat_mode') || (localStorage.getItem('eclipse_repeat') === '1' ? 'one' : 'off'),
+    repeatNTarget: Number(localStorage.getItem('eclipse_repeat_n')) || 3,
+    repeatNRemaining: Math.max(0, (Number(localStorage.getItem('eclipse_repeat_n')) || 3) - 1),
     get isRepeat() { return this.repeatMode === 'one'; },
     set isRepeat(v) { this.repeatMode = v ? 'one' : 'off'; },
     isShuffle: localStorage.getItem('eclipse_shuffle') === '1',
@@ -5426,9 +5428,23 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         pauseSmooth();
         return;
       }
-      if (state.isRepeat) {
+      const repeatDecision = window.EclipseRepeatController
+        ? window.EclipseRepeatController.onTrackEnded({
+            repeatMode: state.repeatMode,
+            repeatNTarget: state.repeatNTarget,
+            repeatNRemaining: state.repeatNRemaining
+          })
+        : { action: state.isRepeat ? 'replay' : 'next', nextMode: state.repeatMode, nextRemaining: 0 };
+      state.repeatMode = repeatDecision.nextMode;
+      state.repeatNRemaining = repeatDecision.nextRemaining;
+
+      if (repeatDecision.action === 'replay') {
         el.nativeAudio.currentTime = 0;
         playSmooth();
+      } else if (repeatDecision.action === 'stop') {
+        localStorage.setItem('eclipse_repeat_mode', 'off');
+        updateRepeatUI(false);
+        pauseSmooth();
       } else {
         const expectedDur = getReliableTrackDuration();
         const pos = el.nativeAudio.currentTime || 0;
@@ -7836,19 +7852,28 @@ function bindCoverHoldZoom(wrapEl) {
       el.btnRepeat.innerHTML = REPEAT_ICONS.one;
       el.btnRepeat.setAttribute('title', 'Repeat: Current Track');
       if (showFeedback && typeof showToast === 'function') showToast('Repeat: Current Track', 'info');
+    } else if (mode === 'repeat-n') {
+      const n = state.repeatNTarget || 3;
+      el.btnRepeat.classList.add('active');
+      el.btnRepeat.innerHTML = REPEAT_ICONS.standard;
+      el.btnRepeat.setAttribute('title', `Repeat: ${n}x`);
+      if (showFeedback && typeof showToast === 'function') showToast(`Repeat: ${n}x`, 'info');
+    } else if (mode === 'stop-after') {
+      el.btnRepeat.classList.add('active');
+      el.btnRepeat.innerHTML = REPEAT_ICONS.standard;
+      el.btnRepeat.setAttribute('title', 'Stop After Current Track');
+      if (showFeedback && typeof showToast === 'function') showToast('Stop After Current Track', 'info');
     }
   }
 
   if (el.btnRepeat) {
     updateRepeatUI(false);
     el.btnRepeat.addEventListener('click', () => {
-      // Cycle: off -> all -> one -> off
-      if (state.repeatMode === 'off') {
-        state.repeatMode = 'all';
-      } else if (state.repeatMode === 'all') {
-        state.repeatMode = 'one';
-      } else {
-        state.repeatMode = 'off';
+      state.repeatMode = window.EclipseRepeatController
+        ? window.EclipseRepeatController.cycleMode(state.repeatMode)
+        : (state.repeatMode === 'off' ? 'all' : state.repeatMode === 'all' ? 'one' : 'off');
+      if (state.repeatMode === 'repeat-n') {
+        state.repeatNRemaining = Math.max(0, (state.repeatNTarget || 3) - 1);
       }
       localStorage.setItem('eclipse_repeat_mode', state.repeatMode);
       localStorage.setItem('eclipse_repeat', state.repeatMode === 'one' ? '1' : '0');
