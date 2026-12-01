@@ -2879,6 +2879,7 @@ ipcMain.on('window-minimize', () => {
         const doLikes = !opts || opts.doLikes !== false;
         const doPlaylists = !opts || opts.doPlaylists !== false;
         const doAlbums = !opts || opts.doAlbums !== false;
+        const includePlaylistTracks = Boolean(opts && opts.includePlaylistTracks === true);
         const expectedAccountId = (opts && opts.accountId) || null;
         const requestId = (opts && opts.requestId) || null;
 
@@ -2889,7 +2890,7 @@ ipcMain.on('window-minimize', () => {
           const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/library-full`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ doLikes, doPlaylists, doAlbums, expectedAccountId, requestId })
+            body: JSON.stringify({ doLikes, doPlaylists, doAlbums, includePlaylistTracks, expectedAccountId, requestId })
           });
           const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
           if (!res.ok) {
@@ -2946,6 +2947,37 @@ ipcMain.on('window-minimize', () => {
           return data;
         } catch (err) {
           return { success: false, tracks: [], nextContinuationToken: null, complete: false, pagesFetched: 0, failed: true, errorCode: 'NETWORK_ERROR', error: err.message };
+        }
+      });
+
+      ipcMain.handle('ytm-public-album', async (event, albumId, opts) => {
+        if (!albumId || typeof albumId !== 'string') {
+          return { success: false, tracks: [], complete: false, failed: true, errorCode: 'MISSING_ID', error: 'Invalid albumId' };
+        }
+        if (!serverPort) {
+          return { success: false, tracks: [], complete: false, failed: true, errorCode: 'BACKEND_UNAVAILABLE', error: 'Internal server not ready' };
+        }
+        try {
+          const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/public-album`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ albumId })
+          });
+          const data = await res.json().catch(() => ({ success: false, tracks: [], complete: false, failed: true, error: `HTTP ${res.status}` }));
+          if (!res.ok) {
+            return {
+              ...data,
+              success: false,
+              tracks: Array.isArray(data.tracks) ? data.tracks : [],
+              complete: false,
+              failed: true,
+              status: data.status || res.status,
+              httpStatus: data.httpStatus || res.status
+            };
+          }
+          return data;
+        } catch (err) {
+          return { success: false, tracks: [], complete: false, failed: true, errorCode: 'NETWORK_ERROR', error: err.message };
         }
       });
 

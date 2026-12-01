@@ -11775,6 +11775,7 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
           doLikes: payload.doLikes !== false,
           doPlaylists: payload.doPlaylists !== false,
           doAlbums: payload.doAlbums !== false,
+          includePlaylistTracks: payload.includePlaylistTracks === true,
           expectedAccountId: payload.expectedAccountId || null,
           requestId: payload.requestId || null
         });
@@ -11815,6 +11816,10 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
   }
 
   if (parsedUrl.pathname === '/api/ytm/playlist-tracks-page' && req.method === 'POST') {
+    const ac = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) ac.abort();
+    });
     let body = '';
     req.on('data', chunk => { body += chunk; });
     req.on('end', async () => {
@@ -11828,14 +11833,59 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
         const result = await ytmLibraryService.fetchPlaylistTracksPage(playlistId, {
           expectedAccountId: payload.expectedAccountId || null,
           continuationToken: payload.continuationToken || null,
-          requestId: payload.requestId || null
+          requestId: payload.requestId || null,
+          signal: ac.signal
         });
+        if (res.writableEnded) return;
         const status = result.success ? 200 : (result.httpStatus || result.status || 500);
         res.writeHead(status, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(result));
       } catch (e) {
+        if (res.writableEnded) return;
         res.writeHead(500, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ success: false, tracks: [], nextContinuationToken: null, complete: false, pagesFetched: 0, failed: true, errorCode: 'SERVER_ERROR', error: e.message }));
+      }
+    });
+    return;
+  }
+
+  if (parsedUrl.pathname === '/api/ytm/public-album' && (req.method === 'POST' || req.method === 'GET')) {
+    const ac = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) ac.abort();
+    });
+    const handlePublicAlbum = async (albumId) => {
+      try {
+        const cleanId = String(albumId || '').trim();
+        if (!cleanId) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, tracks: [], complete: false, failed: true, errorCode: 'MISSING_ID', error: 'Missing albumId' }));
+        }
+        const result = await ytmLibraryService.fetchPublicAlbum(cleanId, { signal: ac.signal });
+        if (res.writableEnded) return;
+        const status = result.success ? 200 : (result.httpStatus || result.status || 502);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(result));
+      } catch (e) {
+        if (res.writableEnded) return;
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, tracks: [], complete: false, failed: true, errorCode: 'SERVER_ERROR', error: e.message }));
+      }
+    };
+    if (req.method === 'GET') {
+      await handlePublicAlbum(parsedUrl.query.albumId || parsedUrl.query.browseId || '');
+      return;
+    }
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const payload = body ? JSON.parse(body) : {};
+        await handlePublicAlbum(payload.albumId || payload.browseId || '');
+      } catch (e) {
+        if (res.writableEnded) return;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, tracks: [], complete: false, failed: true, errorCode: 'INVALID_JSON', error: e.message }));
       }
     });
     return;

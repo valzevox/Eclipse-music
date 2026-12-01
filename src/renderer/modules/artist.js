@@ -438,6 +438,7 @@ function renderSavedAlbums() {
 
 let currentAlbumRunId = 0;
 let activePlaylistAbortController = null;
+let activePlaylistRequestId = null;
 const ytmPlaylistDetailsCache = new Map();
 
 function normalizeYtmPlaylistCacheKey(playlistId, accountId) {
@@ -451,6 +452,21 @@ function cancelActiveYtmPlaylistHydration() {
   if (activePlaylistAbortController) {
     try { activePlaylistAbortController.abort(); } catch (_) {}
     activePlaylistAbortController = null;
+  }
+  if (activePlaylistRequestId) {
+    const reqId = activePlaylistRequestId;
+    activePlaylistRequestId = null;
+    if (typeof window !== 'undefined' && window.electronAPI && typeof window.electronAPI.cancelLibrarySync === 'function') {
+      try { Promise.resolve(window.electronAPI.cancelLibrarySync(reqId)).catch(() => {}); } catch (_) {}
+    } else if (typeof fetch === 'function' && typeof state !== 'undefined' && state && state.serverPort) {
+      try {
+        fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/cancel-sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: reqId })
+        }).catch(() => {});
+      } catch (_) {}
+    }
   }
 }
 
@@ -655,42 +671,56 @@ async function openAlbum(album) {
     const effectiveAccountId = album.accountId || (typeof activeYtmAccountId !== 'undefined' ? activeYtmAccountId : 'default');
     const playlistCacheKey = normalizeYtmPlaylistCacheKey(album.id, effectiveAccountId);
 
-    if (isYtmPlaylist && !tracks) {
-      const cached = ytmPlaylistDetailsCache.get(playlistCacheKey);
-      if (cached && Array.isArray(cached.tracks) && cached.tracks.length > 0) {
-        tracks = cached.tracks;
-        album._continuation = cached.continuation || null;
-        album._complete = !!cached.complete;
-      }
-    }
-
-    let ytmFetchMeta = null;
-    if (!tracks && isYtmPlaylist) {
-      const controller = new AbortController();
-      activePlaylistAbortController = controller;
-      const fetchPage = async (continuationToken) => {
-        if (window.electronAPI && typeof window.electronAPI.fetchYouTubePlaylistTracksPage === 'function') {
-          return window.electronAPI.fetchYouTubePlaylistTracksPage({
-            playlistId: album.id,
-            continuation: continuationToken || null,
-            accountId: effectiveAccountId !== 'default' ? effectiveAccountId : null
-          });
+    let ytmPlaylistController = null;
+    let ytmPlaylistRequestId = null;
+    let ytmFetchPage = null;
+    if (isYtmPlaylist) {
+      ytmPlaylistController = new AbortController();
+      ytmPlaylistRequestId = `ytm_pl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      activePlaylistAbortController = ytmPlaylistController;
+      activePlaylistRequestId = ytmPlaylistRequestId;
+      const expectedAccountId = effectiveAccountId !== 'default' ? effectiveAccountId : null;
+      ytmFetchPage = async (continuationToken) => {
+        const opts = {
+          continuationToken: continuationToken || null,
+          expectedAccountId,
+          requestId: ytmPlaylistRequestId
+        };
+        if (window.electronAPI && typeof window.electronAPI.ytmPlaylistTracksPage === 'function') {
+          return window.electronAPI.ytmPlaylistTracksPage(album.id, opts);
         }
         const resp = await fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/playlist-tracks-page`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             playlistId: album.id,
-            continuation: continuationToken || null,
-            accountId: effectiveAccountId !== 'default' ? effectiveAccountId : null
+            continuationToken: opts.continuationToken,
+            expectedAccountId: opts.expectedAccountId,
+            requestId: opts.requestId
           }),
-          signal: controller.signal
+          signal: ytmPlaylistController.signal
         });
         return resp.json();
       };
+    }
 
-      const pageRes = await fetchPage(null);
-      if (currentAlbumRunId !== runId || controller.signal.aborted) return;
+    if (isYtmPlaylist && !tracks) {
+      const cached = ytmPlaylistDetailsCache.get(playlistCacheKey);
+      if (cached && Array.isArray(cached.tracks) && cached.tracks.length > 0) {
+        tracks = cached.tracks.slice();
+        const cachedNext = cached.nextContinuationToken !== undefined ? cached.nextContinuationToken : (cached.continuation || null);
+        album._continuation = cachedNext;
+        album._complete = cached.complete === true && !cachedNext;
+        album._fetchNextPage = ytmFetchPage;
+        album._abortController = ytmPlaylistController;
+        album._requestId = ytmPlaylistRequestId;
+      }
+    }
+
+    let ytmFetchMeta = null;
+    if (!tracks && isYtmPlaylist) {
+      const pageRes = await ytmFetchPage(null);
+      if (currentAlbumRunId !== runId || ytmPlaylistController.signal.aborted) return;
       if (!pageRes || pageRes.success === false) {
         const errMsg = (pageRes && pageRes.error) || 'Không thể tải danh sách bài hát từ YouTube Music.';
         if (listEl) {
@@ -704,18 +734,47 @@ async function openAlbum(album) {
         return;
       }
       tracks = Array.isArray(pageRes.tracks) ? pageRes.tracks : [];
-      album._continuation = pageRes.continuation || null;
-      album._complete = pageRes.complete === true || !pageRes.continuation;
+      const nextTok = pageRes.nextContinuationToken !== undefined ? pageRes.nextContinuationToken : (pageRes.continuation || null);
+      album._continuation = nextTok;
+      album._complete = pageRes.complete === true && !nextTok;
       ytmFetchMeta = { complete: album._complete, failed: false };
       if (tracks.length > 0 || album._complete) {
         ytmPlaylistDetailsCache.set(playlistCacheKey, {
           tracks: tracks.slice(),
+          nextContinuationToken: album._continuation,
           continuation: album._continuation,
           complete: album._complete
         });
       }
-      album._fetchNextPage = fetchPage;
-      album._abortController = controller;
+      album._fetchNextPage = ytmFetchPage;
+      album._abortController = ytmPlaylistController;
+      album._requestId = ytmPlaylistRequestId;
+    } else if (!tracks && !isYtmPlaylist && (album.platform === 'ytmusic' || String(album.id).startsWith('MPREb_'))) {
+      let publicRes = null;
+      try {
+        if (window.electronAPI && typeof window.electronAPI.ytmPublicAlbum === 'function') {
+          publicRes = await window.electronAPI.ytmPublicAlbum(album.id, { title: album.title || '', artist: album.artist || '' });
+        } else if (typeof fetch === 'function' && state && state.serverPort) {
+          const resp = await fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/public-album?id=${encodeURIComponent(album.id)}`);
+          publicRes = await resp.json();
+        }
+      } catch (_) {}
+      if (publicRes && publicRes.success !== false && Array.isArray(publicRes.tracks) && publicRes.tracks.length > 0) {
+        tracks = publicRes.tracks;
+        if (publicRes.album && publicRes.album.artist && !albumArtist) albumArtist = publicRes.album.artist;
+        if (publicRes.album && publicRes.album.year && !albumYear) albumYear = publicRes.album.year;
+        ytmFetchMeta = { complete: true, failed: false };
+      } else if (window.electronAPI && typeof window.electronAPI.fetchYouTubeAlbumTracks === 'function') {
+        try {
+          const ytRes = await window.electronAPI.fetchYouTubeAlbumTracks(album.id, { accountId: activeYtmAccountId !== 'default' ? activeYtmAccountId : null });
+          ytmFetchMeta = ytRes;
+          if (ytRes && ytRes.success && !ytRes.failed && Array.isArray(ytRes.tracks)) {
+            if (ytRes.tracks.length > 0 || ytRes.complete === true) {
+              tracks = ytRes.tracks;
+            }
+          }
+        } catch (_) {}
+      }
     } else if (!tracks && window.electronAPI && window.electronAPI.fetchYouTubeAlbumTracks && (album.platform === 'ytmusic' || String(album.id).startsWith('MPREb_') || String(album.id).startsWith('VL') || String(album.id).startsWith('PL'))) {
       try {
         const ytRes = await window.electronAPI.fetchYouTubeAlbumTracks(album.id, { accountId: activeYtmAccountId !== 'default' ? activeYtmAccountId : null });
@@ -924,11 +983,13 @@ async function openAlbum(album) {
               listEl.appendChild(row);
             });
           }
-          album._continuation = nextRes.continuation || null;
-          album._complete = nextRes.complete === true || !nextRes.continuation;
+          const nextTok = nextRes.nextContinuationToken !== undefined ? nextRes.nextContinuationToken : (nextRes.continuation || null);
+          album._continuation = nextTok;
+          album._complete = nextRes.complete === true && !nextTok;
           if (tracks.length > 0 || album._complete) {
             ytmPlaylistDetailsCache.set(playlistCacheKey, {
               tracks: tracks.slice(),
+              nextContinuationToken: album._continuation,
               continuation: album._continuation,
               complete: album._complete
             });

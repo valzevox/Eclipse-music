@@ -507,7 +507,9 @@ class YtmLibraryService {
         token = (nextToken && nextToken !== token) ? nextToken : null;
       }
 
-      const playlists = rawPlaylists.map((pl) => {
+      const includePlaylistTracks = opts.includePlaylistTracks === true;
+      const playlists = [];
+      for (const pl of rawPlaylists) {
         const item = {
           id: pl.id,
           name: pl.name,
@@ -517,8 +519,28 @@ class YtmLibraryService {
         if (typeof pl.trackCount === 'number' && Number.isFinite(pl.trackCount)) {
           item.trackCount = pl.trackCount;
         }
-        return item;
-      });
+        if (includePlaylistTracks && pl.id) {
+          const browseId = (pl.id.startsWith('PL') && !pl.id.startsWith('VLPL')) ? `VL${pl.id}` : pl.id;
+          const trackRes = await this.fetchTracksPaginated(browseId, {
+            expectedAccountId: opts.expectedAccountId || null,
+            signal: opts.signal
+          });
+          if (trackRes && trackRes.errorCode === 'ABORTED') {
+            const abortErr = new Error(trackRes.error || 'Request aborted');
+            abortErr.code = 'ABORTED';
+            throw abortErr;
+          }
+          if (trackRes && trackRes.success) {
+            item.tracks = Array.isArray(trackRes.tracks) ? trackRes.tracks : [];
+            item.tracksHydrated = true;
+            item.complete = trackRes.complete;
+          } else {
+            item.tracks = [];
+            item.tracksHydrated = false;
+          }
+        }
+        playlists.push(item);
+      }
 
       return {
         success: true,
@@ -551,7 +573,11 @@ class YtmLibraryService {
     const requestId = opts.requestId ? String(opts.requestId) : null;
     const controller = new AbortController();
     if (requestId) this.activeControllers.set(requestId, controller);
-    const signal = opts.signal || controller.signal;
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+    const signal = controller.signal;
     const expectedAccountId = opts.expectedAccountId || null;
     const continuationToken = opts.continuationToken ? String(opts.continuationToken) : null;
 

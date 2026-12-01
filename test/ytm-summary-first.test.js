@@ -276,6 +276,36 @@ test('F: Public album (anonymous WEB_REMIX, 403 -> ANDROID_VR fallback, abort no
   assert.equal(seenHeaders.length, callsBeforeAbort + 1);
 });
 
+test('D: includePlaylistTracks:true hydrates playlist tracks while default stays summary-only', async () => {
+  const svc = new YtmLibraryService(createMockAccountManager());
+  const paginatedCalls = [];
+  svc._postBrowse = async () => makePlaylistPage([{ id: 'VLPL_1', name: 'Playlist 1' }]);
+  svc.fetchTracksPaginated = async (browseId) => {
+    paginatedCalls.push(browseId);
+    return {
+      success: true,
+      tracks: [{ id: 't1', title: 'Track 1', artist: 'Artist 1' }],
+      complete: true,
+      failed: false,
+      errorCode: null,
+      pagesFetched: 1,
+      continuationRemaining: false
+    };
+  };
+
+  const summaryRes = await svc.fetchFullLibrary({ doLikes: false, doAlbums: false });
+  assert.equal(summaryRes.success, true, JSON.stringify(summaryRes));
+  assert.equal(paginatedCalls.length, 0);
+  assert.equal(summaryRes.playlists[0].tracksHydrated, false);
+
+  const fullRes = await svc.fetchFullLibrary({ doLikes: false, doAlbums: false, includePlaylistTracks: true });
+  assert.equal(fullRes.success, true);
+  assert.deepEqual(paginatedCalls, ['VLPL_1']);
+  assert.equal(fullRes.playlists[0].tracksHydrated, true);
+  assert.equal(fullRes.playlists[0].tracks.length, 1);
+  assert.equal(fullRes.playlists[0].tracks[0].id, 't1');
+});
+
 test('G: Syntax check for server.js, main.js, preload.js', () => {
   const { execSync } = require('node:child_process');
   execSync('node --check src/server/ytm-library-service.js', { stdio: 'inherit' });
