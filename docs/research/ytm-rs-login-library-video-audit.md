@@ -21,16 +21,16 @@
   - Trên non-Windows khi thiếu Secret Service, fallback sang file `.secret` với quyền `0o600` và ghi atomic (`.secret.tmp` -> `fs::rename`).
 
 ### 1.2 Eclipse PC Login & OAuth PKCE
+- **CDP Chrome/Edge Login (Luồng UI thực tế đang dùng):**
+  - `src/renderer/modules/import.js` -> `window.electronAPI.googleLogin()` -> preload IPC `google-login` -> `src/main/main.js`.
+  - Handler khởi chạy Chrome/Edge với `user-data-dir` tạm thời và CDP (`--remote-debugging-port`) để người dùng đăng nhập và trích xuất cookie.
 - **Browser Login Extension Pairing & Gecko Profile Import (`src/main/browser-login/browser-login-service.js`, `browser-pairing-server.js`):**
   - `BrowserPairingServer` mở HTTP server cục bộ `127.0.0.1:0` (ephemeral port), sinh `nonce` 64-hex dùng 1 lần, kiểm tra `Host` header, `Origin` (`chrome-extension://` hoặc `moz-extension://`), rate-limit và giới hạn số lần redeem (`maxRedeemAttempts = 5`).
   - Hỗ trợ đọc trực tiếp cookie từ profile Gecko (`importFromGeckoProfile`).
   - `BrowserLoginService.authenticateWithRecords()` trích xuất `SAPISID` / `__Secure-3PAPISID`, dựng `cookieHeader` + `netscapeJar` và gọi `/api/ytm/intercept-cookie` trên backend.
 - **Google OAuth PKCE (`src/main/google-oauth.js`, `src/main/main.js`, `src/main/youtube-data.js`):**
   - Dùng `code_verifier` + `S256` `code_challenge` + `state` cho scope `https://www.googleapis.com/auth/youtube.readonly`.
-  - Call sites xác thực được qua grep:
-    - `src/main/main.js:1819` (`getGoogleAccessToken()`)
-    - `src/main/main.js:1835` (`startGoogleOAuthLogin()`)
-    - `src/main/main.js:20` & `src/main/youtube-data.js:132` (`fetchYouTubeLibrary()`)
+  - Trạng thái call site: `startGoogleOAuthLogin()` (`src/main/main.js:1835`), `getGoogleAccessToken()` (`src/main/main.js:1819`) là function definitions chưa xác minh được production invocation; `fetchYouTubeLibrary()` (`src/main/youtube-data.js:132`) có function definition và test nhưng chưa tìm thấy production consumer. Đây là OAuth PKCE helper chưa tìm thấy call site, pending xác minh (không xóa).
 - **Audit `.ytm-master-key.bin` Fallback (`src/server/ytm-auth.js:18, 65-98`):**
   - Thứ tự ưu tiên: (1) `vaultProvider` (hardware keystore) -> (2) Electron `safeStorage` (DPAPI/Keychain) -> (3) **Fallback plaintext hex** ghi ra `.ytm-master-key.bin` với `mode: 0o600`.
   - **Lỗ hổng bảo mật:** Trên Windows, `mode: 0o600` bị bỏ qua; trong bản packaged, nếu `safeStorage.isEncryptionAvailable()` trả về `false`, master key 256-bit được lưu dưới dạng **plaintext hex** trên đĩa. Cần chuyển sang **fail-closed** cho bản packaged (từ chối lưu plaintext, báo lỗi yêu cầu OS keyring/DPAPI).
@@ -47,7 +47,8 @@ flowchart LR
     R5 --> R6["Api::rotate() + epoch"]
   end
 
-  subgraph ECLIPSE["Eclipse PC (Pairing + OAuth + Vault)"]
+  subgraph ECLIPSE["Eclipse PC (CDP + Pairing + Gecko + Vault)"]
+    E0["UI import.js -> googleLogin() -> IPC google-login -> Chrome/Edge CDP"] -->|Cookies| E4
     E1["BrowserPairingServer (127.0.0.1:0, nonce)"] -->|Ext Origin| E2["BrowserLoginService"]
     E3["Gecko Profile Reader"] --> E2
     E2 -->|POST /api/ytm/intercept-cookie| E4["YtmAuthManager"]
