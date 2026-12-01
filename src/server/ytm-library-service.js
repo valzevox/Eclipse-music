@@ -273,6 +273,73 @@ function buildActiveAccountHeaders(account) {
   return headers;
 }
 
+function extractAlbumSaveId(root) {
+  if (!root || typeof root !== 'object') return null;
+  let found = null;
+  const seen = new Set();
+  function walk(node) {
+    if (found || !node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (typeof node.playlistId === 'string' && node.playlistId.startsWith('OLAK')) {
+      found = node.playlistId;
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+    } else {
+      for (const val of Object.values(node)) walk(val);
+    }
+  }
+  walk(root);
+  return found;
+}
+
+function parseAlbumQueueSongs(nextData) {
+  const list = nextData?.contents?.singleColumnWatchNextResults?.playlist?.playlist;
+  if (!list || typeof list.title !== 'string' || !list.title.startsWith('Album')) {
+    return null;
+  }
+  const contents = Array.isArray(list.contents) ? list.contents : [];
+  if (contents.length === 0) return null;
+  const songs = [];
+  for (const entry of contents) {
+    const r = entry?.playlistPanelVideoRenderer;
+    if (!r || typeof r.videoId !== 'string' || !r.videoId) return null;
+    const title = extractText(r.title);
+    if (!title) return null;
+    const duration = parseDurationSec(extractText(r.lengthText));
+    songs.push({ id: r.videoId, title, duration });
+  }
+  return songs;
+}
+
+function normalizeAlbumTitle(str) {
+  return String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function applyAlbumQueueSongs(tracks, queueSongs) {
+  if (!Array.isArray(tracks) || !Array.isArray(queueSongs) || queueSongs.length !== tracks.length) {
+    return tracks;
+  }
+  return tracks.map((track, idx) => {
+    const song = queueSongs[idx];
+    if (!song) return track;
+    if (normalizeAlbumTitle(track.title) !== normalizeAlbumTitle(song.title)) {
+      return track;
+    }
+    if (track.id === song.id) {
+      return song.duration != null ? { ...track, duration: song.duration } : track;
+    }
+    return {
+      ...track,
+      id: song.id,
+      videoId: song.id,
+      url: `https://www.youtube.com/watch?v=${song.id}`,
+      duration: song.duration != null ? song.duration : track.duration
+    };
+  });
+}
+
 class YtmLibraryService {
   constructor(ytmAuth, options = {}) {
     this.ytmAuth = ytmAuth;
@@ -672,6 +739,40 @@ class YtmLibraryService {
     }
   }
 
+  async _fetchAndroidVrAlbumQueue(playlistId, signal) {
+    if (!playlistId || !String(playlistId).startsWith('OLAK')) return null;
+    const body = {
+      context: {
+        client: {
+          clientName: 'ANDROID_VR',
+          clientVersion: '1.73.21',
+          deviceMake: 'Pico',
+          deviceModel: 'A8110',
+          osName: 'Android',
+          osVersion: '10',
+          androidSdkVersion: 29,
+          hl: 'en',
+          gl: 'US'
+        }
+      },
+      playlistId: String(playlistId),
+      contentCheckOk: true,
+      racyCheckOk: true
+    };
+    const res = await this.fetchImpl('https://youtubei.googleapis.com/youtubei/v1/next?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'com.google.android.apps.youtube.vr.pico/1.73.21 (Linux; U; Android 10; A8110 Build/QKQ1) gzip'
+      },
+      body: JSON.stringify(body),
+      signal
+    });
+    if (!res.ok) return null;
+    const nextData = await res.json();
+    return parseAlbumQueueSongs(nextData);
+  }
+
   async fetchPublicAlbum(albumId, opts = {}) {
     const rawId = String(albumId || '').trim();
     if (!rawId) {
@@ -699,7 +800,18 @@ class YtmLibraryService {
 
     try {
       const data = await this._postBrowse(anonHeaders, rawId, null, signal);
-      const tracks = extractTracksFromPage(data, new Set());
+      let tracks = extractTracksFromPage(data, new Set());
+      const saveId = extractAlbumSaveId(data);
+      if (saveId && tracks.length > 0) {
+        try {
+          const queueSongs = await this._fetchAndroidVrAlbumQueue(saveId, signal);
+          if (queueSongs) {
+            tracks = applyAlbumQueueSongs(tracks, queueSongs);
+          }
+        } catch (qErr) {
+          if (qErr.name === 'AbortError' || qErr.code === 'ABORTED') throw qErr;
+        }
+      }
       return {
         success: true,
         albumId: rawId,
@@ -763,7 +875,18 @@ class YtmLibraryService {
           throw vrErr;
         }
         const vrData = await vrRes.json();
-        const tracks = extractTracksFromPage(vrData, new Set());
+        let tracks = extractTracksFromPage(vrData, new Set());
+        const saveId = extractAlbumSaveId(vrData);
+        if (saveId && tracks.length > 0) {
+          try {
+            const queueSongs = await this._fetchAndroidVrAlbumQueue(saveId, signal);
+            if (queueSongs) {
+              tracks = applyAlbumQueueSongs(tracks, queueSongs);
+            }
+          } catch (qErr) {
+            if (qErr.name === 'AbortError' || qErr.code === 'ABORTED') throw qErr;
+          }
+        }
         return {
           success: true,
           albumId: rawId,

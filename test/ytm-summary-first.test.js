@@ -316,17 +316,19 @@ test('G: Syntax check for server.js, main.js, preload.js', () => {
 
 test('H: HTTP server integration tests A-E (res.on close abort guard & ANDROID_VR album_queue fixture)', async () => {
   const http = require('node:http');
-  const { startServer } = require('../src/server/server');
+  const { startServer, stopServer, getServerToken } = require('../src/server/server');
 
   const origPostBrowse = YtmLibraryService.prototype._postBrowse;
   const origFetchPage = YtmLibraryService.prototype.fetchPlaylistTracksPage;
   const origFetchAlbum = YtmLibraryService.prototype.fetchPublicAlbum;
 
+  let serverStarted = false;
   let upstreamAbortCount = 0;
   let lastSignalAborted = false;
   let delayMs = 0;
 
-  YtmLibraryService.prototype.fetchPlaylistTracksPage = async function (playlistId, opts = {}) {
+  try {
+    YtmLibraryService.prototype.fetchPlaylistTracksPage = async function (playlistId, opts = {}) {
     const sig = opts.signal;
     if (sig) {
       sig.addEventListener('abort', () => {
@@ -453,11 +455,11 @@ test('H: HTTP server integration tests A-E (res.on close abort guard & ANDROID_V
     }
   };
 
-  const port = await startServer(0);
-  const token = getServerToken();
-  const baseUrl = `http://127.0.0.1:${port}`;
+    const port = await startServer(0);
+    serverStarted = true;
+    const token = getServerToken();
+    const baseUrl = `http://127.0.0.1:${port}`;
 
-  try {
     // A: POST /api/ytm/playlist-tracks-page normal -> 200, upstream not aborted
     upstreamAbortCount = 0;
     const resA = await fetch(`${baseUrl}/api/ytm/playlist-tracks-page`, {
@@ -483,9 +485,9 @@ test('H: HTTP server integration tests A-E (res.on close abort guard & ANDROID_V
     assert.equal(jsonB.tracks.length, 1);
     assert.equal(jsonB.tracks[0].title, 'VR Album Song');
     assert.equal(jsonB.tracks[0].artist, 'VR Artist');
-    assert.equal(jsonB.tracks[0].duration, '3:45');
+    assert.equal(jsonB.tracks[0].duration, 225);
     assert.equal(jsonB.tracks[0].thumbnail, 'https://lh3.googleusercontent.com/vr-thumb.jpg');
-    assert.equal(jsonB.tracks[0].id, 'audio_track_99');
+    assert.equal(jsonB.tracks[0].id, 'mv_video_99');
 
     // C: POST /api/ytm/public-album normal -> 200, upstream not aborted
     upstreamAbortCount = 0;
@@ -536,6 +538,169 @@ test('H: HTTP server integration tests A-E (res.on close abort guard & ANDROID_V
     YtmLibraryService.prototype._postBrowse = origPostBrowse;
     YtmLibraryService.prototype.fetchPlaylistTracksPage = origFetchPage;
     YtmLibraryService.prototype.fetchPublicAlbum = origFetchAlbum;
-    await stopServer();
+    if (serverStarted) {
+      await stopServer();
+    }
+  }
+});
+
+test('I: ANDROID_VR album_queue normalizes MV IDs to Audio IDs with count/title/queue-type guards', async () => {
+  const makeBrowseFixture = (tracks) => ({
+    contents: {
+      singleColumnBrowseResultsRenderer: {
+        tabs: [{
+          tabRenderer: {
+            content: {
+              sectionListRenderer: {
+                contents: [{
+                  musicShelfRenderer: {
+                    contents: tracks.map((t) => ({
+                      musicResponsiveListItemRenderer: {
+                        playlistItemData: { videoId: t.id },
+                        navigationEndpoint: {
+                          watchEndpoint: { playlistId: 'OLAK5uy_test_album_123' }
+                        },
+                        flexColumns: [
+                          {
+                            musicResponsiveListItemFlexColumnRenderer: {
+                              text: { runs: [{ text: t.title }] }
+                            }
+                          },
+                          {
+                            musicResponsiveListItemFlexColumnRenderer: {
+                              text: { runs: [{ text: t.artist }, { text: t.durationText }] }
+                            }
+                          }
+                        ]
+                      }
+                    }))
+                  }
+                }]
+              }
+            }
+          }
+        }]
+      }
+    }
+  });
+
+  const makeNextFixture = (queueTitle, items) => ({
+    contents: {
+      singleColumnWatchNextResults: {
+        playlist: {
+          playlist: {
+            title: queueTitle,
+            contents: items.map((item) => ({
+              playlistPanelVideoRenderer: {
+                videoId: item.id,
+                title: { runs: [{ text: item.title }] },
+                lengthText: { runs: [{ text: item.durationText }] }
+              }
+            }))
+          }
+        }
+      }
+    }
+  });
+
+  // 1. Happy path: MV ID -> Audio ID + audio duration update
+  {
+    let nextReqHeaders = null;
+    let nextReqBody = null;
+    const svc = new YtmLibraryService(null, {
+      fetchImpl: async (url, init = {}) => {
+        if (String(url).includes('/youtubei/v1/next')) {
+          nextReqHeaders = init.headers || {};
+          nextReqBody = JSON.parse(init.body || '{}');
+          return {
+            ok: true,
+            status: 200,
+            json: async () => makeNextFixture('Album - Test Album', [
+              { id: 'audio_1', title: 'Track One', durationText: '3:45' },
+              { id: 'audio_2', title: 'Track Two', durationText: '4:10' }
+            ])
+          };
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      }
+    });
+    svc._postBrowse = async () => makeBrowseFixture([
+      { id: 'mv_1', title: 'Track One', artist: 'Artist A', durationText: '4:05' },
+      { id: 'mv_2', title: 'Track Two', artist: 'Artist A', durationText: '4:10' }
+    ]);
+
+    const res = await svc.fetchPublicAlbum('MPREb_HAPPY');
+    assert.equal(res.success, true);
+    assert.equal(nextReqBody.playlistId, 'OLAK5uy_test_album_123');
+    assert.equal(nextReqBody.context.client.clientName, 'ANDROID_VR');
+    assert.equal(nextReqHeaders.Cookie, undefined);
+    assert.equal(nextReqHeaders.Authorization, undefined);
+    assert.equal(res.tracks[0].id, 'audio_1');
+    assert.equal(res.tracks[0].duration, 225);
+    assert.equal(res.tracks[1].id, 'audio_2');
+    assert.equal(res.tracks[1].duration, 250);
+  }
+
+  // 2. Title mismatch keeps original ID
+  {
+    const svc = new YtmLibraryService(null, {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => makeNextFixture('Album - Test Album', [
+          { id: 'audio_1', title: 'Different Title', durationText: '3:45' }
+        ])
+      })
+    });
+    svc._postBrowse = async () => makeBrowseFixture([
+      { id: 'mv_1', title: 'Track One', artist: 'Artist A', durationText: '4:05' }
+    ]);
+
+    const res = await svc.fetchPublicAlbum('MPREb_TITLE_MISMATCH');
+    assert.equal(res.success, true);
+    assert.equal(res.tracks[0].id, 'mv_1');
+    assert.equal(res.tracks[0].duration, 245);
+  }
+
+  // 3. Count mismatch skips mapping
+  {
+    const svc = new YtmLibraryService(null, {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => makeNextFixture('Album - Test Album', [
+          { id: 'audio_1', title: 'Track One', durationText: '3:45' }
+        ])
+      })
+    });
+    svc._postBrowse = async () => makeBrowseFixture([
+      { id: 'mv_1', title: 'Track One', artist: 'Artist A', durationText: '4:05' },
+      { id: 'mv_2', title: 'Track Two', artist: 'Artist A', durationText: '4:10' }
+    ]);
+
+    const res = await svc.fetchPublicAlbum('MPREb_COUNT_MISMATCH');
+    assert.equal(res.success, true);
+    assert.equal(res.tracks[0].id, 'mv_1');
+    assert.equal(res.tracks[1].id, 'mv_2');
+  }
+
+  // 4. Non-album queue skips mapping
+  {
+    const svc = new YtmLibraryService(null, {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => makeNextFixture('Song - Top Songs', [
+          { id: 'audio_1', title: 'Track One', durationText: '3:45' }
+        ])
+      })
+    });
+    svc._postBrowse = async () => makeBrowseFixture([
+      { id: 'mv_1', title: 'Track One', artist: 'Artist A', durationText: '4:05' }
+    ]);
+
+    const res = await svc.fetchPublicAlbum('MPREb_NON_ALBUM');
+    assert.equal(res.success, true);
+    assert.equal(res.tracks[0].id, 'mv_1');
   }
 });
