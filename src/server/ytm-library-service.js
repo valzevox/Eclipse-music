@@ -349,6 +349,17 @@ class YtmLibraryService {
     this.activeControllers = new Map();
   }
 
+  _captureEpoch() {
+    return this.ytmAuth && typeof this.ytmAuth.getEpoch === 'function'
+      ? this.ytmAuth.getEpoch()
+      : null;
+  }
+
+  _isEpochStale(startEpoch) {
+    if (startEpoch === null || startEpoch === undefined) return false;
+    return !!(this.ytmAuth && typeof this.ytmAuth.getEpoch === 'function' && this.ytmAuth.getEpoch() !== startEpoch);
+  }
+
   _getActiveAccountOrThrow(expectedAccountId = null) {
     const acc = this.ytmAuth && typeof this.ytmAuth.getRawActiveAccount === 'function'
       ? this.ytmAuth.getRawActiveAccount()
@@ -922,6 +933,7 @@ class YtmLibraryService {
     const mergedOpts = { ...opts, signal: opts.signal || controller.signal };
 
     try {
+      const startEpoch = this._captureEpoch();
       const { account } = this._getActiveAccountOrThrow(opts.expectedAccountId || null);
       const doLikes = opts.doLikes !== false;
       const doPlaylists = opts.doPlaylists !== false;
@@ -932,6 +944,18 @@ class YtmLibraryService {
         doPlaylists ? this.fetchLikedPlaylists(mergedOpts) : Promise.resolve({ success: true, playlists: [], complete: true, failed: false, errorCode: null, pagesFetched: 0, continuationRemaining: false }),
         doAlbums ? this.fetchLikedAlbums(mergedOpts) : Promise.resolve({ success: true, albums: [], complete: true, failed: false, errorCode: null, pagesFetched: 0, continuationRemaining: false })
       ]);
+
+      if (this._isEpochStale(startEpoch)) {
+        return {
+          success: false,
+          stale: true,
+          accountId: account.id,
+          status: 409,
+          httpStatus: 409,
+          errorCode: 'AUTH_EPOCH_CHANGED',
+          error: 'Auth epoch changed during library request'
+        };
+      }
 
       const rateLimitedRes = [likesRes, playlistsRes, albumsRes].find(r => r && r.httpStatus === 429);
       if (rateLimitedRes) {

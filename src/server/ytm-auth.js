@@ -26,7 +26,15 @@ class YtmAuthManager {
     this.accounts = []; // Array of { id, name, handle, avatarUrl, cookie, isDefault, lastSync }
     this.activeClient = null;
     this._cachedMasterKey = null;
+    this.epoch = 1;
+    this._inflightRotation = null;
+    this._lastRotationAt = 0;
+    this._rotationTimer = null;
     this._initPromise = this.loadAccounts();
+  }
+
+  getEpoch() {
+    return this.epoch;
   }
 
   async init() {
@@ -933,6 +941,7 @@ class YtmAuthManager {
       throw err;
     }
 
+    this.epoch += 1;
     return this.getSanitizedAccount(newAccount);
   }
 
@@ -966,6 +975,7 @@ class YtmAuthManager {
       }
     }
     if (found) {
+      this.epoch += 1;
       this.saveAccounts().catch(e => logger.log('error', `ytm-auth: setDefaultAccount save failed: ${e.message}`));
       this.activeClient = null; // Re-create client on next demand
     }
@@ -975,6 +985,7 @@ class YtmAuthManager {
   async clearAllAccounts() {
     this.accounts = [];
     this.activeClient = null;
+    this.epoch += 1;
     const saveOk = await this.saveAccounts();
     return saveOk;
   }
@@ -986,6 +997,7 @@ class YtmAuthManager {
       if (this.accounts.length > 0 && !this.accounts.some(a => a.isDefault)) {
         this.accounts[0].isDefault = true;
       }
+      this.epoch += 1;
       this.saveAccounts().catch(e => logger.log('error', `ytm-auth: removeAccount save failed: ${e.message}`));
       this.activeClient = null;
       return true;
@@ -1296,6 +1308,185 @@ class YtmAuthManager {
       watchedSeconds: sec
     };
   }
+
+  _absorbYouTubeSetCookies(existingCookieStr, setCookieHeaders) {
+    if (!Array.isArray(setCookieHeaders) || setCookieHeaders.length === 0) {
+      return { cookie: existingCookieStr, updated: false };
+    }
+    const cookieMap = new Map();
+    for (const part of String(existingCookieStr || '').split(';')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      cookieMap.set(trimmed.slice(0, eqIdx).trim(), trimmed.slice(eqIdx + 1).trim());
+    }
+
+    let updated = false;
+    for (const rawHeader of setCookieHeaders) {
+      if (!rawHeader || typeof rawHeader !== 'string') continue;
+      const segments = rawHeader.split(';').map(s => s.trim()).filter(Boolean);
+      if (segments.length === 0) continue;
+      const first = segments[0];
+      const eqIdx = first.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const name = first.slice(0, eqIdx).trim();
+      const value = first.slice(eqIdx + 1).trim();
+      if (!name) continue;
+
+      let domain = null;
+      for (let i = 1; i < segments.length; i++) {
+        const seg = segments[i];
+        if (/^domain=/i.test(seg)) {
+          domain = seg.slice(7).trim().toLowerCase().replace(/^\.+/, '');
+          break;
+        }
+      }
+      // Accept only host-only (no Domain) or YouTube-scoped domains; never .google.com
+      if (domain !== null && domain !== 'youtube.com' && !domain.endsWith('.youtube.com')) {
+        continue;
+      }
+
+      if (cookieMap.get(name) !== value) {
+        cookieMap.set(name, value);
+        updated = true;
+      }
+    }
+
+    if (!updated) {
+      return { cookie: existingCookieStr, updated: false };
+    }
+    const nextCookie = Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+    return { cookie: nextCookie, updated: true };
+  }
+
+  rotateSession(opts = {}) {
+    if (this._inflightRotation) {
+      return this._inflightRotation;
+    }
+
+    const force = !!opts.force;
+    const throttleMs = typeof opts.throttleMs === 'number' ? opts.throttleMs : YtmAuthManager.ROTATION_THROTTLE_MS;
+    if (!force && this._lastRotationAt > 0 && (Date.now() - this._lastRotationAt) < throttleMs) {
+      return Promise.resolve({ ok: true, throttled: true, epoch: this.epoch });
+    }
+
+    const run = async () => {
+      const startEpoch = this.epoch;
+      const activeAcc = this.getDefaultAccount();
+      if (!activeAcc || !activeAcc.cookie) {
+        return { ok: false, reason: 'no_account', epoch: this.epoch };
+      }
+      const targetAccountId = activeAcc.id;
+      const fetchFn = opts.fetchImpl || this._fetchImpl || globalThis.fetch;
+      if (typeof fetchFn !== 'function') {
+        return { ok: false, transient: true, reason: 'no_fetch', epoch: this.epoch };
+      }
+
+      const headers = this._buildSapisidHeaders(activeAcc.cookie) || {
+        'Cookie': activeAcc.cookie,
+        'Origin': 'https://music.youtube.com',
+        'X-Origin': 'https://music.youtube.com',
+        'Content-Type': 'application/json'
+      };
+
+      let res;
+      try {
+        res = await fetchFn('https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            context: {
+              client: {
+                clientName: 'WEB_REMIX',
+                clientVersion: '1.20240101.01.00'
+              }
+            }
+          })
+        });
+      } catch (_) {
+        const currentActive = this.getDefaultAccount();
+        if (this.epoch !== startEpoch || !currentActive || currentActive.id !== targetAccountId) {
+          return { ok: false, stale: true, epoch: this.epoch };
+        }
+        return { ok: false, transient: true, status: 0, epoch: this.epoch };
+      }
+
+      const currentActive = this.getDefaultAccount();
+      if (this.epoch !== startEpoch || !currentActive || currentActive.id !== targetAccountId) {
+        return { ok: false, stale: true, epoch: this.epoch };
+      }
+
+      if (res.status === 429 || res.status >= 500) {
+        return { ok: false, transient: true, status: res.status, epoch: this.epoch };
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        currentActive._revocationCount = (currentActive._revocationCount || 0) + 1;
+        if (currentActive._revocationCount >= 2) {
+          this.removeAccount(targetAccountId);
+          return { ok: false, revoked: true, signedOut: true, status: res.status, epoch: this.epoch };
+        }
+        return {
+          ok: false,
+          transient: true,
+          status: res.status,
+          revocationCount: currentActive._revocationCount,
+          epoch: this.epoch
+        };
+      }
+
+      if (!res.ok) {
+        return { ok: false, transient: true, status: res.status, epoch: this.epoch };
+      }
+
+      currentActive._revocationCount = 0;
+      this._lastRotationAt = Date.now();
+
+      let setCookieHeaders = [];
+      if (res.headers && typeof res.headers.getSetCookie === 'function') {
+        setCookieHeaders = res.headers.getSetCookie();
+      } else if (res.headers && typeof res.headers.get === 'function') {
+        const single = res.headers.get('set-cookie');
+        if (single) setCookieHeaders = [single];
+      }
+
+      const { cookie: nextCookie, updated } = this._absorbYouTubeSetCookies(currentActive.cookie, setCookieHeaders);
+      if (updated) {
+        currentActive.cookie = nextCookie;
+        currentActive.lastSync = Date.now();
+        this.activeClient = null;
+        await this.saveAccounts();
+      }
+
+      return { ok: true, updated, epoch: this.epoch };
+    };
+
+    this._inflightRotation = run().finally(() => {
+      this._inflightRotation = null;
+    });
+    return this._inflightRotation;
+  }
+
+  startRotationTimer(intervalMs = 10 * 60 * 1000) {
+    this.stopRotationTimer();
+    this._rotationTimer = setInterval(() => {
+      this.rotateSession().catch(() => {});
+    }, intervalMs);
+    if (this._rotationTimer && typeof this._rotationTimer.unref === 'function') {
+      this._rotationTimer.unref();
+    }
+    return this._rotationTimer;
+  }
+
+  stopRotationTimer() {
+    if (this._rotationTimer) {
+      clearInterval(this._rotationTimer);
+      this._rotationTimer = null;
+    }
+  }
 }
+
+YtmAuthManager.ROTATION_THROTTLE_MS = 60000;
 
 module.exports = YtmAuthManager;
