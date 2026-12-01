@@ -7,12 +7,18 @@ const { Innertube } = require('youtubei.js');
 const { WEB_REMIX_CLIENT } = require('./ytm-client-config');
 const logger = fs.existsSync(path.join(__dirname, 'logger.js')) ? require('./logger') : console;
 
-const electronSafeStorage = (typeof process !== 'undefined' && process.versions && process.versions.electron) ? require('electron').safeStorage : null;
+const electronModule = (typeof process !== 'undefined' && process.versions && process.versions.electron) ? (() => { try { return require('electron'); } catch (_) { return null; } })() : null;
+const electronSafeStorage = electronModule ? electronModule.safeStorage : null;
+const electronApp = electronModule ? electronModule.app : null;
 
 class YtmAuthManager {
-  constructor(dataDir, vaultProvider = null) {
+  constructor(dataDir, vaultProvider = null, options = {}) {
     this.dataDir = dataDir;
     this.vaultProvider = vaultProvider || (typeof globalThis.__eclipseHardwareVault === 'function' ? globalThis.__eclipseHardwareVault('ytm_master_key') : (typeof globalThis.__murielVault === 'function' ? globalThis.__murielVault('ytm_master_key') : null));
+    this._safeStorage = options.safeStorage !== undefined ? options.safeStorage : electronSafeStorage;
+    this.isPackaged = typeof options.isPackaged === 'boolean'
+      ? options.isPackaged
+      : !!(electronApp && electronApp.isPackaged);
     this.storagePath = path.join(dataDir, 'ytm-accounts.json');
     this.encStoragePath = path.join(dataDir, 'ytm-accounts.enc');
     this.masterKeyPath = path.join(dataDir, '.ytm-master-key.bin');
@@ -28,10 +34,17 @@ class YtmAuthManager {
 
   _canUseSafeStorage() {
     try {
-      return !!(electronSafeStorage && typeof electronSafeStorage.isEncryptionAvailable === 'function' && electronSafeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || typeof electronSafeStorage.getSelectedStorageBackend !== 'function' || electronSafeStorage.getSelectedStorageBackend() !== 'basic_text'));
+      const ss = this._safeStorage;
+      return !!(ss && typeof ss.isEncryptionAvailable === 'function' && ss.isEncryptionAvailable() && (process.platform !== 'linux' || typeof ss.getSelectedStorageBackend !== 'function' || ss.getSelectedStorageBackend() !== 'basic_text'));
     } catch (_) {
       return false;
     }
+  }
+
+  _secureStorageUnavailableError() {
+    const err = new Error('Secure storage (safeStorage or hardware vault) is unavailable in packaged production mode');
+    err.code = 'SECURE_STORAGE_UNAVAILABLE';
+    return err;
   }
 
   async _getOrCreateMasterKeyAsync() {
@@ -64,24 +77,60 @@ class YtmAuthManager {
 
     // 2. OS Keychain / DPAPI via Electron safeStorage wrapping a random 256-bit key
     if (this._canUseSafeStorage()) {
+      const ss = this._safeStorage;
       if (fs.existsSync(this.masterKeyPath)) {
+        const raw = fs.readFileSync(this.masterKeyPath);
         try {
-          const raw = fs.readFileSync(this.masterKeyPath);
-          const unwrappedHex = electronSafeStorage.decryptString(raw).trim();
+          const unwrappedHex = ss.decryptString(raw).trim();
           if (/^[0-9a-f]{64}$/i.test(unwrappedHex)) {
             this._cachedMasterKey = Buffer.from(unwrappedHex, 'hex');
             return this._cachedMasterKey;
           }
         } catch (_) {}
+
+        // Legacy plaintext hex key migration: wrap with safeStorage, verify round-trip + account decryption before replacing
+        const legacyHex = raw.toString('utf8').trim();
+        if (/^[0-9a-f]{64}$/i.test(legacyHex)) {
+          const legacyBuf = Buffer.from(legacyHex, 'hex');
+          const tmpKeyPath = `${this.masterKeyPath}.tmp`;
+          try {
+            const wrapped = ss.encryptString(legacyHex);
+            fs.writeFileSync(tmpKeyPath, wrapped, { mode: 0o600 });
+            const reRead = fs.readFileSync(tmpKeyPath);
+            const verifiedHex = ss.decryptString(reRead).trim();
+            if (verifiedHex.toLowerCase() !== legacyHex.toLowerCase()) {
+              throw new Error('Migrated master key round-trip verification failed');
+            }
+            if (fs.existsSync(this.encStoragePath)) {
+              const encRaw = fs.readFileSync(this.encStoragePath, 'utf8');
+              const encParsed = JSON.parse(encRaw);
+              const decCheck = this._decryptData(encParsed, legacyBuf);
+              if (!decCheck) {
+                throw new Error('Legacy key migration failed to decrypt existing ytm-accounts.enc');
+              }
+            }
+            fs.renameSync(tmpKeyPath, this.masterKeyPath);
+            this._cachedMasterKey = legacyBuf;
+            return this._cachedMasterKey;
+          } catch (migErr) {
+            try { if (fs.existsSync(tmpKeyPath)) fs.unlinkSync(tmpKeyPath); } catch (_) {}
+            throw migErr;
+          }
+        }
       }
       const newKey = crypto.randomBytes(32);
-      const wrapped = electronSafeStorage.encryptString(newKey.toString('hex'));
+      const wrapped = ss.encryptString(newKey.toString('hex'));
       fs.writeFileSync(this.masterKeyPath, wrapped, { mode: 0o600 });
       this._cachedMasterKey = newKey;
       return this._cachedMasterKey;
     }
 
-    // 3. CSPRNG 256-bit random key file (0o600 permissions)
+    // 3. Fail-closed in packaged production when both vaultProvider and safeStorage are unavailable
+    if (this.isPackaged) {
+      throw this._secureStorageUnavailableError();
+    }
+
+    // 4. Dev/test fallback: CSPRNG 256-bit random key file (0o600 permissions)
     if (fs.existsSync(this.masterKeyPath)) {
       try {
         const rawHex = fs.readFileSync(this.masterKeyPath, 'utf8').trim();
@@ -108,16 +157,19 @@ class YtmAuthManager {
         }
       } catch (_) {}
     }
+    if (!this._canUseSafeStorage() && this.isPackaged) {
+      throw this._secureStorageUnavailableError();
+    }
     if (fs.existsSync(this.masterKeyPath)) {
       try {
         if (this._canUseSafeStorage()) {
           const raw = fs.readFileSync(this.masterKeyPath);
-          const unwrappedHex = electronSafeStorage.decryptString(raw).trim();
+          const unwrappedHex = this._safeStorage.decryptString(raw).trim();
           if (/^[0-9a-f]{64}$/i.test(unwrappedHex)) {
             this._cachedMasterKey = Buffer.from(unwrappedHex, 'hex');
             return this._cachedMasterKey;
           }
-        } else {
+        } else if (!this.isPackaged) {
           const rawHex = fs.readFileSync(this.masterKeyPath, 'utf8').trim();
           if (/^[0-9a-f]{64}$/i.test(rawHex)) {
             this._cachedMasterKey = Buffer.from(rawHex, 'hex');
@@ -143,7 +195,7 @@ class YtmAuthManager {
     if (!payload || !payload.enc) return null;
     try {
       if (payload.type === 'safeStorage' && this._canUseSafeStorage()) {
-        return electronSafeStorage.decryptString(Buffer.from(payload.data, 'base64'));
+        return this._safeStorage.decryptString(Buffer.from(payload.data, 'base64'));
       }
       if (payload.type === 'aes-256-gcm' || payload.type === 'aes256') {
         const key = explicitKey || this._cachedMasterKey || this._getOrCreateMasterKey();
