@@ -160,6 +160,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   googleImportLibrary: (opts) => ipcRenderer.invoke('google-import-library', opts),
   cancelLibrarySync: (requestId) => ipcRenderer.invoke('cancel-library-sync', requestId),
+  ytmPlaylistTracksPage: (playlistId, opts) => ipcRenderer.invoke('ytm-playlist-tracks-page', playlistId, opts),
   fetchYouTubeAlbumTracks: (albumId, opts) => ipcRenderer.invoke('fetch-youtube-album-tracks', albumId, opts),
   savePlaylistsJson: (payload) => ipcRenderer.invoke('save-playlists-json', payload),
   showPlaylistContextMenu: (playlistId) => ipcRenderer.invoke('show-playlist-context-menu', playlistId),

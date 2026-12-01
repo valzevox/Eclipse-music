@@ -2912,6 +2912,43 @@ ipcMain.on('window-minimize', () => {
         }
       });
 
+      ipcMain.handle('ytm-playlist-tracks-page', async (event, playlistId, opts) => {
+        if ((!playlistId || typeof playlistId !== 'string') && !(opts && opts.continuationToken)) {
+          return { success: false, tracks: [], nextContinuationToken: null, complete: false, pagesFetched: 0, failed: true, errorCode: 'MISSING_ID', error: 'Invalid playlistId' };
+        }
+        if (!serverPort) {
+          return { success: false, tracks: [], nextContinuationToken: null, complete: false, pagesFetched: 0, failed: true, errorCode: 'BACKEND_UNAVAILABLE', error: 'Internal server not ready' };
+        }
+        try {
+          const payload = {
+            playlistId: playlistId || '',
+            expectedAccountId: (opts && (opts.expectedAccountId || opts.accountId)) || null,
+            continuationToken: (opts && opts.continuationToken) || null,
+            requestId: (opts && opts.requestId) || null
+          };
+          const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/playlist-tracks-page`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json().catch(() => ({ success: false, tracks: [], nextContinuationToken: null, complete: false, pagesFetched: 0, failed: true, error: `HTTP ${res.status}` }));
+          if (!res.ok) {
+            return {
+              ...data,
+              success: false,
+              tracks: Array.isArray(data.tracks) ? data.tracks : [],
+              complete: false,
+              failed: true,
+              status: data.status || res.status,
+              httpStatus: data.httpStatus || res.status
+            };
+          }
+          return data;
+        } catch (err) {
+          return { success: false, tracks: [], nextContinuationToken: null, complete: false, pagesFetched: 0, failed: true, errorCode: 'NETWORK_ERROR', error: err.message };
+        }
+      });
+
       ipcMain.handle('fetch-youtube-album-tracks', async (event, albumId, opts) => {
         if (!albumId || typeof albumId !== 'string') {
           return { success: false, tracks: [], complete: false, failed: true, errorCode: 'MISSING_ID', error: 'Invalid albumId' };

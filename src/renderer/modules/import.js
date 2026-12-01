@@ -2055,6 +2055,7 @@ async function autoSyncYtmLibraryOnLogin(account, opts) {
     if (nextAccId !== activeYtmAccountId) {
       activeYtmAccountId = nextAccId;
       if (librarySyncCoordinator) librarySyncCoordinator.invalidateAccount('account_changed');
+      if (window.EclipseYtmPlaylistHydrator) window.EclipseYtmPlaylistHydrator.cancel();
     }
   }
   try {
@@ -2144,11 +2145,17 @@ async function autoSyncYtmLibraryOnLogin(account, opts) {
           if ((!plYtId || !pYtId) && accMatch && normName && (p.name || '').trim().toLowerCase() === normName) return true;
           return false;
         });
+        const isSummaryOnly = pl.tracksHydrated === false || ((!Array.isArray(pl.tracks) || pl.tracks.length === 0) && pl.complete !== true);
         if (existingPl) {
           if (plYtId) existingPl.ytId = plYtId;
           existingPl.accountId = activeYtmAccountId;
           if (pl.cover) existingPl.cover = pl.cover;
-          if (syncEngine) {
+          if (typeof pl.trackCount === 'number' && pl.trackCount > 0) existingPl.trackCount = pl.trackCount;
+          if (isSummaryOnly) {
+            if (typeof existingPl.tracksHydrated !== 'boolean') {
+              existingPl.tracksHydrated = Array.isArray(existingPl.tracks) && existingPl.tracks.length > 0;
+            }
+          } else if (syncEngine) {
             const rec = syncEngine.reconcilePlaylistTracks(
               existingPl.tracks || [],
               plTracks.map(t => stampAddedAt(t)),
@@ -2156,6 +2163,7 @@ async function autoSyncYtmLibraryOnLogin(account, opts) {
             );
             if (!rec.preservedDueToIncompleteFetch) {
               existingPl.tracks = rec.tracks;
+              existingPl.tracksHydrated = true;
               addedTracks += rec.added;
             }
           } else {
@@ -2168,15 +2176,18 @@ async function autoSyncYtmLibraryOnLogin(account, opts) {
                 addedTracks++;
               }
             }
+            existingPl.tracksHydrated = true;
           }
         } else {
-          const created = typeof createPlaylist === 'function' ? createPlaylist(pl.name, plTracks, pl.cover || '') : null;
+          const created = typeof createPlaylist === 'function' ? createPlaylist(pl.name, isSummaryOnly ? [] : plTracks, pl.cover || '') : null;
           if (created) {
             if (plYtId) created.ytId = plYtId;
             created.accountId = activeYtmAccountId;
+            created.tracksHydrated = !isSummaryOnly;
+            if (typeof pl.trackCount === 'number' && pl.trackCount > 0) created.trackCount = pl.trackCount;
           }
           addedPlaylists++;
-          addedTracks += plTracks.length;
+          if (!isSummaryOnly) addedTracks += plTracks.length;
         }
       }
       if (typeof deduplicateLibraryData === 'function') deduplicateLibraryData({ silent: true });
@@ -2205,7 +2216,8 @@ async function autoSyncYtmLibraryOnLogin(account, opts) {
         }
         if (Array.isArray(playlists)) {
           for (const pl of playlists) {
-            incomingEntities.push({
+            const isSummaryOnly = pl.tracksHydrated === false || ((!Array.isArray(pl.tracks) || pl.tracks.length === 0) && pl.complete !== true);
+            const entity = {
               id: pl.id,
               title: pl.name,
               artist: 'Danh sách phát',
@@ -2214,12 +2226,17 @@ async function autoSyncYtmLibraryOnLogin(account, opts) {
               entityType: 'playlist',
               platform: 'ytmusic',
               accountId: activeYtmAccountId,
-              tracks: Array.isArray(pl.tracks) ? pl.tracks : [],
+              tracksHydrated: !isSummaryOnly,
+              trackCount: typeof pl.trackCount === 'number' ? pl.trackCount : (Array.isArray(pl.tracks) ? pl.tracks.length : 0),
               complete: pl.complete,
               failed: pl.failed,
               continuationRemaining: pl.continuationRemaining,
               addedAt: Date.now()
-            });
+            };
+            if (!isSummaryOnly && Array.isArray(pl.tracks)) {
+              entity.tracks = pl.tracks;
+            }
+            incomingEntities.push(entity);
           }
         }
         let addedAlbumsCount = 0;
@@ -2888,7 +2905,8 @@ async function handleGoogleLoginImport() {
     const res = await window.electronAPI.googleImportLibrary({
       platform: currentLinkImportPlatform,
       doLikes,
-      doPlaylists
+      doPlaylists,
+      includePlaylistTracks: true
     });
 
     if (!res || !res.success) {

@@ -507,26 +507,18 @@ class YtmLibraryService {
         token = (nextToken && nextToken !== token) ? nextToken : null;
       }
 
-      const playlists = [];
-      const batchSize = 4;
-      for (let i = 0; i < rawPlaylists.length; i += batchSize) {
-        const chunk = rawPlaylists.slice(i, i + batchSize);
-        const settled = await Promise.all(chunk.map(async (pl) => {
-          const trackRes = await this.fetchTracksPaginated(pl.id, opts);
-          return {
-            id: pl.id,
-            name: pl.name,
-            cover: pl.cover,
-            tracks: trackRes.tracks || [],
-            complete: trackRes.complete,
-            failed: trackRes.failed,
-            errorCode: trackRes.errorCode,
-            pagesFetched: trackRes.pagesFetched,
-            continuationRemaining: trackRes.continuationRemaining
-          };
-        }));
-        playlists.push(...settled);
-      }
+      const playlists = rawPlaylists.map((pl) => {
+        const item = {
+          id: pl.id,
+          name: pl.name,
+          cover: pl.cover,
+          tracksHydrated: false
+        };
+        if (typeof pl.trackCount === 'number' && Number.isFinite(pl.trackCount)) {
+          item.trackCount = pl.trackCount;
+        }
+        return item;
+      });
 
       return {
         success: true,
@@ -552,6 +544,218 @@ class YtmLibraryService {
         pagesFetched,
         continuationRemaining: true
       };
+    }
+  }
+
+  async fetchPlaylistTracksPage(playlistId, opts = {}) {
+    const requestId = opts.requestId ? String(opts.requestId) : null;
+    const controller = new AbortController();
+    if (requestId) this.activeControllers.set(requestId, controller);
+    const signal = opts.signal || controller.signal;
+    const expectedAccountId = opts.expectedAccountId || null;
+    const continuationToken = opts.continuationToken ? String(opts.continuationToken) : null;
+
+    let account = null;
+    let headers = null;
+    let pagesFetched = 0;
+
+    try {
+      const resolved = this._getActiveAccountOrThrow(expectedAccountId);
+      account = resolved.account;
+      headers = resolved.headers;
+
+      const rawId = String(playlistId || '').trim();
+      if (!rawId && !continuationToken) {
+        return {
+          success: false,
+          accountId: account.id,
+          tracks: [],
+          nextContinuationToken: null,
+          complete: false,
+          pagesFetched: 0,
+          failed: true,
+          errorCode: 'MISSING_ID',
+          httpStatus: 400,
+          retryAfter: null
+        };
+      }
+
+      const effectiveBrowseId = (rawId.startsWith('PL') && !rawId.startsWith('VLPL'))
+        ? `VL${rawId}`
+        : rawId;
+
+      const data = await this._postBrowse(
+        headers,
+        continuationToken ? null : effectiveBrowseId,
+        continuationToken,
+        signal
+      );
+      pagesFetched = 1;
+
+      if (expectedAccountId) {
+        const after = this._getActiveAccountOrThrow(expectedAccountId);
+        if (after.account.id !== expectedAccountId) {
+          const err = new Error('Active account changed during request');
+          err.code = 'ACCOUNT_MISMATCH';
+          throw err;
+        }
+      }
+
+      const seenIds = new Set();
+      const tracks = extractTracksFromPage(data, seenIds);
+      const rawNext = findContinuationToken(data);
+      const nextContinuationToken = (rawNext && rawNext !== continuationToken) ? rawNext : null;
+
+      return {
+        success: true,
+        accountId: account.id,
+        tracks,
+        nextContinuationToken,
+        complete: !nextContinuationToken,
+        pagesFetched,
+        failed: false,
+        errorCode: null,
+        httpStatus: 200,
+        retryAfter: null
+      };
+    } catch (err) {
+      return {
+        success: false,
+        accountId: account ? account.id : null,
+        tracks: [],
+        nextContinuationToken: null,
+        complete: false,
+        pagesFetched,
+        failed: true,
+        error: err.message,
+        errorCode: err.code || (err.name === 'AbortError' ? 'ABORTED' : 'FETCH_ERROR'),
+        httpStatus: err.httpStatus || err.status || null,
+        retryAfter: err.retryAfter || null
+      };
+    } finally {
+      if (requestId && this.activeControllers.get(requestId) === controller) {
+        this.activeControllers.delete(requestId);
+      }
+    }
+  }
+
+  async fetchPublicAlbum(albumId, opts = {}) {
+    const rawId = String(albumId || '').trim();
+    if (!rawId) {
+      return {
+        success: false,
+        albumId: rawId,
+        tracks: [],
+        failed: true,
+        error: 'Missing albumId',
+        errorCode: 'MISSING_ID',
+        httpStatus: 400,
+        source: null,
+        fallbackUsed: false,
+        fallbackReason: null
+      };
+    }
+
+    const signal = opts.signal || undefined;
+    const anonHeaders = {
+      'Content-Type': 'application/json',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Origin: WEB_REMIX_CLIENT.origin,
+      Referer: `${WEB_REMIX_CLIENT.origin}/`
+    };
+
+    try {
+      const data = await this._postBrowse(anonHeaders, rawId, null, signal);
+      const tracks = extractTracksFromPage(data, new Set());
+      return {
+        success: true,
+        albumId: rawId,
+        tracks,
+        failed: false,
+        errorCode: null,
+        source: 'WEB_REMIX',
+        fallbackUsed: false,
+        fallbackReason: null
+      };
+    } catch (err) {
+      const isAborted = err.name === 'AbortError' || err.code === 'ABORTED' || (signal && signal.aborted);
+      const shouldFallback = !isAborted && (
+        err.httpStatus === 403 ||
+        err.status === 403 ||
+        err.httpStatus === 400 ||
+        err.code === 'CONSENT_REQUIRED' ||
+        err.code === 'CLIENT_DRIFT'
+      );
+
+      if (!shouldFallback) {
+        return {
+          success: false,
+          albumId: rawId,
+          tracks: [],
+          failed: true,
+          error: err.message,
+          errorCode: isAborted ? 'ABORTED' : (err.code || 'FETCH_ERROR'),
+          httpStatus: err.httpStatus || err.status || null,
+          source: 'WEB_REMIX',
+          fallbackUsed: false,
+          fallbackReason: null
+        };
+      }
+
+      const fallbackReason = err.code || `HTTP_${err.httpStatus || err.status || 403}`;
+      try {
+        const vrBody = {
+          context: {
+            client: {
+              clientName: 'ANDROID_VR',
+              clientVersion: '1.61.48',
+              hl: 'en'
+            }
+          },
+          browseId: rawId
+        };
+        const vrRes = await this.fetchImpl('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip'
+          },
+          body: JSON.stringify(vrBody),
+          signal
+        });
+        if (!vrRes.ok) {
+          const vrErr = new Error(`ANDROID_VR album_queue failed: HTTP ${vrRes.status}`);
+          vrErr.httpStatus = vrRes.status;
+          vrErr.code = `HTTP_${vrRes.status}`;
+          throw vrErr;
+        }
+        const vrData = await vrRes.json();
+        const tracks = extractTracksFromPage(vrData, new Set());
+        return {
+          success: true,
+          albumId: rawId,
+          tracks,
+          failed: false,
+          errorCode: null,
+          source: 'ANDROID_VR',
+          fallbackUsed: true,
+          fallbackReason
+        };
+      } catch (vrErr) {
+        const vrAborted = vrErr.name === 'AbortError' || vrErr.code === 'ABORTED' || (signal && signal.aborted);
+        return {
+          success: false,
+          albumId: rawId,
+          tracks: [],
+          failed: true,
+          error: vrErr.message,
+          errorCode: vrAborted ? 'ABORTED' : (vrErr.code || 'FETCH_ERROR'),
+          httpStatus: vrErr.httpStatus || vrErr.status || null,
+          source: 'ANDROID_VR',
+          fallbackUsed: true,
+          fallbackReason
+        };
+      }
     }
   }
 

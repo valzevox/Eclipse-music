@@ -11814,6 +11814,33 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
     return;
   }
 
+  if (parsedUrl.pathname === '/api/ytm/playlist-tracks-page' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const payload = body ? JSON.parse(body) : {};
+        const playlistId = String(payload.playlistId || payload.browseId || '').trim();
+        if (!playlistId && !payload.continuationToken) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ success: false, tracks: [], nextContinuationToken: null, complete: false, pagesFetched: 0, failed: true, errorCode: 'MISSING_ID', error: 'Missing playlistId' }));
+        }
+        const result = await ytmLibraryService.fetchPlaylistTracksPage(playlistId, {
+          expectedAccountId: payload.expectedAccountId || null,
+          continuationToken: payload.continuationToken || null,
+          requestId: payload.requestId || null
+        });
+        const status = result.success ? 200 : (result.httpStatus || result.status || 500);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(result));
+      } catch (e) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, tracks: [], nextContinuationToken: null, complete: false, pagesFetched: 0, failed: true, errorCode: 'SERVER_ERROR', error: e.message }));
+      }
+    });
+    return;
+  }
+
   if (parsedUrl.pathname === '/api/ytm/library-cancel' && req.method === 'POST') {
     let body = '';
     req.on('data', chunk => { body += chunk; });

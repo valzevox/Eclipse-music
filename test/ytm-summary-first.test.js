@@ -1,0 +1,285 @@
+// test/ytm-summary-first.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { YtmLibraryService } = require('../src/server/ytm-library-service');
+
+function createMockAccountManager(initialAccount = { id: 'acc-1', authUser: '0', cookie: 'SAPISID=abc;' }) {
+  let active = initialAccount;
+  return {
+    getRawActiveAccount: () => active,
+    getActiveAccount: () => active,
+    setActiveAccount: (acc) => { active = acc; },
+    buildInnertubeHeaders: (acc) => ({
+      'Content-Type': 'application/json',
+      Cookie: acc.cookie || '',
+      Authorization: 'SAPISIDHASH 123_abc',
+      'X-Goog-AuthUser': acc.authUser || '0'
+    })
+  };
+}
+
+function makePlaylistPage(items, continuation = null) {
+  const contents = items.map((pl) => ({
+    musicTwoRowItemRenderer: {
+      title: { runs: [{ text: pl.name }] },
+      navigationEndpoint: { browseEndpoint: { browseId: pl.id } },
+      thumbnailRenderer: {
+        musicThumbnailRenderer: {
+          thumbnail: { thumbnails: [{ url: pl.cover || 'https://example.com/pl.jpg' }] }
+        }
+      }
+    }
+  }));
+  if (continuation) {
+    contents.push({
+      continuationItemRenderer: {
+        continuationEndpoint: { continuationCommand: { token: continuation } }
+      }
+    });
+  }
+  return {
+    contents: {
+      singleColumnBrowseResultsRenderer: {
+        tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{ gridRenderer: { items: contents } }] } } } }]
+      }
+    }
+  };
+}
+
+function makeTrackPage(tracks, continuation = null) {
+  const contents = tracks.map((t) => ({
+    musicResponsiveListItemRenderer: {
+      playlistItemData: { videoId: t.id },
+      flexColumns: [
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: t.title || 'Track' }] } } },
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: t.artist || 'Artist' }] } } }
+      ],
+      thumbnail: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://example.com/t.jpg' }] } } }
+    }
+  }));
+  const section = { musicPlaylistShelfRenderer: { contents } };
+  if (continuation) {
+    section.musicPlaylistShelfRenderer.continuations = [{ nextContinuationData: { continuation } }];
+  }
+  return {
+    contents: {
+      twoColumnBrowseResultsRenderer: {
+        secondaryContents: { sectionListRenderer: { contents: [section] } }
+      }
+    }
+  };
+}
+
+test('A: Summary-only fetchLikedPlaylists & fetchFullLibrary do not call fetchTracksPaginated for playlists', async () => {
+  const am = createMockAccountManager();
+  const browseCalls = [];
+  const svc = new YtmLibraryService(am, {
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      browseCalls.push(body.browseId || body.continuation);
+      if (body.browseId === 'FEmusic_liked_playlists') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => makePlaylistPage([
+            { id: 'VLPL1', name: 'Playlist 1' },
+            { id: 'VLPL2', name: 'Playlist 2' }
+          ])
+        };
+      }
+      return { ok: true, status: 200, json: async () => makeTrackPage([]) };
+    }
+  });
+
+  let paginatedCalled = false;
+  const origPaginated = svc.fetchTracksPaginated.bind(svc);
+  svc.fetchTracksPaginated = async (browseId, opts) => {
+    if (String(browseId).startsWith('VLPL') || String(browseId).startsWith('PL')) {
+      paginatedCalled = true;
+    }
+    return origPaginated(browseId, opts);
+  };
+
+  const plRes = await svc.fetchLikedPlaylists();
+  assert.equal(plRes.success, true);
+  assert.equal(plRes.playlists.length, 2);
+  assert.equal(plRes.playlists[0].tracksHydrated, false);
+  assert.equal(plRes.playlists[0].tracks, undefined);
+  assert.equal(paginatedCalled, false);
+
+  const fullRes = await svc.fetchFullLibrary({ doLikes: false, doAlbums: false, doPlaylists: true });
+  assert.equal(fullRes.success, true);
+  assert.equal(fullRes.playlists.length, 2);
+  assert.equal(fullRes.playlists[0].tracksHydrated, false);
+  assert.equal(paginatedCalled, false);
+});
+
+test('B: Details pagination (page 1 + continuation + complete:true + dedupe + repeated token guard)', async () => {
+  const am = createMockAccountManager();
+  const svc = new YtmLibraryService(am, {
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.browseId === 'VLPL123') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => makeTrackPage([
+            { id: 'v1', title: 'One' },
+            { id: 'v1', title: 'One Dup' },
+            { id: 'v2', title: 'Two' }
+          ], 'tok-page-2')
+        };
+      }
+      if (body.continuation === 'tok-page-2') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => makeTrackPage([
+            { id: 'v3', title: 'Three' }
+          ], 'tok-page-2')
+        };
+      }
+      throw new Error('Unexpected browse call');
+    }
+  });
+
+  const p1 = await svc.fetchPlaylistTracksPage('PL123', { expectedAccountId: 'acc-1', requestId: 'req-p1' });
+  assert.equal(p1.success, true);
+  assert.equal(p1.tracks.length, 2);
+  assert.equal(p1.nextContinuationToken, 'tok-page-2');
+  assert.equal(p1.complete, false);
+  assert.equal(p1.pagesFetched, 1);
+
+  const p2 = await svc.fetchPlaylistTracksPage('PL123', {
+    expectedAccountId: 'acc-1',
+    continuationToken: p1.nextContinuationToken,
+    requestId: 'req-p2'
+  });
+  assert.equal(p2.success, true);
+  assert.equal(p2.tracks.length, 1);
+  assert.equal(p2.nextContinuationToken, null);
+  assert.equal(p2.complete, true);
+});
+
+test('C: Cancellation (abort, account switch, stale response)', async () => {
+  const am = createMockAccountManager({ id: 'acc-1', authUser: '0', cookie: 'SAPISID=1;' });
+  const svc = new YtmLibraryService(am, {
+    fetchImpl: async (_url, init) => {
+      if (init.signal && init.signal.aborted) {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      am.setActiveAccount({ id: 'acc-2', authUser: '1', cookie: 'SAPISID=2;' });
+      return { ok: true, status: 200, json: async () => makeTrackPage([{ id: 'v1' }]) };
+    }
+  });
+
+  const switchRes = await svc.fetchPlaylistTracksPage('PL123', { expectedAccountId: 'acc-1', requestId: 'req-switch' });
+  assert.equal(switchRes.success, false);
+  assert.equal(switchRes.errorCode, 'ACCOUNT_MISMATCH');
+  assert.equal(svc.activeControllers.has('req-switch'), false);
+
+  const ac = new AbortController();
+  ac.abort();
+  const abortRes = await svc.fetchPlaylistTracksPage('PL123', { expectedAccountId: 'acc-2', signal: ac.signal, requestId: 'req-abort' });
+  assert.equal(abortRes.success, false);
+  assert.equal(abortRes.errorCode, 'ABORTED');
+  assert.equal(svc.activeControllers.has('req-abort'), false);
+});
+
+test('E: Account isolation (requestId cancellation does not cancel unrelated requests)', async () => {
+  const am = createMockAccountManager({ id: 'acc-1', authUser: '0', cookie: 'SAPISID=1;' });
+  const svc = new YtmLibraryService(am, {
+    fetchImpl: async (_url, init) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        resolve({ ok: true, status: 200, json: async () => makeTrackPage([{ id: 'v1' }]) });
+      }, 25);
+      if (init.signal) {
+        init.signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        }, { once: true });
+      }
+    })
+  });
+
+  const pA = svc.fetchPlaylistTracksPage('PL_A', { expectedAccountId: 'acc-1', requestId: 'req-A' });
+  const pB = svc.fetchPlaylistTracksPage('PL_B', { expectedAccountId: 'acc-1', requestId: 'req-B' });
+  assert.equal(svc.cancelRequest('req-A'), true);
+
+  const [resA, resB] = await Promise.all([pA, pB]);
+  assert.equal(resA.success, false);
+  assert.equal(resA.errorCode, 'ABORTED');
+  assert.equal(resB.success, true);
+  assert.equal(resB.tracks.length, 1);
+});
+
+test('F: Public album (anonymous WEB_REMIX, 403 -> ANDROID_VR fallback, abort no-fallback, zero auth headers)', async () => {
+  const am = createMockAccountManager({ id: 'acc-1', authUser: '0', cookie: 'SAPISID=secret;' });
+  const seenHeaders = [];
+  let mode = 'web_ok';
+
+  const svc = new YtmLibraryService(am, {
+    fetchImpl: async (url, init) => {
+      seenHeaders.push(init.headers);
+      if (init.signal && init.signal.aborted) {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      if (mode === 'web_ok') {
+        return { ok: true, status: 200, json: async () => makeTrackPage([{ id: 'audio-1', title: 'Song 1' }]) };
+      }
+      if (mode === 'web_403_vr_ok') {
+        if (url.includes('music.youtube.com')) {
+          return { ok: false, status: 403, headers: { get: () => null } };
+        }
+        return { ok: true, status: 200, json: async () => makeTrackPage([{ id: 'audio-vr-1', title: 'VR Song' }]) };
+      }
+      if (mode === 'both_fail') {
+        return { ok: false, status: 403, headers: { get: () => null } };
+      }
+      throw new Error('Unknown mode');
+    }
+  });
+
+  const okRes = await svc.fetchPublicAlbum('MPREb_123');
+  assert.equal(okRes.success, true);
+  assert.equal(okRes.source, 'WEB_REMIX');
+  assert.equal(okRes.fallbackUsed, false);
+  assert.equal(seenHeaders[0].Cookie, undefined);
+  assert.equal(seenHeaders[0].Authorization, undefined);
+
+  mode = 'web_403_vr_ok';
+  const fbRes = await svc.fetchPublicAlbum('MPREb_123');
+  assert.equal(fbRes.success, true);
+  assert.equal(fbRes.source, 'ANDROID_VR');
+  assert.equal(fbRes.fallbackUsed, true);
+  assert.equal(fbRes.tracks[0].id, 'audio-vr-1');
+
+  mode = 'both_fail';
+  const failRes = await svc.fetchPublicAlbum('MPREb_123');
+  assert.equal(failRes.success, false);
+  assert.equal(failRes.failed, true);
+  assert.equal(failRes.tracks.length, 0);
+
+  const ac = new AbortController();
+  ac.abort();
+  const callsBeforeAbort = seenHeaders.length;
+  const abortRes = await svc.fetchPublicAlbum('MPREb_123', { signal: ac.signal });
+  assert.equal(abortRes.success, false);
+  assert.equal(abortRes.errorCode, 'ABORTED');
+  assert.equal(abortRes.fallbackUsed, false);
+  assert.equal(seenHeaders.length, callsBeforeAbort + 1);
+});
+
+test('G: Syntax check for server.js, main.js, preload.js', () => {
+  const { execSync } = require('node:child_process');
+  execSync('node --check src/server/ytm-library-service.js', { stdio: 'inherit' });
+  execSync('node --check src/server/server.js', { stdio: 'inherit' });
+  execSync('node --check src/main/main.js', { stdio: 'inherit' });
+  execSync('node --check src/main/preload.js', { stdio: 'inherit' });
+});

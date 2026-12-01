@@ -437,10 +437,39 @@ function renderSavedAlbums() {
 }
 
 let currentAlbumRunId = 0;
+let activePlaylistAbortController = null;
+const ytmPlaylistDetailsCache = new Map();
+
+function normalizeYtmPlaylistCacheKey(playlistId, accountId) {
+  const acc = String(accountId || 'default').trim() || 'default';
+  const raw = String(playlistId || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
+  return `${acc}::${raw}`;
+}
+
+function cancelActiveYtmPlaylistHydration() {
+  currentAlbumRunId++;
+  if (activePlaylistAbortController) {
+    try { activePlaylistAbortController.abort(); } catch (_) {}
+    activePlaylistAbortController = null;
+  }
+}
+
+window.EclipseYtmPlaylistHydrator = {
+  cache: ytmPlaylistDetailsCache,
+  getCacheKey: normalizeYtmPlaylistCacheKey,
+  cancel: cancelActiveYtmPlaylistHydration,
+  clearAccountCache(accountId) {
+    const prefix = `${String(accountId || 'default').trim() || 'default'}::`;
+    for (const k of Array.from(ytmPlaylistDetailsCache.keys())) {
+      if (k.startsWith(prefix)) ytmPlaylistDetailsCache.delete(k);
+    }
+  }
+};
 
 async function openAlbum(album) {
   if (!album || !album.id) return;
-  const runId = ++currentAlbumRunId;
+  cancelActiveYtmPlaylistHydration();
+  const runId = currentAlbumRunId;
 
   state.previousView = state.currentView;
   switchView('album');
@@ -617,12 +646,77 @@ async function openAlbum(album) {
   }
 
   try {
-    let tracks = (album.tracks && Array.isArray(album.tracks) && album.tracks.length > 0) ? album.tracks : null;
+    const isYtmPlaylist = (album.platform === 'ytmusic' || String(album.id).startsWith('VL') || String(album.id).startsWith('PL'))
+      && (album.entityType === 'playlist' || (album.type && String(album.type).toLowerCase().includes('playlist')) || String(album.id).startsWith('VL') || String(album.id).startsWith('PL'));
+
+    let tracks = (album.tracks && Array.isArray(album.tracks) && album.tracks.length > 0 && album.tracksHydrated !== false) ? album.tracks : null;
     let albumArtist = album.artist || '';
     let albumYear = album.year || '';
+    const effectiveAccountId = album.accountId || (typeof activeYtmAccountId !== 'undefined' ? activeYtmAccountId : 'default');
+    const playlistCacheKey = normalizeYtmPlaylistCacheKey(album.id, effectiveAccountId);
+
+    if (isYtmPlaylist && !tracks) {
+      const cached = ytmPlaylistDetailsCache.get(playlistCacheKey);
+      if (cached && Array.isArray(cached.tracks) && cached.tracks.length > 0) {
+        tracks = cached.tracks;
+        album._continuation = cached.continuation || null;
+        album._complete = !!cached.complete;
+      }
+    }
 
     let ytmFetchMeta = null;
-    if (!tracks && window.electronAPI && window.electronAPI.fetchYouTubeAlbumTracks && (album.platform === 'ytmusic' || String(album.id).startsWith('MPREb_') || String(album.id).startsWith('VL') || String(album.id).startsWith('PL'))) {
+    if (!tracks && isYtmPlaylist) {
+      const controller = new AbortController();
+      activePlaylistAbortController = controller;
+      const fetchPage = async (continuationToken) => {
+        if (window.electronAPI && typeof window.electronAPI.fetchYouTubePlaylistTracksPage === 'function') {
+          return window.electronAPI.fetchYouTubePlaylistTracksPage({
+            playlistId: album.id,
+            continuation: continuationToken || null,
+            accountId: effectiveAccountId !== 'default' ? effectiveAccountId : null
+          });
+        }
+        const resp = await fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/playlist-tracks-page`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            playlistId: album.id,
+            continuation: continuationToken || null,
+            accountId: effectiveAccountId !== 'default' ? effectiveAccountId : null
+          }),
+          signal: controller.signal
+        });
+        return resp.json();
+      };
+
+      const pageRes = await fetchPage(null);
+      if (currentAlbumRunId !== runId || controller.signal.aborted) return;
+      if (!pageRes || pageRes.success === false) {
+        const errMsg = (pageRes && pageRes.error) || 'Không thể tải danh sách bài hát từ YouTube Music.';
+        if (listEl) {
+          listEl.innerHTML = `<div class="empty-hint" style="color: var(--md-sys-color-error, #ba1a1a); display:flex; flex-direction:column; align-items:center; gap:12px;">
+            <span>${escapeHtml(errMsg)}</span>
+            <button type="button" class="ytm-retry-btn m3-btn-tonal">Retry</button>
+          </div>`;
+          const retryBtn = listEl.querySelector('.ytm-retry-btn');
+          if (retryBtn) retryBtn.onclick = () => openAlbum(album);
+        }
+        return;
+      }
+      tracks = Array.isArray(pageRes.tracks) ? pageRes.tracks : [];
+      album._continuation = pageRes.continuation || null;
+      album._complete = pageRes.complete === true || !pageRes.continuation;
+      ytmFetchMeta = { complete: album._complete, failed: false };
+      if (tracks.length > 0 || album._complete) {
+        ytmPlaylistDetailsCache.set(playlistCacheKey, {
+          tracks: tracks.slice(),
+          continuation: album._continuation,
+          complete: album._complete
+        });
+      }
+      album._fetchNextPage = fetchPage;
+      album._abortController = controller;
+    } else if (!tracks && window.electronAPI && window.electronAPI.fetchYouTubeAlbumTracks && (album.platform === 'ytmusic' || String(album.id).startsWith('MPREb_') || String(album.id).startsWith('VL') || String(album.id).startsWith('PL'))) {
       try {
         const ytRes = await window.electronAPI.fetchYouTubeAlbumTracks(album.id, { accountId: activeYtmAccountId !== 'default' ? activeYtmAccountId : null });
         ytmFetchMeta = ytRes;
@@ -759,7 +853,104 @@ async function openAlbum(album) {
     // Set up sorting
     const albumSortEl = document.getElementById('album-sort');
     let currentDisplayTracks = sortTracksFor('album', tracks);
-    renderAlbumTrackRows(currentDisplayTracks);
+    if (isYtmPlaylist && currentDisplayTracks.length === 0 && album._complete && listEl) {
+      listEl.innerHTML = '<div class="empty-hint">Danh sách phát trống.</div>';
+    } else {
+      renderAlbumTrackRows(currentDisplayTracks);
+    }
+
+    if (isYtmPlaylist && !album._complete && album._continuation && typeof album._fetchNextPage === 'function') {
+      const scrollHost = document.querySelector('#view-album .album-tracks-col') || albumView;
+      const seenKeys = new Set(tracks.map(t => (syncEngine && syncEngine.getTrackDedupKey) ? syncEngine.getTrackDedupKey(t) : (t.id || t.videoId || t.url || t.title)));
+      let isFetchingMore = false;
+      const loadMoreTracks = async () => {
+        if (isFetchingMore || album._complete || !album._continuation || currentAlbumRunId !== runId) return;
+        isFetchingMore = true;
+        let loaderEl = listEl ? listEl.querySelector('.ytm-load-more-indicator') : null;
+        if (listEl && !loaderEl) {
+          loaderEl = document.createElement('div');
+          loaderEl.className = 'ytm-load-more-indicator';
+          loaderEl.style.cssText = 'display:flex;justify-content:center;padding:16px 0;opacity:0.75;font-size:13px;';
+          loaderEl.textContent = 'Đang tải thêm bài hát...';
+          listEl.appendChild(loaderEl);
+        }
+        try {
+          const nextRes = await album._fetchNextPage(album._continuation);
+          if (currentAlbumRunId !== runId || (album._abortController && album._abortController.signal.aborted)) return;
+          if (loaderEl && loaderEl.parentNode) loaderEl.parentNode.removeChild(loaderEl);
+          if (!nextRes || nextRes.success === false) {
+            if (listEl) {
+              const errEl = document.createElement('div');
+              errEl.className = 'ytm-load-more-error';
+              errEl.style.cssText = 'display:flex;justify-content:center;align-items:center;gap:10px;padding:14px 0;color:var(--md-sys-color-error,#ba1a1a);';
+              errEl.innerHTML = `<span>Lỗi tải thêm bài hát</span><button type="button" class="ytm-retry-more-btn m3-btn-tonal">Retry</button>`;
+              const retryMore = errEl.querySelector('.ytm-retry-more-btn');
+              if (retryMore) retryMore.onclick = () => { if (errEl.parentNode) errEl.parentNode.removeChild(errEl); loadMoreTracks(); };
+              listEl.appendChild(errEl);
+            }
+            return;
+          }
+          const incoming = Array.isArray(nextRes.tracks) ? nextRes.tracks : [];
+          const fresh = [];
+          for (const t of incoming) {
+            const k = (syncEngine && syncEngine.getTrackDedupKey) ? syncEngine.getTrackDedupKey(t) : (t.id || t.videoId || t.url || t.title);
+            if (k && seenKeys.has(k)) continue;
+            if (k) seenKeys.add(k);
+            fresh.push(t);
+          }
+          if (fresh.length > 0 && listEl) {
+            const startIdx = tracks.length;
+            tracks.push(...fresh);
+            currentDisplayTracks = tracks;
+            const currentCanonicalId = state.currentTrack ? getTrackCanonicalId(state.currentTrack) : '';
+            fresh.forEach((t, offset) => {
+              const idx = startIdx + offset;
+              const trackItem = {
+                id: t.id || `${album.id}_${t.disc || 1}_${t.no || (idx + 1)}`,
+                title: t.title,
+                artist: t.artist || albumArtist,
+                albumArtist: albumArtist,
+                duration: t.duration || Math.round((t.durationMs || 0) / 1000),
+                durationMs: t.durationMs || (t.duration ? t.duration * 1000 : 0),
+                cover: t.cover || t.thumbnail || album.cover,
+                thumbnail: t.thumbnail || t.cover || album.cover,
+                url: t.url || '',
+                platform: t.platform || 'youtube',
+                no: t.no || (idx + 1),
+                disc: t.disc || 1,
+                isExplicit: t.isExplicit
+              };
+              const row = createTrackRow(trackItem, idx, currentCanonicalId, 'album', currentDisplayTracks, listEl);
+              listEl.appendChild(row);
+            });
+          }
+          album._continuation = nextRes.continuation || null;
+          album._complete = nextRes.complete === true || !nextRes.continuation;
+          if (tracks.length > 0 || album._complete) {
+            ytmPlaylistDetailsCache.set(playlistCacheKey, {
+              tracks: tracks.slice(),
+              continuation: album._continuation,
+              complete: album._complete
+            });
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          if (loaderEl && loaderEl.parentNode) loaderEl.parentNode.removeChild(loaderEl);
+        } finally {
+          isFetchingMore = false;
+        }
+      };
+      if (scrollHost) {
+        if (scrollHost._ytmScrollHandler) scrollHost.removeEventListener('scroll', scrollHost._ytmScrollHandler);
+        scrollHost._ytmScrollHandler = () => {
+          if (currentAlbumRunId !== runId || album._complete) return;
+          if (scrollHost.scrollTop + scrollHost.clientHeight >= scrollHost.scrollHeight - 240) {
+            loadMoreTracks();
+          }
+        };
+        scrollHost.addEventListener('scroll', scrollHost._ytmScrollHandler, { passive: true });
+      }
+    }
 
     if (albumSortEl) {
       albumSortEl.value = getTrackSortMode('album');
