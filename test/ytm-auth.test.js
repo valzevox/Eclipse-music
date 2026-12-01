@@ -201,3 +201,119 @@ test('7. Dev/test fallback works separately and does not affect packaged', async
     fs.rmSync(pkgDir, { recursive: true, force: true });
   }
 });
+
+test('8. P0.1: safeStorage available + corrupted ciphertext in masterKeyPath + existing ytm-accounts.enc -> throws MASTER_KEY_RECOVERY_REQUIRED, both files byte-for-byte identical', async () => {
+  const dir = makeTempDir('ytm-p01-corrupt-');
+  try {
+    const safeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from('ENC:' + s, 'utf8'),
+      decryptString: () => { throw new Error('DPAPI decrypt failed'); }
+    };
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage });
+    const corruptedKey = Buffer.from([0x01, 0x02, 0x03, 0xde, 0xad, 0xbe, 0xef]);
+    const existingEnc = Buffer.from('{"iv":"abcd","tag":"ef01","data":"1234"}', 'utf8');
+    fs.writeFileSync(mgr.masterKeyPath, corruptedKey);
+    fs.writeFileSync(mgr.encStoragePath, existingEnc);
+
+    await assert.rejects(
+      () => mgr._getOrCreateMasterKeyAsync(),
+      (err) => err && err.code === 'MASTER_KEY_RECOVERY_REQUIRED'
+    );
+    assert.throws(
+      () => mgr._getOrCreateMasterKey(),
+      (err) => err && err.code === 'MASTER_KEY_RECOVERY_REQUIRED'
+    );
+    assert.deepEqual(fs.readFileSync(mgr.masterKeyPath), corruptedKey);
+    assert.deepEqual(fs.readFileSync(mgr.encStoragePath), existingEnc);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('9. P0.1: vaultProvider.read() null -> initializes; valid key -> reuses; throws -> fail-closed, write() not called, ytm-accounts.enc intact', async () => {
+  const dir = makeTempDir('ytm-p01-vault-');
+  try {
+    let writeCount = 0;
+    const nullVault = {
+      read: async () => null,
+      write: async () => { writeCount++; return { success: true, hardwareBacked: true }; }
+    };
+    const mgr1 = new YtmAuthManager(dir, nullVault, { isPackaged: true });
+    const k1 = await mgr1._getOrCreateMasterKeyAsync();
+    assert.equal(k1.length, 32);
+    assert.equal(writeCount, 1);
+
+    const existingHex = 'a'.repeat(64);
+    let reuseWriteCount = 0;
+    const validVault = {
+      read: async () => ({ keyHex: existingHex }),
+      write: async () => { reuseWriteCount++; return { success: true, hardwareBacked: true }; }
+    };
+    const mgr2 = new YtmAuthManager(dir, validVault, { isPackaged: true });
+    const k2 = await mgr2._getOrCreateMasterKeyAsync();
+    assert.equal(k2.toString('hex'), existingHex);
+    assert.equal(reuseWriteCount, 0);
+
+    let failWriteCount = 0;
+    const throwingVault = {
+      read: async () => { throw new Error('Keystore locked'); },
+      write: async () => { failWriteCount++; return { success: true, hardwareBacked: true }; }
+    };
+    const mgr3 = new YtmAuthManager(dir, throwingVault, { isPackaged: true });
+    const existingEnc = Buffer.from('{"iv":"1111","tag":"2222","data":"3333"}', 'utf8');
+    fs.writeFileSync(mgr3.encStoragePath, existingEnc);
+
+    await assert.rejects(
+      () => mgr3._getOrCreateMasterKeyAsync(),
+      /Keystore locked/
+    );
+    assert.equal(failWriteCount, 0);
+    assert.deepEqual(fs.readFileSync(mgr3.encStoragePath), existingEnc);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10. P0.1: authenticateWithCookie -> saveAccounts -> /api/ytm/intercept-cookie -> HTTP 503 and code === SECURE_STORAGE_UNAVAILABLE', async () => {
+  const http = require('http');
+  const { handleInterceptCookie } = require('../src/server/server');
+  const dir = makeTempDir('ytm-p01-e2e-');
+  let srv;
+  try {
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: null });
+    await mgr.init();
+    mgr.verifySessionWithAccountSwitcher = async () => ({
+      id: 'UC123',
+      name: 'Test User',
+      handle: '@testuser',
+      channelId: 'UC123',
+      avatar: null
+    });
+
+    srv = http.createServer((req, res) => handleInterceptCookie(req, res, { ytmAuth: mgr }));
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = srv.address().port;
+
+    const resp = await new Promise((resolve, reject) => {
+      const req = http.request(
+        { hostname: '127.0.0.1', port, path: '/api/ytm/intercept-cookie', method: 'POST', headers: { 'Content-Type': 'application/json' } },
+        (res) => {
+          let data = '';
+          res.on('data', (c) => data += c);
+          res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(data) }));
+        }
+      );
+      req.on('error', reject);
+      req.write(JSON.stringify({ cookie: 'SAPISID=test_sapisid_value; SID=test_sid' }));
+      req.end();
+    });
+
+    assert.equal(resp.status, 503);
+    assert.equal(resp.body.success, false);
+    assert.equal(resp.body.code, 'SECURE_STORAGE_UNAVAILABLE');
+  } finally {
+    if (srv) await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

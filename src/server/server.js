@@ -12957,6 +12957,8 @@ async function handleInterceptCookie(req, res, deps = {}) {
 
       if (e.code === 'MISSING_COOKIE' || e.code === 'MISSING_SAPISID' || e.code === 'INVALID_CREDENTIAL') {
         statusCode = 400;
+      } else if (e.code === 'SECURE_STORAGE_UNAVAILABLE' || e.code === 'MASTER_KEY_RECOVERY_REQUIRED') {
+        statusCode = 503;
       } else if (e.upstreamStatus === 401 || e.status === 401) {
         statusCode = 401;
       } else if (e.upstreamStatus === 403 || e.status === 403) {

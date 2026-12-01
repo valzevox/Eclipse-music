@@ -52,13 +52,16 @@ class YtmAuthManager {
 
     // 1. Hardware Keystore / Keychain Vault Provider (Android Keystore / iOS Keychain / Custom Vault)
     if (this.vaultProvider && typeof this.vaultProvider.read === 'function' && typeof this.vaultProvider.write === 'function') {
-      try {
-        const existing = await Promise.resolve(this.vaultProvider.read());
-        if (existing && typeof existing.keyHex === 'string' && /^[0-9a-f]{64}$/i.test(existing.keyHex)) {
+      const existing = await Promise.resolve(this.vaultProvider.read());
+      if (existing !== null && existing !== undefined) {
+        if (typeof existing.keyHex === 'string' && /^[0-9a-f]{64}$/i.test(existing.keyHex)) {
           this._cachedMasterKey = Buffer.from(existing.keyHex, 'hex');
           return this._cachedMasterKey;
         }
-      } catch (_) {}
+        const err = new Error('Hardware vault returned invalid master key format');
+        err.code = 'MASTER_KEY_RECOVERY_REQUIRED';
+        throw err;
+      }
 
       const newKey = crypto.randomBytes(32);
       const keyHex = newKey.toString('hex');
@@ -117,6 +120,10 @@ class YtmAuthManager {
             throw migErr;
           }
         }
+
+        const recoveryErr = new Error('Master key file exists but cannot be decrypted by safeStorage and is not valid legacy plaintext hex');
+        recoveryErr.code = 'MASTER_KEY_RECOVERY_REQUIRED';
+        throw recoveryErr;
       }
       const newKey = crypto.randomBytes(32);
       const wrapped = ss.encryptString(newKey.toString('hex'));
@@ -149,34 +156,40 @@ class YtmAuthManager {
   _getOrCreateMasterKey() {
     if (this._cachedMasterKey && this._cachedMasterKey.length === 32) return this._cachedMasterKey;
     if (this.vaultProvider && typeof this.vaultProvider.read === 'function') {
-      try {
-        const existing = this.vaultProvider.read();
-        if (existing && typeof existing.keyHex === 'string' && /^[0-9a-f]{64}$/i.test(existing.keyHex)) {
-          this._cachedMasterKey = Buffer.from(existing.keyHex, 'hex');
-          return this._cachedMasterKey;
-        }
-      } catch (_) {}
+      const existing = this.vaultProvider.read();
+      if (existing !== null && existing !== undefined && typeof existing.keyHex === 'string' && /^[0-9a-f]{64}$/i.test(existing.keyHex)) {
+        this._cachedMasterKey = Buffer.from(existing.keyHex, 'hex');
+        return this._cachedMasterKey;
+      }
     }
     if (!this._canUseSafeStorage() && this.isPackaged) {
       throw this._secureStorageUnavailableError();
     }
     if (fs.existsSync(this.masterKeyPath)) {
-      try {
-        if (this._canUseSafeStorage()) {
-          const raw = fs.readFileSync(this.masterKeyPath);
+      if (this._canUseSafeStorage()) {
+        const raw = fs.readFileSync(this.masterKeyPath);
+        try {
           const unwrappedHex = this._safeStorage.decryptString(raw).trim();
           if (/^[0-9a-f]{64}$/i.test(unwrappedHex)) {
             this._cachedMasterKey = Buffer.from(unwrappedHex, 'hex');
             return this._cachedMasterKey;
           }
-        } else if (!this.isPackaged) {
+        } catch (_) {}
+        const legacyHex = raw.toString('utf8').trim();
+        if (!/^[0-9a-f]{64}$/i.test(legacyHex)) {
+          const recoveryErr = new Error('Master key file exists but cannot be decrypted by safeStorage and is not valid legacy plaintext hex');
+          recoveryErr.code = 'MASTER_KEY_RECOVERY_REQUIRED';
+          throw recoveryErr;
+        }
+      } else if (!this.isPackaged) {
+        try {
           const rawHex = fs.readFileSync(this.masterKeyPath, 'utf8').trim();
           if (/^[0-9a-f]{64}$/i.test(rawHex)) {
             this._cachedMasterKey = Buffer.from(rawHex, 'hex');
             return this._cachedMasterKey;
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
     throw new Error('Master key not yet loaded or hardware vault is async. Await init() or saveAccounts()');
   }
@@ -258,6 +271,7 @@ class YtmAuthManager {
   }
 
   async saveAccounts() {
+    this._lastSaveError = null;
     const tmpPath = `${this.encStoragePath}.tmp`;
     try {
       fs.mkdirSync(this.dataDir, { recursive: true });
@@ -297,6 +311,7 @@ class YtmAuthManager {
       }
       return true;
     } catch (e) {
+      this._lastSaveError = e;
       try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
       logger.log('error', `ytm-auth: Failed to save accounts: ${e.message}`);
       return false;
@@ -867,6 +882,9 @@ class YtmAuthManager {
         await this.loadAccounts();
       } else {
         this.accounts.pop();
+      }
+      if (this._lastSaveError && (this._lastSaveError.code === 'SECURE_STORAGE_UNAVAILABLE' || this._lastSaveError.code === 'MASTER_KEY_RECOVERY_REQUIRED')) {
+        throw this._lastSaveError;
       }
       const err = new Error('Failed to persist authenticated YouTube account to disk');
       err.code = 'PERSISTENCE_FAILED';
