@@ -17,6 +17,7 @@ const dns = require('dns');
 const net = require('net');
 const zlib = require('zlib');
 const crypto = require('crypto');
+const { buildSapisidAuthorizationHeader } = require('./ytm-sapisid-auth');
 
 const PORT = 38472;
 const { DATA_DIR, CACHE_DIR, CUSTOM_LYRICS_DIR, LYRICS_DIR, THUMBNAILS_DIR, METADATA_PATH, LIBRARY_DIR, LIBRARY_PATH, ytDlpCommand, resolveDownloadDir, defaultDownloadDir, resolveBinary, clearBinaryCache, cookieJarHasYtLogin, findInPath } = require('../shared/platform');
@@ -97,9 +98,6 @@ function getYtAuthHeaders(origin = 'https://www.youtube.com') {
           const val = parts[6];
           if (domain.includes('youtube.com')) {
             cookiePairs.push(`${name}=${val}`);
-            if (name === 'SAPISID' || (!sapisid && name === '__Secure-3PAPISID')) {
-              sapisid = val;
-            }
           }
         }
       }
@@ -111,19 +109,17 @@ function getYtAuthHeaders(origin = 'https://www.youtube.com') {
           const name = pair.slice(0, idx).trim();
           const val = pair.slice(idx + 1).trim();
           cookiePairs.push(`${name}=${val}`);
-          if (name === 'SAPISID' || (!sapisid && name === '__Secure-3PAPISID')) {
-            sapisid = val;
-          }
         }
       }
     }
 
-    if (!sapisid || !cookiePairs.length) return null;
-    const ts = Math.floor(Date.now() / 1000);
-    const hash = crypto.createHash('sha1').update(`${ts} ${sapisid} ${origin}`).digest('hex');
+    if (!cookiePairs.length) return null;
+    const cookieHeader = cookiePairs.join('; ');
+    const authorization = buildSapisidAuthorizationHeader(cookieHeader, { origin });
+    if (!authorization) return null;
     const headers = {
-      'Cookie': cookiePairs.join('; '),
-      'Authorization': `SAPISIDHASH ${ts}_${hash}`,
+      'Cookie': cookieHeader,
+      'Authorization': authorization,
       'Origin': origin,
       'X-Origin': origin,
       'X-Goog-AuthUser': String(rawAcc?.authUser ?? 0)

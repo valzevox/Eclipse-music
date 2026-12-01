@@ -4,6 +4,7 @@
 
 const crypto = require('crypto');
 const { WEB_REMIX_CLIENT } = require('./ytm-client-config');
+const { buildSapisidAuthorizationHeader } = require('./ytm-sapisid-auth');
 
 const MAX_TRACK_PAGES = 30;
 const MAX_COLLECTION_PAGES = 20;
@@ -250,16 +251,13 @@ function buildActiveAccountHeaders(account) {
     return null;
   }
   const cookieStr = account.cookie.trim();
-  const match = cookieStr.match(/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=([^;]+)/);
-  const sapisid = match ? match[1].trim() : '';
-  if (!sapisid) return null;
-
-  const ts = Math.floor(Date.now() / 1000);
   const origin = WEB_REMIX_CLIENT.origin;
-  const hash = crypto.createHash('sha1').update(`${ts} ${sapisid} ${origin}`).digest('hex');
+  const authorization = buildSapisidAuthorizationHeader(cookieStr, { origin });
+  if (!authorization) return null;
+
   const headers = {
     'Cookie': cookieStr,
-    'Authorization': `SAPISIDHASH ${ts}_${hash}`,
+    'Authorization': authorization,
     'Content-Type': 'application/json',
     'Origin': origin,
     'Referer': WEB_REMIX_CLIENT.referer,

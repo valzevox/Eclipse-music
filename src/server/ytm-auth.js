@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Innertube } = require('youtubei.js');
 const { WEB_REMIX_CLIENT } = require('./ytm-client-config');
+const { buildSapisidAuthorizationHeader } = require('./ytm-sapisid-auth');
 const logger = fs.existsSync(path.join(__dirname, 'logger.js')) ? require('./logger') : console;
 
 const electronModule = (typeof process !== 'undefined' && process.versions && process.versions.electron) ? (() => { try { return require('electron'); } catch (_) { return null; } })() : null;
@@ -352,10 +353,8 @@ class YtmAuthManager {
    * Format: SAPISIDHASH <timestamp>_<sha1(timestamp + " " + sapisid + " " + origin)>
    */
   generateSapisidHash(sapisid, origin = WEB_REMIX_CLIENT.origin) {
-    if (!sapisid || typeof sapisid !== 'string') return null;
-    const ts = Math.floor(Date.now() / 1000);
-    const hash = crypto.createHash('sha1').update(`${ts} ${sapisid.trim()} ${origin}`).digest('hex');
-    return `SAPISIDHASH ${ts}_${hash}`;
+    if (!sapisid || typeof sapisid !== 'string' || !sapisid.trim()) return null;
+    return buildSapisidAuthorizationHeader({ SAPISID: sapisid.trim() }, { origin });
   }
 
   /**
@@ -1063,15 +1062,12 @@ class YtmAuthManager {
 
   _buildSapisidHeaders(cookieString, origin = 'https://music.youtube.com') {
     if (!cookieString || typeof cookieString !== 'string') return null;
-    const match = cookieString.match(/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=([^;]+)/);
-    const sapisid = match ? match[1].trim() : '';
-    if (!sapisid) return null;
-    const ts = Math.floor(Date.now() / 1000);
-    const hash = crypto.createHash('sha1').update(`${ts} ${sapisid} ${origin}`).digest('hex');
+    const authorization = buildSapisidAuthorizationHeader(cookieString, { origin });
+    if (!authorization) return null;
     const defaultAcc = this.getDefaultAccount();
     const headers = {
       'Cookie': cookieString,
-      'Authorization': `SAPISIDHASH ${ts}_${hash}`,
+      'Authorization': authorization,
       'Origin': origin,
       'X-Origin': origin,
       'X-Goog-AuthUser': String(defaultAcc?.authUser ?? 0),
