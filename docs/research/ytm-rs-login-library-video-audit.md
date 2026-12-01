@@ -11,14 +11,13 @@
 - **Temp WebView trong Child Process (`src/login.rs`):**
   - Chạy tiến trình con (`ytm-rs --login <dir>`) dùng `tao` + `wry` (WebView2 trên Windows, WKWebView trên macOS, WebKitGTK trên Linux). Tách process giúp tránh xung đột event loop (`STATUS_FATAL_USER_CALLBACK_EXCEPTION`) và giải phóng toàn bộ RAM WebView khi đóng cửa sổ đăng nhập.
   - Mở `https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F`, chờ redirect về `https://music.youtube.com/` và đọc cookie `SAPISID` (bao gồm `HttpOnly`), trả về stdout `cookie <value>` rồi thoát.
-- **SAPISIDHASH & Cookie Rotation (`src/webmusic.rs`, `src/ytmapi.rs`):**
+- **SAPISIDHASH & Cookie Rotation (`src/webmusic.rs`, `src/ytmapi.rs`, `src/backend.rs`):**
   - `Session::authorization()` sinh đủ 3 biến thể header: `SAPISIDHASH`, `SAPISID1PHASH` (`__Secure-1PAPISID`), `SAPISID3PHASH` (`__Secure-3PAPISID`).
-  - `Api::rotate()` tự động làm mới cookie định kỳ (throttle 60s), cập nhật `Set-Cookie` từ response của Google, và phát hiện `webmusic::Revoked` nếu Google thu hồi phiên.
+  - `backend::keep_signed_in()` chạy định kỳ mỗi 10 phút gọi `Api::rotate()` (throttle nội bộ `>= 60s`), cập nhật `Set-Cookie` từ response của Google; khi nghi ngờ `webmusic::Revoked`, hệ thống xác minh lại 2 lần cách nhau 60s trước khi sign-out.
   - Quản lý `epoch` (tăng mỗi khi sign-in/sign-out/đổi brand channel) để loại bỏ các response cũ từ request trước đó.
 - **OS Keyring (`src/vault.rs`):**
-  - Lưu vào Windows Credential Manager / macOS Keychain / Linux Secret Service qua crate `keyring`.
-  - Trên Windows, tự động chia nhỏ secret vượt ngưỡng `2560 bytes` thành các entry đánh số (`name`, `name #2`, ...) dưới `Mutex` đồng bộ, và dọn các part dư thừa (`delete_from`).
-  - Trên non-Windows khi thiếu Secret Service, fallback sang file `.secret` với quyền `0o600` và ghi atomic (`.secret.tmp` -> `fs::rename`).
+  - Windows dùng Credential Manager (qua crate `keyring`), tự động chia nhỏ secret vượt ngưỡng `2560 bytes` thành các entry đánh số (`name`, `name #2`, ...) dưới `Mutex` đồng bộ, và dọn các part dư thừa (`delete_from`).
+  - macOS/Linux ưu tiên OS keyring (Keychain / Secret Service qua `keyring`), nhưng fallback sang file `.secret` với quyền `0o600` và ghi atomic (`.secret.tmp` -> `fs::rename`) khi OS keyring không khả dụng.
 
 ### 1.2 Eclipse PC Login & OAuth PKCE
 - **CDP Chrome/Edge Login (Luồng UI thực tế đang dùng):**
@@ -88,7 +87,7 @@ flowchart TD
 
 ### 2.3 Đề xuất Summary-first / Details-on-demand & Anonymous InnerTube Browse
 - **Summary-first / Details-on-demand:** Khi tải danh sách thư viện (playlists/albums), chỉ trả về metadata tóm tắt (ID, title, cover, trackCount) ở bước đầu; chỉ fetch danh sách track đầy đủ + continuation khi người dùng mở chi tiết album/playlist. Giảm đáng kể thời gian tải ban đầu và số lượng request InnerTube.
-- **Anonymous InnerTube Browse cho Public Albums:** Với album công khai (`MPREb_...` / `OLAK5uy_...`), không bắt buộc gửi cookie người dùng; có thể dùng `WEB_REMIX` ẩn danh (kèm `SOCS=CAISAiAD`) hoặc `ANDROID_VR` `next` để lấy danh sách bài hát chuẩn (tránh bị gán nhầm MV).
+- **Anonymous InnerTube Browse cho Public Albums:** Với album công khai (`MPREb_...` / `OLAK5uy_...`), có thể thử `WEB_REMIX` ẩn danh (kèm `SOCS=CAISAiAD`) hoặc `ANDROID_VR` `next` để lấy danh sách bài hát chuẩn (tránh bị gán nhầm MV). **Lưu ý:** Đây là hành vi YouTube API không được đảm bảo (non-guaranteed); bắt buộc phải có fallback khi gặp `403`, màn hình consent, hoặc lệch client version (client version drift).
 
 ### 2.4 Trùng lặp giữa `YtmAuthManager` và `YtmLibraryService`
 - Kết quả grep `SAPISIDHASH` trong `src/server/`:
@@ -102,12 +101,12 @@ flowchart TD
 ## 3. Đánh giá Pipeline Video (MV)
 
 ### 3.1 Kiến trúc `ytm-rs` (`src/innertube.rs`, `src/video.rs`, `src/ui/nowplaying.rs`)
-- Dùng client `VISIONOS` lấy stream URL không mã hóa (không cần PO token/deobfuscate, fallback HLS nếu bị cắt 1 MiB).
-- `video.rs` tự parse fMP4 boxes (`moov`, `moof`, `mdat`), giải mã H.264 **hoàn toàn trên CPU** bằng `OpenH264`, chuyển đổi YUV->RGB (BT.709/BT.601), giữ buffer `READY = 12` frames (~30 MB ở 720p), và đồng bộ theo audio clock (`LATE = 0.05s`, `SEEK_BACK = 0.5s`).
+- Dùng client `VISIONOS` lấy stream URL không mã hóa (không cần PO token/deobfuscate). Lưu ý: cơ chế HLS fallback (1 MiB) trong `innertube.rs` (`hls_audio`, `itag 234`) là fallback cho **audio AAC**, KHÔNG phải fallback cho MV video.
+- `video.rs` tự parse fMP4 boxes (`moov`, `moof`, `mdat`), giải mã H.264 **hoàn toàn trên CPU** bằng `OpenH264`, chuyển đổi YUV->RGB (BT.709/BT.601). `video.rs` **không** có giới hạn cứng 720p (`pick_video()` nhận tham số `max_height`); hằng số `READY = 12` chỉ là ngân sách frame-buffer (~30 MB ở 720p), đồng bộ theo audio clock (`LATE = 0.05s`, `SEEK_BACK = 0.5s`).
 
 ### 3.2 Kiến trúc Eclipse PC (`src/server/ytm-mv.js`, `src/renderer/mv/mv-player.js`, `src/renderer/mv/mv-sync-controller.js`)
 - `ytm-mv.js` resolve MV qua YouTube Data API v3 + fallback InnerTube/yt-dlp, hỗ trợ `VISIONOS_UA` và cache TTL (6h positive / 15m negative).
-- `DirectVideoEngine` (`mv-player.js`) dùng `<video>` HTML5 gốc của Chromium (tận dụng **Hardware Acceleration / GPU decode**).
+- `DirectVideoEngine` (`mv-player.js`) dùng `<video>` HTML5 gốc của Chromium (có thể tận dụng hardware decode khi khả dụng, nhưng không đảm bảo GPU decode trên mọi máy).
 - `MvSyncController` (`mv-sync-controller.js`) dùng `<audio>` làm master clock, kiểm tra drift mỗi `250ms` (`NUDGE_DRIFT_SEC = 0.08s`, `HARD_SEEK_DRIFT_SEC = 0.35s`).
 
 ### 3.3 Sơ đồ Mermaid: Video Pipeline
@@ -121,9 +120,9 @@ flowchart LR
     V4 --> V5["egui Texture (Audio Clock)"]
   end
 
-  subgraph ECLIPSE_VID["Eclipse PC (GPU Hardware Decode)"]
+  subgraph ECLIPSE_VID["Eclipse PC (Chromium <video>)"]
     E1["ytm-mv.js (API v3 / InnerTube)"] --> E2["DirectVideoEngine (<video>)"]
-    E2 --> E3["Chromium GPU Hardware Decode"]
+    E2 --> E3["Chromium <video> (HW Decode khi khả dụng)"]
     E4["Native <audio> Master Clock"] -->|250ms drift check| E3
   end
 ```
@@ -134,12 +133,12 @@ flowchart LR
 
 | Tiêu chí | `ytm-rs` | Eclipse PC |
 | :--- | :--- | :--- |
-| **Đăng nhập** | Child process WebView2/WKWebView/WebKitGTK | Browser Extension Pairing (`127.0.0.1:0` + nonce) + Gecko Profile + OAuth PKCE |
-| **Lưu trữ Secret** | OS Keyring (`keyring` crate, chia chunk 2560B trên Windows) | `vaultProvider` / `safeStorage` + fallback `.ytm-master-key.bin` (plaintext hex) |
-| **Cookie Rotation** | Tự động (`Api::rotate()`, throttle 60s, phát hiện `Revoked`) | Chưa có vòng lặp auto-rotate định kỳ |
+| **Đăng nhập** | Child process WebView2/WKWebView/WebKitGTK | Chrome/Edge CDP (luồng UI thực tế) + Browser Extension Pairing (`127.0.0.1:0` + nonce) + Gecko Profile + OAuth PKCE helpers (chưa xác minh production consumer) |
+| **Lưu trữ Secret** | Windows: Credential Manager (chunk 2560B); macOS/Linux: ưu tiên OS keyring, fallback `.secret` (`0o600`) | `vaultProvider` / `safeStorage` + fallback `.ytm-master-key.bin` (plaintext hex) |
+| **Cookie Rotation** | `keep_signed_in()` mỗi 10 phút, `Api::rotate()` throttle `>= 60s`, xác minh `Revoked` 2 lần cách 60s | Chưa có vòng lặp auto-rotate định kỳ |
 | **SAPISIDHASH** | Đủ 3 biến thể (`SAPISIDHASH`, `1PHASH`, `3PHASH`) tập trung | Trùng lặp ở `ytm-auth.js`, `ytm-library-service.js`, `server.js` |
 | **Album / Library** | `WEB_REMIX` + `ANDROID_VR` `album_queue` chuẩn hóa track | AST walker + `globalSeenIds`, chưa tách Summary-first |
-| **Video Pipeline** | fMP4 + OpenH264 CPU decode (tốn CPU, giới hạn 720p) | `DirectVideoEngine` (`<video>` GPU decode) + `MvSyncController` |
+| **Video Pipeline** | fMP4 + OpenH264 CPU decode (`pick_video(max_height)`, `READY = 12` frame-buffer ~30 MB ở 720p) | `DirectVideoEngine` (`<video>` Chromium, HW decode khi khả dụng) + `MvSyncController` |
 
 ---
 
@@ -149,13 +148,13 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **P0** | **Fail-closed `.ytm-master-key.bin` cho bản packaged:** Cấm ghi plaintext hex key khi `safeStorage` và `vaultProvider` đều không khả dụng. | Cao — Loại bỏ lỗ hổng lộ master key trên Windows/Linux packaged. | Thấp — Cần thông báo rõ cho user nếu OS keyring bị khóa. |
 | **P1** | **Gom helper `SAPISIDHASH` dùng chung:** Hợp nhất logic tại `ytm-auth.js`, `ytm-library-service.js`, `server.js` và bổ sung `SAPISID1PHASH` / `SAPISID3PHASH`. | Trung bình — Giảm trùng lặp code, tăng độ ổn định auth. | Thấp — Dễ kiểm thử unit test. |
-| **P1** | **Summary-first / Details-on-demand + Anonymous Browse:** Tách metadata thư viện khỏi track list; dùng `WEB_REMIX`/`ANDROID_VR` ẩn danh cho public album. | Cao — Tăng tốc độ load Library, giảm rate-limit tài khoản. | Trung bình — Cần cập nhật IPC/UI lazy-load. |
-| **P2** | **Cookie Rotation & `epoch` guard:** Port cơ chế `Api::rotate()` (throttle 60s) và `epoch` counter để chống stale response khi đổi tài khoản. | Trung bình — Giữ phiên đăng nhập bền hơn. | Thấp. |
+| **P1** | **Summary-first / Details-on-demand + Anonymous Browse:** Tách metadata thư viện khỏi track list; thử `WEB_REMIX`/`ANDROID_VR` ẩn danh cho public album (non-guaranteed, cần fallback khi gặp 403/consent/client version drift). | Cao — Tăng tốc độ load Library, giảm rate-limit tài khoản. | Trung bình — Cần cập nhật IPC/UI lazy-load. |
+| **P2** | **Cookie Rotation & `epoch` guard:** Port cơ chế `keep_signed_in()` (10 phút) + `Api::rotate()` (throttle `>= 60s`, verify `Revoked` 2 lần cách 60s) và `epoch` counter. | Trung bình — Giữ phiên đăng nhập bền hơn. | Thấp. |
 
 ---
 
 ## 6. Tính năng Giữ nguyên / KHÔNG Port từ `ytm-rs`
 
-1. **KHÔNG port OpenH264 CPU decode & fMP4 parser (`src/video.rs`):** Eclipse đã có `DirectVideoEngine` tận dụng GPU hardware decode của Chromium, hiệu năng và chất lượng (1080p+) vượt trội so với giải mã CPU.
+1. **KHÔNG port OpenH264 CPU decode & fMP4 parser (`src/video.rs`):** Eclipse đã có `DirectVideoEngine` dùng `<video>` của Chromium (tận dụng hardware decode khi khả dụng), hiệu năng và chất lượng vượt trội so với giải mã CPU.
 2. **KHÔNG port `tao`/`wry` child-process WebView (`src/login.rs`):** Eclipse chạy trên Electron + Browser Pairing Extension + Gecko Profile Reader, không cần nhúng thêm runtime WebView2/WebKitGTK riêng.
 3. **Giữ nguyên `MvSyncController` (`src/renderer/mv/mv-sync-controller.js`):** Cơ chế master clock `<audio>` với ngưỡng nudge `0.08s` / hard-seek `0.35s` đã tối ưu cho môi trường Electron/WebAudio.
