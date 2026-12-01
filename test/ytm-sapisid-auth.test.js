@@ -171,3 +171,186 @@ test('integration: all 3 production call sites reference shared ytm-sapisid-auth
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// --- P1.1 Real Browser Login Flow Tests A-E ---
+const { BrowserCookieRecord, extractSapisidCredential } = require('../src/main/browser-login/browser-cookie-record');
+const { validateBackendSapisidCredential } = require('../src/server/server');
+
+function makeSwitcherPayload({ name = 'Test User', handle = '@test', pageId = null, authUser = 0 } = {}) {
+  return JSON.stringify({
+    code: 'SUCCESS',
+    data: {
+      contents: [{
+        accountSectionListRenderer: {
+          contents: [{
+            accountItemSectionRenderer: {
+              contents: [{
+                accountItemRenderer: {
+                  accountName: { simpleText: name },
+                  channelHandle: { simpleText: handle },
+                  isSelected: true,
+                  serviceEndpoint: {
+                    selectActiveIdentityEndpoint: {
+                      supportedTokens: [
+                        ...(pageId ? [{ pageIdToken: { pageId } }] : []),
+                        { accountSigninStatusToken: { signinStatus: 'SIGNED_IN' } },
+                        { offlineCacheKeyToken: { clientCacheKey: 'uc123' } },
+                      ],
+                      nextNavigationEndpoint: {
+                        urlEndpoint: { url: `/?authuser=${authUser}` }
+                      }
+                    }
+                  }
+                }
+              }]
+            }
+          }]
+        }
+      }]
+    }
+  });
+}
+
+test('Test A (3P Browser Login): __Secure-3PAPISID -> SAPISID3PHASH + fingerprint & Cookie preserved', async () => {
+  const futureExp = Math.floor(Date.now() / 1000) + 3600;
+  const rec = new BrowserCookieRecord({
+    name: '__Secure-3PAPISID',
+    value: 'threeP_secret_val',
+    domain: '.youtube.com',
+    path: '/',
+    secure: true,
+    httpOnly: false,
+    expiry: futureExp
+  });
+  const extracted = extractSapisidCredential([rec], 'music.youtube.com', '/getAccountSwitcherEndpoint');
+  assert.ok(extracted);
+  assert.equal(extracted.name, '__Secure-3PAPISID');
+  assert.equal(extracted.scope, 'youtube');
+
+  const validated = validateBackendSapisidCredential(extracted);
+  assert.ok(validated);
+  assert.equal(validated.name, '__Secure-3PAPISID');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-p11-a-'));
+  const origFetch = global.fetch;
+  let capturedHeaders = null;
+  global.fetch = async (_url, opts) => {
+    capturedHeaders = opts.headers;
+    return new Response(makeSwitcherPayload(), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const authMgr = new YtmAuthManager(tmpDir);
+    const cookieStr = '__Secure-3PAPISID=threeP_secret_val; SID=sid_val';
+    const res = await authMgr.verifySessionWithAccountSwitcher(cookieStr, validated);
+    assert.ok(res.name);
+    assert.match(capturedHeaders.Authorization, /^SAPISID3PHASH \d+_[0-9a-f]{40}$/);
+    assert.equal(capturedHeaders.Cookie, cookieStr);
+  } finally {
+    global.fetch = origFetch;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Test B (1P Browser Login): __Secure-1PAPISID -> SAPISID1PHASH', async () => {
+  const futureExp = Math.floor(Date.now() / 1000) + 3600;
+  const rec = new BrowserCookieRecord({
+    name: '__Secure-1PAPISID',
+    value: 'oneP_secret_val',
+    domain: 'music.youtube.com',
+    path: '/',
+    secure: true,
+    httpOnly: false,
+    expiry: futureExp
+  });
+  const extracted = extractSapisidCredential([rec], 'music.youtube.com', '/getAccountSwitcherEndpoint');
+  assert.ok(extracted);
+  assert.equal(extracted.name, '__Secure-1PAPISID');
+
+  const validated = validateBackendSapisidCredential(extracted);
+  assert.ok(validated);
+  assert.equal(validated.name, '__Secure-1PAPISID');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-p11-b-'));
+  const origFetch = global.fetch;
+  let capturedHeaders = null;
+  global.fetch = async (_url, opts) => {
+    capturedHeaders = opts.headers;
+    return new Response(makeSwitcherPayload(), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const authMgr = new YtmAuthManager(tmpDir);
+    const cookieStr = '__Secure-1PAPISID=oneP_secret_val; SID=sid_val';
+    const res = await authMgr.verifySessionWithAccountSwitcher(cookieStr, validated);
+    assert.ok(res.name);
+    assert.match(capturedHeaders.Authorization, /^SAPISID1PHASH \d+_[0-9a-f]{40}$/);
+  } finally {
+    global.fetch = origFetch;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Test C (Standard SAPISID regression): SAPISID still sends SAPISIDHASH', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-p11-c-'));
+  const origFetch = global.fetch;
+  let capturedHeaders = null;
+  global.fetch = async (_url, opts) => {
+    capturedHeaders = opts.headers;
+    return new Response(makeSwitcherPayload(), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const authMgr = new YtmAuthManager(tmpDir);
+    const cookieStr = 'SAPISID=std_secret_val; SID=sid_val';
+    await authMgr.verifySessionWithAccountSwitcher(cookieStr, 'std_secret_val');
+    assert.match(capturedHeaders.Authorization, /^SAPISIDHASH \d+_[0-9a-f]{40}$/);
+  } finally {
+    global.fetch = origFetch;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Test D (Security rejection): Google-scoped, insecure, wrong path, expired rejected; no secret leaks', () => {
+  const futureExp = Math.floor(Date.now() / 1000) + 3600;
+  const pastExp = Math.floor(Date.now() / 1000) - 100;
+
+  const badCases = [
+    { name: '__Secure-1PAPISID', value: 'v', domain: '.google.com', path: '/', secure: true, expiry: futureExp },
+    { name: '__Secure-3PAPISID', value: 'v', domain: 'accounts.google.com', path: '/', secure: true, expiry: futureExp },
+    { name: 'SAPISID', value: 'v', domain: '.google.com', path: '/', secure: true, expiry: futureExp },
+    { name: '__Secure-1PAPISID', value: 'v', domain: '.youtube.com', path: '/', secure: false, expiry: futureExp },
+    { name: '__Secure-1PAPISID', value: 'v', domain: '.youtube.com', path: '/other', secure: true, expiry: futureExp },
+    { name: '__Secure-1PAPISID', value: 'v', domain: '.youtube.com', path: '/', secure: true, expiry: pastExp },
+  ];
+
+  for (const c of badCases) {
+    const rec = new BrowserCookieRecord(c);
+    assert.equal(extractSapisidCredential([rec], 'music.youtube.com', '/getAccountSwitcherEndpoint'), null);
+    if (c.path === '/') {
+      assert.equal(validateBackendSapisidCredential(c), null);
+    }
+  }
+  assert.equal(validateBackendSapisidCredential({ name: '__Secure-1PAPISID', value: 'v', domain: '.youtube.com', path: 'bad', secure: true, expiry: futureExp }), null);
+});
+
+test('Test E (Brand Channel): authUser and pageId preserved in Account Switcher headers', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-p11-e-'));
+  const origFetch = global.fetch;
+  let capturedHeaders = null;
+  global.fetch = async (_url, opts) => {
+    capturedHeaders = opts.headers;
+    return new Response(makeSwitcherPayload({ pageId: '10987654321', authUser: 2 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const authMgr = new YtmAuthManager(tmpDir);
+    await authMgr.verifySessionWithAccountSwitcher(
+      '__Secure-1PAPISID=oneP_val; SID=sid_val',
+      { name: '__Secure-1PAPISID', value: 'oneP_val', domain: '.youtube.com', scope: 'youtube' },
+      { authUser: 2, pageId: '10987654321' }
+    );
+    assert.equal(capturedHeaders['X-Goog-AuthUser'], '2');
+    assert.equal(capturedHeaders['X-Goog-PageId'], '10987654321');
+    assert.match(capturedHeaders.Authorization, /^SAPISID1PHASH \d+_[0-9a-f]{40}$/);
+  } finally {
+    global.fetch = origFetch;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

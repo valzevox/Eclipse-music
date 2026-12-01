@@ -349,12 +349,18 @@ class YtmAuthManager {
   }
 
   /**
-   * Generates standard SAPISIDHASH authorization string for YouTube Music.
-   * Format: SAPISIDHASH <timestamp>_<sha1(timestamp + " " + sapisid + " " + origin)>
+   * Generates SAPISIDHASH / SAPISID1PHASH / SAPISID3PHASH authorization string for YouTube Music.
+   * Accepts either a raw SAPISID string (backward-compatible) or { name, value }.
    */
-  generateSapisidHash(sapisid, origin = WEB_REMIX_CLIENT.origin) {
-    if (!sapisid || typeof sapisid !== 'string' || !sapisid.trim()) return null;
-    return buildSapisidAuthorizationHeader({ SAPISID: sapisid.trim() }, { origin });
+  generateSapisidHash(credOrValue, origin = WEB_REMIX_CLIENT.origin) {
+    if (credOrValue && typeof credOrValue === 'object') {
+      const name = typeof credOrValue.name === 'string' ? credOrValue.name.trim() : 'SAPISID';
+      const value = typeof credOrValue.value === 'string' ? credOrValue.value.trim() : '';
+      if (!value) return null;
+      return buildSapisidAuthorizationHeader({ [name || 'SAPISID']: value }, { origin });
+    }
+    if (!credOrValue || typeof credOrValue !== 'string' || !credOrValue.trim()) return null;
+    return buildSapisidAuthorizationHeader({ SAPISID: credOrValue.trim() }, { origin });
   }
 
   /**
@@ -450,13 +456,24 @@ class YtmAuthManager {
       throw err;
     }
 
-    let sapisid = typeof explicitSapisidCred === 'string' ? explicitSapisidCred : explicitSapisidCred?.value;
-    if (!sapisid) {
-      const match = cookieString.match(/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=([^;]+)/);
-      sapisid = match ? match[1].trim() : null;
+    let sapisidCred = null;
+    if (typeof explicitSapisidCred === 'string' && explicitSapisidCred.trim()) {
+      sapisidCred = { name: 'SAPISID', value: explicitSapisidCred.trim() };
+    } else if (explicitSapisidCred && typeof explicitSapisidCred === 'object' && typeof explicitSapisidCred.value === 'string' && explicitSapisidCred.value.trim()) {
+      sapisidCred = {
+        name: (typeof explicitSapisidCred.name === 'string' && explicitSapisidCred.name.trim()) ? explicitSapisidCred.name.trim() : 'SAPISID',
+        value: explicitSapisidCred.value.trim()
+      };
     }
 
-    if (!sapisid) {
+    if (!sapisidCred) {
+      const match = cookieString.match(/(?:^|;\s*)(SAPISID|__Secure-1PAPISID|__Secure-3PAPISID)=([^;]+)/);
+      if (match && match[2] && match[2].trim()) {
+        sapisidCred = { name: match[1], value: match[2].trim() };
+      }
+    }
+
+    if (!sapisidCred || !sapisidCred.value) {
       const err = new Error('Missing SAPISID authentication credential');
       err.code = 'MISSING_SAPISID';
       err.stage = 'credential_check';
@@ -464,7 +481,7 @@ class YtmAuthManager {
       throw err;
     }
 
-    const authHeader = this.generateSapisidHash(sapisid, WEB_REMIX_CLIENT.origin);
+    const authHeader = this.generateSapisidHash(sapisidCred, WEB_REMIX_CLIENT.origin);
     const authUserVal = String(options.authUser ?? 0);
     const headers = {
       'Authorization': authHeader,
@@ -501,7 +518,7 @@ class YtmAuthManager {
       }
     }
 
-    const hasYouTubeSapisidInCookieHeader = exactCookieNames.includes('SAPISID') || exactCookieNames.includes('__Secure-3PAPISID');
+    const hasYouTubeSapisidInCookieHeader = exactCookieNames.includes('SAPISID') || exactCookieNames.includes('__Secure-1PAPISID') || exactCookieNames.includes('__Secure-3PAPISID');
     const selectedCredName = explicitSapisidCred?.name || null;
     const selectedCredValue = explicitSapisidCred?.value || null;
     const isExactCredentialInCookieHeader = Boolean(
@@ -567,7 +584,7 @@ class YtmAuthManager {
             contentType: 'application/json',
             code: errObj.code || null,
             status: errObj.status || null,
-            message: typeof errObj.message === 'string' ? errObj.message.slice(0, 200).replace(/(?:SAPISID|__Secure-3PAPISID|SID|SSID)=[^;\s&]+/gi, '[REDACTED]') : null,
+            message: typeof errObj.message === 'string' ? errObj.message.slice(0, 200).replace(/(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID|SID|SSID)=[^;\s&]+/gi, '[REDACTED]') : null,
             reasons: Array.isArray(errObj.errors) ? errObj.errors.slice(0, 5).map(e => ({ reason: e.reason, location: e.location })) : []
           };
         } catch (_) {
@@ -756,7 +773,7 @@ class YtmAuthManager {
       pageId: chosen.pageId || null,
       identityType: chosen.pageId ? 'brand_channel' : 'google_account',
       authUser: chosen.authUser ?? 0,
-      sapisid: sapisid,
+      sapisid: sapisidCred.value,
       candidates: candidateAccounts.map((c, idx) => ({
         index: idx,
         name: c.name,
@@ -803,7 +820,7 @@ class YtmAuthManager {
       try {
         yt = await Innertube.create({ cookie: cookieString });
       } catch (e) {
-        logger.log('error', `ytm-auth: Innertube session initialization failed: ${e.message.replace(/(?:SAPISID|__Secure-3PAPISID|SID|SSID)=[^;\s&]+/gi, '[REDACTED]')}`);
+        logger.log('error', `ytm-auth: Innertube session initialization failed: ${e.message.replace(/(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID|SID|SSID)=[^;\s&]+/gi, '[REDACTED]')}`);
         asErr.fallbackError = { code: 'INNERTUBE_INIT_FAILED', stage: 'fallback_init' };
         throw asErr;
       }
@@ -812,7 +829,7 @@ class YtmAuthManager {
       try {
         accountInfo = await yt.account.getInfo();
       } catch (e) {
-        logger.log('error', `ytm-auth: getInfo failed: ${e.message.replace(/(?:SAPISID|__Secure-3PAPISID|SID|SSID)=[^;\s&]+/gi, '[REDACTED]')}`);
+        logger.log('error', `ytm-auth: getInfo failed: ${e.message.replace(/(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID|SID|SSID)=[^;\s&]+/gi, '[REDACTED]')}`);
         asErr.fallbackError = { code: 'ACCOUNT_LOOKUP_FAILED', stage: 'fallback_lookup' };
         throw asErr;
       }

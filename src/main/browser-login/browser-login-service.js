@@ -58,14 +58,14 @@ class BrowserLoginService {
     const netscapeJar = buildNetscapeJar(cookieRecords, targetHost);
     const sapisidCredential = extractSapisidCredential(cookieRecords, targetHost, endpointPath);
 
-    const hasSessionCookie = Boolean(cookieHeader && (cookieHeader.includes('SAPISID') || cookieHeader.includes('__Secure-3PAPISID') || cookieHeader.includes('LOGIN_INFO')));
+    const hasSessionCookie = Boolean(cookieHeader && (cookieHeader.includes('SAPISID') || cookieHeader.includes('__Secure-1PAPISID') || cookieHeader.includes('__Secure-3PAPISID') || cookieHeader.includes('LOGIN_INFO')));
     if (!sapisidCredential && !hasSessionCookie) {
       throw new BrowserLoginException(BrowserLoginFailure.NO_YOUTUBE_COOKIES, 'No valid YouTube Music login cookies found in payload');
     }
     if (!sapisidCredential && cookieHeader && cookieHeader.includes('LOGIN_INFO')) {
       throw new BrowserLoginException(
         BrowserLoginFailure.NO_YOUTUBE_COOKIES,
-        'Found LOGIN_INFO session cookie, but missing SAPISID or __Secure-3PAPISID credential required to sign SAPISIDHASH'
+        'Found LOGIN_INFO session cookie, but missing SAPISID, __Secure-1PAPISID, or __Secure-3PAPISID credential required to sign SAPISIDHASH'
       );
     }
 
@@ -100,7 +100,7 @@ class BrowserLoginService {
     if (!res.ok) {
       const code = data?.code || ('HTTP_' + res.status);
       const stage = data?.stage ? ' [stage: ' + data.stage + ']' : '';
-      const safeError = data?.error ? String(data.error).replace(/(?:SAPISID|__Secure-3PAPISID|SID|SSID)=[^;\s]+/gi, '[REDACTED]') : ('HTTP ' + res.status);
+      const safeError = data?.error ? String(data.error).replace(/(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID|SID|SSID)=[^;\s]+/gi, '[REDACTED]') : ('HTTP ' + res.status);
       const details = {
         code,
         stage: data?.stage || 'unknown',

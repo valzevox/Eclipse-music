@@ -12847,7 +12847,7 @@ function validateBackendSapisidCredential(rawCred) {
     return null;
   }
 
-  if (name !== 'SAPISID' && name !== '__Secure-3PAPISID') return null;
+  if (name !== 'SAPISID' && name !== '__Secure-1PAPISID' && name !== '__Secure-3PAPISID') return null;
   if (!value) return null;
 
   const cleanDom = dom.replace(/^\./, '');
@@ -12981,7 +12981,7 @@ async function handleInterceptCookie(req, res, deps = {}) {
       const errorCode = e.code || 'UNKNOWN_ERROR';
       const errorStage = e.stage || 'verification';
       const safeMessage = String(e.message || 'Authentication failed')
-        .replace(/(?:SAPISID|__Secure-3PAPISID|SID|SSID|LOGIN_INFO)=[^;\s&]+/gi, '$1=[REDACTED]');
+        .replace(/(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID|SID|SSID|LOGIN_INFO)=[^;\s&]+/gi, '$1=[REDACTED]');
       res.writeHead(statusCode, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({
         success: false,

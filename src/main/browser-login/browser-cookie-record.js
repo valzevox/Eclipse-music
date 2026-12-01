@@ -176,7 +176,7 @@ function extractSapisidCredential(records, targetHost = 'music.youtube.com', tar
     if (r.isExpired(now)) continue;
     if (!r.value || typeof r.value !== 'string' || !r.value.trim()) continue;
     if (r.secure !== true) continue;
-    if (r.name !== 'SAPISID' && r.name !== '__Secure-3PAPISID') continue;
+    if (r.name !== 'SAPISID' && r.name !== '__Secure-1PAPISID' && r.name !== '__Secure-3PAPISID') continue;
 
     const cleanDom = r.domain.toLowerCase().replace(/^\./, '');
     if (!SAPISID_ALLOWED_DOMAIN_REGEX.test(cleanDom)) continue;
@@ -184,7 +184,7 @@ function extractSapisidCredential(records, targetHost = 'music.youtube.com', tar
     // Strict host and path matching for YouTube-scoped credential only
     if (r.matchesHost(targetHost) && r.matchesPath(targetPath)) {
       candidates.push({
-        priority: r.name === 'SAPISID' ? 1 : 2,
+        priority: r.name === 'SAPISID' ? 1 : (r.name === '__Secure-1PAPISID' ? 2 : 3),
         scope: 'youtube',
         record: r
       });
