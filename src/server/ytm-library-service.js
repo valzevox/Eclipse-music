@@ -437,6 +437,7 @@ class YtmLibraryService {
   }
 
   async fetchTracksPaginated(browseId, opts = {}) {
+    const startEpoch = this._captureEpoch();
     const { account, headers } = this._getActiveAccountOrThrow(opts.expectedAccountId || null);
     const effectiveBrowseId = (String(browseId).startsWith('PL') && !String(browseId).startsWith('VLPL'))
       ? `VL${browseId}`
@@ -474,6 +475,18 @@ class YtmLibraryService {
         }
       }
 
+      if (this._isEpochStale(startEpoch)) {
+        return {
+          success: false,
+          stale: true,
+          accountId: account.id,
+          status: 409,
+          httpStatus: 409,
+          errorCode: 'AUTH_EPOCH_CHANGED',
+          error: 'Auth epoch changed during library request'
+        };
+      }
+
       return {
         success: true,
         accountId: account.id,
@@ -506,6 +519,7 @@ class YtmLibraryService {
   }
 
   async fetchLikedAlbums(opts = {}) {
+    const startEpoch = this._captureEpoch();
     const { account, headers } = this._getActiveAccountOrThrow(opts.expectedAccountId || null);
     const seenIds = new Set();
     const seenTokens = new Set();
@@ -531,6 +545,18 @@ class YtmLibraryService {
         const nextToken = findContinuationToken(contData);
         token = (nextToken && nextToken !== token) ? nextToken : null;
       }
+      if (this._isEpochStale(startEpoch)) {
+        return {
+          success: false,
+          stale: true,
+          accountId: account.id,
+          status: 409,
+          httpStatus: 409,
+          errorCode: 'AUTH_EPOCH_CHANGED',
+          error: 'Auth epoch changed during library request'
+        };
+      }
+
       return {
         success: true,
         accountId: account.id,
@@ -559,6 +585,7 @@ class YtmLibraryService {
   }
 
   async fetchLikedPlaylists(opts = {}) {
+    const startEpoch = this._captureEpoch();
     const { account, headers } = this._getActiveAccountOrThrow(opts.expectedAccountId || null);
     const seenIds = new Set();
     const seenTokens = new Set();
@@ -627,6 +654,18 @@ class YtmLibraryService {
         playlists.push(item);
       }
 
+      if (this._isEpochStale(startEpoch)) {
+        return {
+          success: false,
+          stale: true,
+          accountId: account.id,
+          status: 409,
+          httpStatus: 409,
+          errorCode: 'AUTH_EPOCH_CHANGED',
+          error: 'Auth epoch changed during library request'
+        };
+      }
+
       return {
         success: true,
         accountId: account.id,
@@ -671,6 +710,7 @@ class YtmLibraryService {
     let pagesFetched = 0;
 
     try {
+      const startEpoch = this._captureEpoch();
       const resolved = this._getActiveAccountOrThrow(expectedAccountId);
       account = resolved.account;
       headers = resolved.headers;
@@ -712,10 +752,34 @@ class YtmLibraryService {
         }
       }
 
+      if (this._isEpochStale(startEpoch)) {
+        return {
+          success: false,
+          stale: true,
+          accountId: account.id,
+          status: 409,
+          httpStatus: 409,
+          errorCode: 'AUTH_EPOCH_CHANGED',
+          error: 'Auth epoch changed during playlist request'
+        };
+      }
+
       const seenIds = new Set();
       const tracks = extractTracksFromPage(data, seenIds);
       const rawNext = findContinuationToken(data);
       const nextContinuationToken = (rawNext && rawNext !== continuationToken) ? rawNext : null;
+
+      if (this._isEpochStale(startEpoch)) {
+        return {
+          success: false,
+          stale: true,
+          accountId: account.id,
+          status: 409,
+          httpStatus: 409,
+          errorCode: 'AUTH_EPOCH_CHANGED',
+          error: 'Auth epoch changed during library request'
+        };
+      }
 
       return {
         success: true,
@@ -997,6 +1061,18 @@ class YtmLibraryService {
           httpStatus: firstErr.httpStatus || 502,
           errorCode: firstErr.errorCode || 'FETCH_ERROR',
           error: firstErr.error || 'Failed to fetch YouTube Music library'
+        };
+      }
+
+      if (this._isEpochStale(startEpoch)) {
+        return {
+          success: false,
+          stale: true,
+          accountId: account.id,
+          status: 409,
+          httpStatus: 409,
+          errorCode: 'AUTH_EPOCH_CHANGED',
+          error: 'Auth epoch changed during library request'
         };
       }
 

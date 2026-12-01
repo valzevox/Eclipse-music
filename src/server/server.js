@@ -12862,6 +12862,7 @@ function startServer(port = PORT, options = {}) {
       const p = server.address().port;
       currentActivePort = p;
       console.log(`devsize internal server running on http://127.0.0.1:${p}`);
+      ytmAuth.init().then(() => ytmAuth.startRotationTimer()).catch(() => {});
       try {
         const tools = require('./tools');
         if (!resolveBinary('yt-dlp') || !resolveBinary('ffmpeg')) {
@@ -13078,7 +13079,7 @@ async function handleInterceptCookie(req, res, deps = {}) {
 }
 
   
-function stopServer() { return new Promise((resolve) => { if (!server || !server.listening) return resolve(); server.close(() => resolve()); }); }
+function stopServer() { ytmAuth.stopRotationTimer(); return new Promise((resolve) => { if (!server || !server.listening) return resolve(); server.close(() => resolve()); }); }
 
 module.exports = { stopServer, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect };
 

@@ -27,9 +27,12 @@ class YtmAuthManager {
     this.activeClient = null;
     this._cachedMasterKey = null;
     this.epoch = 1;
-    this._inflightRotation = null;
+    this._inflightRotations = new Map();
+    this._revocationSuspicion = new Map();
     this._lastRotationAt = 0;
     this._rotationTimer = null;
+    this._clock = typeof options.clock === 'function' ? options.clock : () => Date.now();
+    this._sleep = typeof options.sleep === 'function' ? options.sleep : (ms) => new Promise(r => setTimeout(r, ms));
     this._initPromise = this.loadAccounts();
   }
 
@@ -878,6 +881,9 @@ class YtmAuthManager {
       this.activeClient = yt;
     }
 
+    // Increment epoch immediately after profile verification succeeds, before mutating state
+    this.epoch += 1;
+
     // P0-2: Re-link matching logic:
     // 1. Match by genuine pageId when present
     // 2. Otherwise match by non-empty normalized handle and authUser
@@ -941,7 +947,6 @@ class YtmAuthManager {
       throw err;
     }
 
-    this.epoch += 1;
     return this.getSanitizedAccount(newAccount);
   }
 
@@ -1309,7 +1314,7 @@ class YtmAuthManager {
     };
   }
 
-  _absorbYouTubeSetCookies(existingCookieStr, setCookieHeaders) {
+  _absorbYouTubeSetCookies(existingCookieStr, setCookieHeaders, nowMs = this._clock()) {
     if (!Array.isArray(setCookieHeaders) || setCookieHeaders.length === 0) {
       return { cookie: existingCookieStr, updated: false };
     }
@@ -1332,18 +1337,28 @@ class YtmAuthManager {
       if (eqIdx <= 0) continue;
       const name = first.slice(0, eqIdx).trim();
       const value = first.slice(eqIdx + 1).trim();
-      if (!name) continue;
+      if (!name || !value) continue;
 
       let domain = null;
+      let expired = false;
       for (let i = 1; i < segments.length; i++) {
         const seg = segments[i];
         if (/^domain=/i.test(seg)) {
           domain = seg.slice(7).trim().toLowerCase().replace(/^\.+/, '');
-          break;
+        } else if (/^max-age=/i.test(seg)) {
+          const maxAge = Number(seg.slice(8).trim());
+          if (!Number.isFinite(maxAge) || maxAge <= 0) {
+            expired = true;
+          }
+        } else if (/^expires=/i.test(seg)) {
+          const expMs = Date.parse(seg.slice(8).trim());
+          if (Number.isFinite(expMs) && expMs <= nowMs) {
+            expired = true;
+          }
         }
       }
-      // Accept only host-only (no Domain) or YouTube-scoped domains; never .google.com
-      if (domain !== null && domain !== 'youtube.com' && !domain.endsWith('.youtube.com')) {
+      // Accept ONLY YouTube-wide Domain (youtube.com / .youtube.com); reject host-only, accounts.youtube.com, .google.com, etc.
+      if (expired || domain !== 'youtube.com') {
         continue;
       }
 
@@ -1360,49 +1375,64 @@ class YtmAuthManager {
     return { cookie: nextCookie, updated: true };
   }
 
+  async _verifySessionForRevocation(capturedCookie, opts = {}) {
+    if (typeof opts.checkSessionImpl === 'function') {
+      return await opts.checkSessionImpl(capturedCookie);
+    }
+    try {
+      await this.verifySessionWithAccountSwitcher(capturedCookie, null, opts);
+      return { signedIn: true };
+    } catch (err) {
+      const code = err && err.code;
+      const status = err && (err.upstreamStatus || err.status);
+      if (code === 'NO_ACCOUNT_RETURNED' || code === 'ACCOUNT_SWITCHER_UNAUTHENTICATED' || status === 401) {
+        return { signedIn: false, notSignedIn: true };
+      }
+      return { signedIn: null, transient: true, error: err };
+    }
+  }
+
   rotateSession(opts = {}) {
-    if (this._inflightRotation) {
-      return this._inflightRotation;
+    const startEpoch = this.epoch;
+    const activeAcc = this.getDefaultAccount();
+    if (!activeAcc || !activeAcc.cookie) {
+      return Promise.resolve({ ok: false, reason: 'no_account', epoch: this.epoch });
+    }
+    const targetAccountId = activeAcc.id;
+    const capturedCookie = activeAcc.cookie;
+    const inflightKey = `${targetAccountId}:${startEpoch}`;
+
+    if (this._inflightRotations.has(inflightKey)) {
+      return this._inflightRotations.get(inflightKey);
     }
 
     const force = !!opts.force;
     const throttleMs = typeof opts.throttleMs === 'number' ? opts.throttleMs : YtmAuthManager.ROTATION_THROTTLE_MS;
-    if (!force && this._lastRotationAt > 0 && (Date.now() - this._lastRotationAt) < throttleMs) {
+    if (!force && this._lastRotationAt > 0 && (this._clock() - this._lastRotationAt) < throttleMs) {
       return Promise.resolve({ ok: true, throttled: true, epoch: this.epoch });
     }
 
     const run = async () => {
-      const startEpoch = this.epoch;
-      const activeAcc = this.getDefaultAccount();
-      if (!activeAcc || !activeAcc.cookie) {
-        return { ok: false, reason: 'no_account', epoch: this.epoch };
-      }
-      const targetAccountId = activeAcc.id;
       const fetchFn = opts.fetchImpl || this._fetchImpl || globalThis.fetch;
       if (typeof fetchFn !== 'function') {
         return { ok: false, transient: true, reason: 'no_fetch', epoch: this.epoch };
       }
 
-      const headers = this._buildSapisidHeaders(activeAcc.cookie) || {
-        'Cookie': activeAcc.cookie,
-        'Origin': 'https://music.youtube.com',
-        'X-Origin': 'https://music.youtube.com',
+      const ua = (WEB_REMIX_CLIENT && WEB_REMIX_CLIENT.USER_AGENT)
+        || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+      const headers = {
+        'Cookie': capturedCookie,
+        'User-Agent': ua,
+        'Origin': 'https://accounts.youtube.com',
         'Content-Type': 'application/json'
       };
 
       let res;
       try {
-        res = await fetchFn('https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false', {
+        res = await fetchFn('https://accounts.youtube.com/RotateCookies', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
-            context: {
-              client: {
-                clientName: 'WEB_REMIX',
-                clientVersion: '1.20240101.01.00'
-              }
-            }
-          })
+          body: '[000,"-0000000000000000000"]'
         });
       } catch (_) {
         const currentActive = this.getDefaultAccount();
@@ -1417,31 +1447,39 @@ class YtmAuthManager {
         return { ok: false, stale: true, epoch: this.epoch };
       }
 
-      if (res.status === 429 || res.status >= 500) {
-        return { ok: false, transient: true, status: res.status, epoch: this.epoch };
-      }
-
-      if (res.status === 401 || res.status === 403) {
-        currentActive._revocationCount = (currentActive._revocationCount || 0) + 1;
-        if (currentActive._revocationCount >= 2) {
-          this.removeAccount(targetAccountId);
-          return { ok: false, revoked: true, signedOut: true, status: res.status, epoch: this.epoch };
+      if (res.status === 401) {
+        const check = await this._verifySessionForRevocation(capturedCookie, opts);
+        const stillActive = this.getDefaultAccount();
+        if (this.epoch !== startEpoch || !stillActive || stillActive.id !== targetAccountId) {
+          return { ok: false, stale: true, epoch: this.epoch };
         }
-        return {
-          ok: false,
-          transient: true,
-          status: res.status,
-          revocationCount: currentActive._revocationCount,
-          epoch: this.epoch
-        };
+        if (check && check.signedIn === true) {
+          this._revocationSuspicion.delete(targetAccountId);
+          return { ok: false, transient: true, status: 401, suspicionCancelled: true, epoch: this.epoch };
+        }
+        if (check && check.notSignedIn === true) {
+          const nowMs = this._clock();
+          const prev = this._revocationSuspicion.get(targetAccountId);
+          if (!prev || prev.epoch !== startEpoch) {
+            this._revocationSuspicion.set(targetAccountId, { firstAt: nowMs, epoch: startEpoch });
+            return { ok: false, transient: true, status: 401, revocationSuspected: true, epoch: this.epoch };
+          }
+          if ((nowMs - prev.firstAt) >= 60000) {
+            this._revocationSuspicion.delete(targetAccountId);
+            this.removeAccount(targetAccountId);
+            return { ok: false, revoked: true, signedOut: true, status: 401, epoch: this.epoch };
+          }
+          return { ok: false, transient: true, status: 401, revocationSuspected: true, epoch: this.epoch };
+        }
+        return { ok: false, transient: true, status: 401, epoch: this.epoch };
       }
 
-      if (!res.ok) {
+      if (res.status === 403 || res.status === 429 || res.status >= 500 || !res.ok) {
         return { ok: false, transient: true, status: res.status, epoch: this.epoch };
       }
 
-      currentActive._revocationCount = 0;
-      this._lastRotationAt = Date.now();
+      this._revocationSuspicion.delete(targetAccountId);
+      this._lastRotationAt = this._clock();
 
       let setCookieHeaders = [];
       if (res.headers && typeof res.headers.getSetCookie === 'function') {
@@ -1451,26 +1489,31 @@ class YtmAuthManager {
         if (single) setCookieHeaders = [single];
       }
 
-      const { cookie: nextCookie, updated } = this._absorbYouTubeSetCookies(currentActive.cookie, setCookieHeaders);
+      const { cookie: nextCookie, updated } = this._absorbYouTubeSetCookies(currentActive.cookie, setCookieHeaders, this._clock());
       if (updated) {
         currentActive.cookie = nextCookie;
-        currentActive.lastSync = Date.now();
+        currentActive.lastSync = this._clock();
         this.activeClient = null;
-        await this.saveAccounts();
+        const persisted = await this.saveAccounts();
+        return { ok: true, updated: true, persisted: Boolean(persisted), epoch: this.epoch };
       }
 
-      return { ok: true, updated, epoch: this.epoch };
+      return { ok: true, updated: false, persisted: true, epoch: this.epoch };
     };
 
-    this._inflightRotation = run().finally(() => {
-      this._inflightRotation = null;
+    const promise = run().finally(() => {
+      this._inflightRotations.delete(inflightKey);
     });
-    return this._inflightRotation;
+    this._inflightRotations.set(inflightKey, promise);
+    return promise;
   }
 
   startRotationTimer(intervalMs = 10 * 60 * 1000) {
-    this.stopRotationTimer();
+    if (this._rotationTimer) {
+      return this._rotationTimer;
+    }
     this._rotationTimer = setInterval(() => {
+      if (!this.getDefaultAccount()) return;
       this.rotateSession().catch(() => {});
     }, intervalMs);
     if (this._rotationTimer && typeof this._rotationTimer.unref === 'function') {
