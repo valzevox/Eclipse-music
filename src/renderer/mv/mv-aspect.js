@@ -197,14 +197,19 @@
           this.apply();
         }
         return true;
-      } catch (_) {
-        // SecurityError (CORS-tainted canvas) or decode error -> safe fallback to Original
-        this._tainted = true;
-        this._currentScale = 1;
-        this._pendingScale = null;
-        this._pendingCount = 0;
-        this._stopSampler();
-        this.apply();
+      } catch (err) {
+        const isSecurityError = Boolean(err && (err.name === 'SecurityError' || err.code === 18));
+        if (isSecurityError) {
+          // SecurityError (CORS-tainted canvas) -> disable Auto Crop for this video element and fallback Original
+          this._tainted = true;
+          this._currentScale = 1;
+          this._pendingScale = null;
+          this._pendingCount = 0;
+          this._stopSampler();
+          this.apply();
+          return false;
+        }
+        // Transient canvas/decode error -> skip current sample safely and allow next retry
         return false;
       }
     }

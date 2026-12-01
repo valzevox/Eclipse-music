@@ -4499,7 +4499,6 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   let _eclipseMvPlayer = null;
   let _mvAspectController = null;
   let _storyboardPreview = null;
-  let _storyboardFetchGen = 0;
 
   function ensureMvAspectAndStoryboard() {
     if (!_mvAspectController && typeof window.MvAspectController === 'function') {
@@ -4547,37 +4546,29 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       _storyboardPreview = new window.StoryboardPreviewController({
         getDurationSec: () => Number(el.nativeAudio?.duration) || 0,
         getVideoTimeForSongTime: (s) => _eclipseMvPlayer?.sync?.getVideoTimeForSongTime?.(s) ?? Math.max(0, Number(s) || 0),
-        isMvActive: () => Boolean(_eclipseMvPlayer && _eclipseMvPlayer.isMvActive())
+        isMvActive: () => Boolean(_eclipseMvPlayer && _eclipseMvPlayer.isMvActive()),
+        fetchStoryboard: async (videoId) => {
+          if (!videoId) return null;
+          const port = (state && state.serverPort) || 38472;
+          const token = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
+          const res = await fetch(`http://127.0.0.1:${port}/api/ytm/mv-storyboard?videoId=${encodeURIComponent(videoId)}&token=${encodeURIComponent(token)}`);
+          if (!res.ok) return null;
+          const data = await res.json();
+          return (data?.success && data.storyboard) ? data.storyboard : null;
+        }
       });
       _storyboardPreview.attachToSeekbar(el.scrubberTrack || document.getElementById('scrubber-track'));
       _storyboardPreview.attachToSeekbar(document.getElementById('tvk-scrubber-track'));
     }
   }
 
-  async function refreshMvStoryboard(videoId) {
+  function handleMvPlayerStateChange(st) {
     ensureMvAspectAndStoryboard();
-    if (!_storyboardPreview) return;
-    const gen = ++_storyboardFetchGen;
-    if (!videoId) {
-      _storyboardPreview.clear();
-      return;
+    _storyboardPreview?.handleSyncState(st, _eclipseMvPlayer?.sync || null);
+    if (!st || (st.activeMode !== 'video' && st.preferredMode !== 'video')) {
+      _mvAspectController?.detach();
     }
-    try {
-      const port = state.serverPort || 3000;
-      const token = state.serverToken || '';
-      const res = await fetch(`http://127.0.0.1:${port}/api/ytm/mv-storyboard?videoId=${encodeURIComponent(videoId)}&token=${encodeURIComponent(token)}`);
-      if (gen !== _storyboardFetchGen) return;
-      if (!res.ok) { _storyboardPreview.clear(); return; }
-      const data = await res.json();
-      if (gen !== _storyboardFetchGen) return;
-      if (data?.success && data.storyboard) {
-        _storyboardPreview.setStoryboard(data.storyboard, videoId);
-      } else {
-        _storyboardPreview.clear();
-      }
-    } catch (_) {
-      if (gen === _storyboardFetchGen) _storyboardPreview.clear();
-    }
+    syncCanvasVideoBgVisibility();
   }
 
   function ensureMvPlayer() {
@@ -4599,6 +4590,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       apiBase: `http://127.0.0.1:${port}`,
       apiToken: token,
       onVideoElement: (v) => { ensureMvAspectAndStoryboard(); _mvAspectController?.attachVideo(v); },
+      onStateChange: (st) => handleMvPlayerStateChange(st),
       onAdvanceQueue: () => { try { playNext(); } catch (_) {} },
       onAbortAutoMix: (reason) => { try { abortAutoMixIfActive(reason); } catch (_) {} },
       onOpenPanel: () => {
@@ -4618,48 +4610,59 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     get videoId() {
       return _eclipseMvPlayer?.sync?.currentVideoId || null;
     },
-    showMv() {
+    async showMv() {
       if (!state.currentTrack) return;
       const p = ensureMvPlayer();
       if (!p) return;
+      ensureMvAspectAndStoryboard();
+      _storyboardPreview?.invalidate();
       if (!p.sync.currentTrack || !isSameTrack(p.sync.currentTrack, state.currentTrack)) {
         p.sync.currentTrack = state.currentTrack;
       }
-      const res = p.switchToVideo();
+      const res = await p.switchToVideo();
       syncCanvasVideoBgVisibility();
-      refreshMvStoryboard(p.sync?.currentVideoId);
+      if (p.sync?.preferredMode === 'video' && p.sync?.currentVideoId) {
+        _storyboardPreview?.handleSyncState({
+          preferredMode: p.sync.preferredMode,
+          activeMode: p.sync.activeMode,
+          videoId: p.sync.currentVideoId,
+          generation: p.sync.generation
+        }, p.sync);
+      }
       return res;
     },
     hideMv() {
       if (!_eclipseMvPlayer) return;
       const res = _eclipseMvPlayer.switchToSong();
       syncCanvasVideoBgVisibility();
-      _storyboardPreview?.clear();
+      _storyboardPreview?.invalidate();
       _mvAspectController?.detach();
       return res;
     },
-    toggle() {
+    async toggle() {
       if (!state.currentTrack) return;
       const p = ensureMvPlayer();
       if (!p) return;
-      if (!p.sync.currentTrack || !isSameTrack(p.sync.currentTrack, state.currentTrack)) {
-        p.sync.currentTrack = state.currentTrack;
+      if (p.sync?.preferredMode === 'video') {
+        return this.hideMv();
       }
-      const res = p.toggle();
-      syncCanvasVideoBgVisibility();
-      if (p.isMvActive()) {
-        refreshMvStoryboard(p.sync?.currentVideoId);
-      } else {
-        _storyboardPreview?.clear();
-        _mvAspectController?.detach();
-      }
-      return res;
+      return this.showMv();
     },
-    onTrackChanged(track) {
+    async onTrackChanged(track) {
       const p = ensureMvPlayer();
       if (!p) return;
-      const res = p.setTrack(track);
+      ensureMvAspectAndStoryboard();
+      _storyboardPreview?.invalidate();
+      const res = await p.setTrack(track);
       syncCanvasVideoBgVisibility();
+      if (p.sync?.preferredMode === 'video' && p.sync?.currentVideoId) {
+        _storyboardPreview?.handleSyncState({
+          preferredMode: p.sync.preferredMode,
+          activeMode: p.sync.activeMode,
+          videoId: p.sync.currentVideoId,
+          generation: p.sync.generation
+        }, p.sync);
+      }
       return res;
     },
     onPlay() {

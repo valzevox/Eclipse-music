@@ -298,3 +298,60 @@ test('fetchYoutubePlaylistDirect resolves valid 11-char YouTube tracks via Inner
     assert.strictEqual(t.platform, 'youtube');
   }
 });
+
+
+test('fetchYoutubePlaylistDirect (mock deterministic) parses playlistVideoRenderer items accurately', async () => {
+  const mockFetch = async (url) => {
+    const u = String(url || '');
+    if (u.includes('youtubei/v1/browse')) {
+      const payload = {
+        header: {
+          playlistHeaderRenderer: {
+            title: { simpleText: 'Mock Mix' }
+          }
+        },
+        contents: {
+          twoColumnBrowseResultsRenderer: {
+            tabs: [{
+              tabRenderer: {
+                content: {
+                  sectionListRenderer: {
+                    contents: [{
+                      playlistVideoListRenderer: {
+                        contents: [{
+                          playlistVideoRenderer: {
+                            videoId: 'dQw4w9WgXcQ',
+                            title: { simpleText: 'Rick Astley - Never Gonna Give You Up' },
+                            shortBylineText: { runs: [{ text: 'Rick Astley' }] },
+                            lengthSeconds: '213'
+                          }
+                        }]
+                      }
+                    }]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => JSON.stringify(payload),
+        json: async () => payload
+      };
+    }
+    return { ok: false, status: 500, json: async () => ({}) };
+  };
+  const pl = await fetchYoutubePlaylistDirect('PLmockDeterministic01', 'youtube', {
+    fetch: mockFetch,
+    skipInnertube: true
+  });
+  assert.ok(pl && Array.isArray(pl.tracks) && pl.tracks.length === 1);
+  assert.strictEqual(pl.name, 'Mock Mix');
+  assert.strictEqual(pl.tracks[0].id, 'dQw4w9WgXcQ');
+  assert.strictEqual(pl.tracks[0].url, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  assert.strictEqual(pl.tracks[0].platform, 'youtube');
+});

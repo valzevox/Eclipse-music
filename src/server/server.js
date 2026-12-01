@@ -9486,8 +9486,11 @@ async function fetchYoutubePlaylistInnertube(listId, platform) {
   return result;
 }
 
-async function fetchYoutubePlaylistDirect(listId, platform) {
-  const innertubeRes = await fetchYoutubePlaylistInnertube(listId, platform);
+async function fetchYoutubePlaylistDirect(listId, platform, opts = {}) {
+  const fetchFn = typeof opts.fetch === 'function' ? opts.fetch : fetch;
+  const innertubeRes = opts.skipInnertube
+    ? null
+    : await fetchYoutubePlaylistInnertube(listId, platform);
   if (innertubeRes && innertubeRes.tracks && innertubeRes.tracks.length > 0) {
     return innertubeRes;
   }
@@ -9506,7 +9509,7 @@ async function fetchYoutubePlaylistDirect(listId, platform) {
       browseId
     };
 
-    const res = await fetch('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false', {
+    const res = await fetchFn('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

@@ -1262,3 +1262,110 @@ test('P2-A: getVideoTimeForSongTime applies positive/negative offsetMs and story
   preview.clear();
   assert.equal(preview.resolveFrameAtSongTime(20), null);
 });
+
+
+test('P2-A Integration: storyboard defers until MV resolve, switches Track A->B cleanly, guards stale promises, and clears on Song toggle', async () => {
+  const { StoryboardPreviewController } = require('../src/renderer/mv/storyboard-preview');
+  const audio = createMockAudio({ paused: false, currentTime: 12 });
+  const engine = createMockEngine({ autoConfirm: true, ready: true });
+
+  let resolveMvA;
+  let resolveMvB;
+  const storyboardRequests = [];
+  const storyboardDeferreds = new Map();
+
+  let sync;
+  const preview = new StoryboardPreviewController({
+    getDurationSec: () => 200,
+    getVideoTimeForSongTime: (s) => sync.getVideoTimeForSongTime(s),
+    isMvActive: () => sync.isMvActive(),
+    fetchStoryboard: (videoId) => {
+      storyboardRequests.push(videoId);
+      return new Promise((resolve) => {
+        storyboardDeferreds.set(videoId, resolve);
+      });
+    }
+  });
+
+  sync = new MvSyncController({
+    audioElement: audio,
+    engine,
+    resolveMv: (track) => new Promise((resolve) => {
+      if (track.id === 'trackA') resolveMvA = resolve;
+      else if (track.id === 'trackB') resolveMvB = resolve;
+    }),
+    onStateChange: (st) => preview.handleSyncState(st, sync)
+  });
+
+  const makeSpec = (vid) => ({
+    baseUrl: `https://i.ytimg.com/sb/${vid}/storyboard3_L$L/$N.jpg`,
+    levels: [{ levelIndex: 0, width: 160, height: 90, count: 50, cols: 5, rows: 5, intervalMs: 2000, name: 'M$M', sigh: `rs$${vid}` }]
+  });
+
+  // 1-2. Initial open when currentVideoId === null & resolver deferred -> storyboard MUST NOT fetch before resolve
+  await sync.setTrack({ id: 'trackA', title: 'Track A', artist: 'Artist A' });
+  assert.equal(sync.currentVideoId, null);
+  const firstOpenPromise = sync.switchToVideo();
+  assert.deepEqual(storyboardRequests, []);
+
+  // 3. Resolve A -> storyboard fetches strictly with resolved videoIdA
+  resolveMvA({ found: true, videoId: 'vidAAAAAAAA' });
+  await firstOpenPromise;
+  assert.deepEqual(storyboardRequests, ['vidAAAAAAAA']);
+  assert.equal(sync.activeMode, 'video');
+
+  storyboardDeferreds.get('vidAAAAAAAA')(makeSpec('vidAAAAAAAA'));
+  await preview._pendingPromise;
+  const frameA = preview.resolveFrameAtSongTime(10);
+  assert.ok(frameA && frameA.sheetUrl.includes('vidAAAAAAAA'));
+
+  // 4. Switch Track A -> Track B in Video mode -> preview A is cleared immediately, Track B resolves & loads B
+  let resolveSlowStoryboardB;
+  const setTrackBPromise = sync.setTrack({ id: 'trackB', title: 'Track B', artist: 'Artist B' });
+  assert.equal(preview.resolveFrameAtSongTime(10), null); // A immediately cleared
+  assert.equal(preview._videoId, null);
+
+  resolveMvB({ found: true, videoId: 'vidBBBBBBBB' });
+  await setTrackBPromise;
+  assert.deepEqual(storyboardRequests, ['vidAAAAAAAA', 'vidBBBBBBBB']);
+  storyboardDeferreds.get('vidBBBBBBBB')(makeSpec('vidBBBBBBBB'));
+  await preview._pendingPromise;
+  const frameB = preview.resolveFrameAtSongTime(10);
+  assert.ok(frameB && frameB.sheetUrl.includes('vidBBBBBBBB'));
+
+  // 5. Late stale resolve for Track A (both via direct resolveMv race AND via late storyboard fetch race) cannot overwrite B
+  await sync.setTrack({ id: 'trackC', title: 'Track C', artist: 'Artist C' });
+  // Simulate trackA starting again while switching to trackD:
+  const trackAPromiseLate = sync.setTrack({ id: 'trackA', title: 'Track A Late' });
+  const trackBPromiseWin = sync.setTrack({ id: 'trackB', title: 'Track B Win' });
+  resolveMvB({ found: true, videoId: 'vidBBBBBBBB' });
+  await trackBPromiseWin;
+  storyboardDeferreds.get('vidBBBBBBBB')(makeSpec('vidBBBBBBBB'));
+  await preview._pendingPromise;
+
+  // Now resolve late Track A promise from an older generation
+  resolveMvA({ found: true, videoId: 'vidAAAAAAAA' });
+  await trackAPromiseLate;
+  assert.equal(sync.currentVideoId, 'vidBBBBBBBB');
+  assert.equal(preview._videoId, 'vidBBBBBBBB');
+
+  // Also test late storyboard fetch promise for vidOld vs newer vidB
+  preview.refreshForVideo('vidOLDSTORY', { syncController: sync, expectedGen: sync.generation });
+  const reqOld = storyboardDeferreds.get('vidOLDSTORY');
+  // Now refresh for vidBBBBBBBB (newer request gen)
+  const reqNewPromise = preview.refreshForVideo('vidBBBBBBBB', { syncController: sync, expectedGen: sync.generation });
+  storyboardDeferreds.get('vidBBBBBBBB')(makeSpec('vidBBBBBBBB'));
+  await reqNewPromise;
+  reqOld(makeSpec('vidOLDSTORY')); // resolves late!
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(preview._videoId, 'vidBBBBBBBB');
+
+  // 6. Toggle to Song mode clears preview
+  sync.switchToSong({ keepPreferred: false });
+  assert.equal(sync.activeMode, 'song');
+  assert.equal(preview._videoId, null);
+  assert.equal(preview.resolveFrameAtSongTime(10), null);
+
+  sync.dispose();
+  preview.dispose();
+});

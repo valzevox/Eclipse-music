@@ -1304,6 +1304,7 @@
         ? options.fetch
         : (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
       this.onOpenPanel = options.onOpenPanel || null;
+      this.onStateChange = typeof options.onStateChange === 'function' ? options.onStateChange : null;
       this._disposed = false;
       this._boundHandlers = [];
 
@@ -1668,6 +1669,9 @@
       if (this.btnToggleMv) this.btnToggleMv.classList.toggle('active', isVideo);
       if (this.coverContainer) this.coverContainer.classList.toggle('hidden', isVideo);
       if (this.wrapper) this.wrapper.classList.toggle('hidden', !isVideo);
+      if (typeof this.onStateChange === 'function') {
+        try { this.onStateChange(st); } catch (_) {}
+      }
     }
 
     _renderCandidateList(candidates, track) {

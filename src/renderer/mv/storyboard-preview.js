@@ -76,6 +76,7 @@
       this._getDurationSec = options.getDurationSec || (() => 0);
       this._getVideoTimeForSongTime = options.getVideoTimeForSongTime || ((s) => Math.max(0, Number(s) || 0));
       this._isMvActive = options.isMvActive || (() => false);
+      this._fetchStoryboard = typeof options.fetchStoryboard === 'function' ? options.fetchStoryboard : null;
       this._spec = null;
       this._videoId = null;
       this._sheetCache = new Map();
@@ -85,6 +86,75 @@
       this._timeEl = null;
       this._lastHoverAt = 0;
       this._pendingRaf = 0;
+      this._requestGen = 0;
+      this._pendingVideoId = null;
+      this._pendingSyncGen = null;
+      this._pendingPromise = null;
+    }
+
+    invalidate() {
+      this._requestGen++;
+      this._pendingVideoId = null;
+      this._pendingSyncGen = null;
+      this._pendingPromise = null;
+      this.clear();
+    }
+
+    async refreshForVideo(videoId, { syncController = null, expectedGen = null } = {}) {
+      const vid = videoId ? String(videoId).trim() : null;
+      const reqGen = ++this._requestGen;
+      if (!vid) {
+        this._pendingVideoId = null;
+        this._pendingSyncGen = null;
+        this._pendingPromise = null;
+        this.clear();
+        return null;
+      }
+
+      this._pendingVideoId = vid;
+      this._pendingSyncGen = expectedGen;
+
+      if (!this._fetchStoryboard) {
+        return null;
+      }
+
+      const task = (async () => {
+        try {
+          const spec = await this._fetchStoryboard(vid);
+          if (reqGen !== this._requestGen) return null;
+          if (syncController) {
+            if (expectedGen !== null && syncController.generation !== expectedGen) return null;
+            if (syncController.preferredMode !== 'video') return null;
+            if (syncController.currentVideoId !== vid) return null;
+          }
+          if (spec) {
+            this.setStoryboard(spec, vid);
+            return spec;
+          }
+          this.clear();
+          return null;
+        } catch (_) {
+          if (reqGen === this._requestGen) this.clear();
+          return null;
+        }
+      })();
+
+      this._pendingPromise = task;
+      return task;
+    }
+
+    handleSyncState(st, syncController = null) {
+      if (!st || st.preferredMode !== 'video' || !st.videoId) {
+        this.invalidate();
+        return null;
+      }
+      if (this._pendingVideoId === st.videoId && this._pendingSyncGen === st.generation) {
+        return this._pendingPromise;
+      }
+      return this.refreshForVideo(st.videoId, {
+        syncController,
+        expectedGen: st.generation
+      });
     }
 
     setStoryboard(spec, videoId) {

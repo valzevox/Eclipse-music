@@ -283,6 +283,7 @@
       this.preferredMode = 'video';
       const gen = ++this.generation;
       this._endedHandledGen = -1;
+      this.currentVideoId = null;
       const shouldPlay = this._isAudioPlaying();
       this._emitState();
       await this._resolveAndHandoff(this.currentTrack, gen, shouldPlay);
@@ -337,6 +338,7 @@
 
       this.currentVideoId = resolved.videoId;
       this.offsetMs = Number.isFinite(resolved.offsetMs) ? resolved.offsetMs : 0;
+      this._emitState();
 
       this._detachEngineListeners();
       const unsubs = [];

@@ -123,3 +123,47 @@ test('P2-B: SecurityError on canvas read falls back to Original without throwing
 
   ctrl.dispose();
 });
+
+
+test('P2-B: Transient non-SecurityError canvas failure skips sample without disabling Auto Crop and recovers on subsequent frames', () => {
+  const frameData = makeFrameBytes(96, 54, 7, 7, 150);
+  let callCount = 0;
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      drawImage: () => {
+        callCount++;
+        if (callCount === 2) {
+          const err = new Error('Frame buffer temporarily unavailable');
+          err.name = 'InvalidStateError';
+          throw err;
+        }
+      },
+      getImageData: () => ({ data: frameData })
+    })
+  };
+  const ctrl = new MvAspectController({
+    initialMode: 'auto',
+    createCanvas: () => mockCanvas
+  });
+  const video = { style: {}, paused: false, ended: false, readyState: 4, videoWidth: 1920, videoHeight: 1080 };
+  ctrl.attachVideo(video);
+  ctrl._stopSampler();
+
+  // Sample 1 succeeds -> pending confirmation
+  assert.equal(ctrl.sampleFrame(), true);
+  assert.equal(ctrl.getCurrentScale(), 1);
+
+  // Sample 2 throws non-SecurityError -> returns false, does NOT taint or reset pending
+  assert.equal(ctrl.sampleFrame(), false);
+  assert.equal(ctrl._tainted, false);
+  assert.equal(ctrl.getMode(), 'auto');
+
+  // Sample 3 succeeds -> confirms pending crop!
+  assert.equal(ctrl.sampleFrame(), true);
+  assert.ok(ctrl.getCurrentScale() > 1.2);
+  assert.ok(video.style.transform.startsWith('scale(1.'));
+
+  ctrl.dispose();
+});
