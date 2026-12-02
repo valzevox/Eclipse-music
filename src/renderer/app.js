@@ -6484,6 +6484,14 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     try {
       if (!navigator.onLine) {
+        const localPool = Array.isArray(state.localTracks) ? state.localTracks : [];
+        const localHits = window.EclipseFuzzySearch && localPool.length > 0
+          ? window.EclipseFuzzySearch.fuzzySearchTracks(localPool, trimmedQuery)
+          : [];
+        if (localHits.length > 0 && el.searchTracksList && typeof renderTracksList === 'function') {
+          renderTracksList(localHits, el.searchTracksList, 'search');
+          return;
+        }
         if (el.searchTracksList) {
           stopM3SearchLoaderWithError(el.searchTracksList, 'Offline: no internet connection');
         }
