@@ -21,3 +21,15 @@ test('P1-5: parseLrc, shiftLyrics, setLineTimestamp, and serializeLrc round-trip
   assert.ok(out.includes('[00:05.00]Second line'));
   assert.ok(out.includes('[00:14.00]First line'));
 });
+
+test('P1-5: stable line IDs survive sort, multi-timestamp lines, metadata tags, and negative clamp', () => {
+  const raw = '[ti:Test Song]\n[ar:Artist]\n[00:10.00][00:30.00]Chorus\n[00:20.00]Verse\n';
+  const parsed = parseLrc(raw);
+  assert.equal(parsed.length, 3);
+  const chorus2Id = parsed[2].id;
+  assert.ok(chorus2Id);
+
+  const updated = setLineTimestamp(parsed, chorus2Id, -500);
+  assert.equal(updated[0].id, chorus2Id);
+  assert.equal(updated[0].timeMs, 0);
+});

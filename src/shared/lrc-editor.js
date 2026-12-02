@@ -7,6 +7,10 @@
   }
 }(typeof self !== 'undefined' ? self : this, function () {
   const TIME_TAG_RE = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+  let _lineSeq = 0;
+  function nextLineId() {
+    return `lrc_${++_lineSeq}`;
+  }
 
   function parseTimestampMs(minStr, secStr, fracStr = '') {
     const mins = parseInt(minStr, 10) || 0;
@@ -40,6 +44,7 @@
       const text = raw.replace(TIME_TAG_RE, '').trim();
       for (const m of matches) {
         entries.push({
+          id: nextLineId(),
           timeMs: parseTimestampMs(m[1], m[2], m[3]),
           text
         });
@@ -52,14 +57,20 @@
   function shiftLyrics(entries = [], offsetMs = 0) {
     const delta = Number(offsetMs) || 0;
     return entries.map((e) => ({
+      id: e.id || nextLineId(),
       timeMs: Math.max(0, Math.round((Number(e.timeMs) || 0) + delta)),
       text: String(e.text || '')
     }));
   }
 
-  function setLineTimestamp(entries = [], index, newTimeMs) {
+  function setLineTimestamp(entries = [], indexOrId, newTimeMs) {
     return entries
-      .map((e, i) => (i === index ? { ...e, timeMs: Math.max(0, Math.round(Number(newTimeMs) || 0)) } : { ...e }))
+      .map((e, i) => {
+        const match = typeof indexOrId === 'string' ? e.id === indexOrId : i === indexOrId;
+        return match
+          ? { ...e, id: e.id || nextLineId(), timeMs: Math.max(0, Math.round(Number(newTimeMs) || 0)) }
+          : { ...e, id: e.id || nextLineId() };
+      })
       .sort((a, b) => a.timeMs - b.timeMs);
   }
 
