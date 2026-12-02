@@ -43,3 +43,14 @@ test('P1-2: serializeM3U round-trips through parseM3U cleanly', () => {
   assert.equal(reparsed.tracks[0].duration, 195);
   assert.equal(reparsed.tracks[1].title, 'Song B');
 });
+
+test('P1-2: parseM3U normalizes file:// URIs, UTF-8 BOM, CRLF, and ignores invalid empty playlists', () => {
+  const bomCrlf = '\uFEFF#EXTM3U\r\n#EXTINF:120,Artist - FileUri\r\nfile:///C:/Music/song%20one.mp3\r\n';
+  const parsed = parseM3U(bomCrlf);
+  assert.equal(parsed.tracks.length, 1);
+  assert.ok(parsed.tracks[0].path.includes('song one.mp3'));
+  assert.equal(parsed.tracks[0].path.startsWith('file://'), false);
+
+  const empty = parseM3U('#EXTM3U\r\n# Only comments\r\n');
+  assert.equal(empty.tracks.length, 0);
+});

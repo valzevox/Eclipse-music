@@ -3227,24 +3227,28 @@ async function exportPlaylistAsM3U(playlistId) {
   if (typeof showToast === 'function') showToast(`Exported ${pl.name || 'playlist'} (.m3u8)`, 'success');
 }
 
-function importM3UContent(content, fallbackName = 'Imported M3U') {
+function importM3UContent(content, fallbackName = 'Imported M3U', baseDir = '') {
   if (!window.EclipseM3U) return null;
-  const parsed = window.EclipseM3U.parseM3U(content);
+  const parsed = window.EclipseM3U.parseM3U(content, baseDir);
   if (!parsed || !Array.isArray(parsed.tracks) || parsed.tracks.length === 0) return null;
   const name = parsed.playlistName || fallbackName;
+  const now = Date.now();
   const pl = {
-    id: 'm3u_' + Date.now(),
+    id: 'm3u_' + now,
     name,
-    tracks: parsed.tracks.map((t, idx) => ({
-      id: `m3u_${Date.now()}_${idx}`,
-      title: t.title,
-      artist: t.artist,
-      duration: t.duration || 0,
-      path: t.path,
-      url: /^https?:\/\//i.test(t.path) ? t.path : undefined,
-      platform: /^https?:\/\//i.test(t.path) ? 'stream' : 'local'
-    })),
-    createdAt: Date.now()
+    tracks: parsed.tracks.map((t, idx) => {
+      const isHttp = /^https?:\/\//i.test(t.path);
+      return {
+        id: `m3u_${now}_${idx}`,
+        title: t.title,
+        artist: t.artist,
+        duration: t.duration || 0,
+        path: isHttp ? '' : t.path,
+        url: isHttp ? t.path : undefined,
+        platform: isHttp ? 'url' : 'local'
+      };
+    }),
+    createdAt: now
   };
   state.playlists.push(pl);
   if (typeof savePlaylists === 'function') savePlaylists();

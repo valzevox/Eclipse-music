@@ -16,14 +16,33 @@
     return idx >= 0 ? s.slice(idx + 1) : s;
   }
 
+  function fileUriToPath(uri) {
+    try {
+      const u = new URL(uri);
+      let p = decodeURIComponent(u.pathname || '');
+      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+      return nodePath && nodePath.sep === '\\' ? p.replace(/\//g, '\\') : p;
+    } catch (_) {
+      return uri.replace(/^file:\/\//i, '');
+    }
+  }
+
   function resolveEntryPath(entry, baseDir) {
     const trimmed = String(entry || '').trim();
     if (!trimmed) return '';
-    if (/^https?:\/\//i.test(trimmed) || /^file:\/\//i.test(trimmed)) {
+    if (/^https?:\/\//i.test(trimmed)) {
       return trimmed;
+    }
+    if (/^file:\/\//i.test(trimmed)) {
+      return fileUriToPath(trimmed);
     }
     if (nodePath && baseDir) {
       return nodePath.isAbsolute(trimmed) ? trimmed : nodePath.resolve(baseDir, trimmed);
+    }
+    if (baseDir && !/^[A-Za-z]:[\\/]/.test(trimmed) && !trimmed.startsWith('/')) {
+      const cleanBase = String(baseDir).replace(/[\\/]+$/, '');
+      const sep = cleanBase.includes('\\') ? '\\' : '/';
+      return `${cleanBase}${sep}${trimmed.replace(/^[\\/]+/, '')}`;
     }
     return trimmed;
   }
