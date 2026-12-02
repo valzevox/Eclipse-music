@@ -6,7 +6,7 @@
     root.EclipseLibraryFilter = factory();
   }
 }(typeof self !== 'undefined' ? self : this, function () {
-  const DEFAULT_SEPARATORS = ['&', ',', ';', '/', 'feat.', 'ft.'];
+  const DEFAULT_SEPARATORS = ['&', ',', ';', 'feat.', 'ft.'];
 
   function splitSeparators(value, separators = DEFAULT_SEPARATORS) {
     const raw = String(value || '').trim();
@@ -57,7 +57,8 @@
         continue;
       }
       if (dedupe) {
-        const key = `${String(t.title || '').trim().toLowerCase()}|${String(t.artist || '').trim().toLowerCase()}|${Math.round(Number(t.duration) || 0)}`;
+        const canonPath = String(loc || '').replace(/\\/g, '/').toLowerCase();
+        const key = canonPath || `${String(t.title || '').trim().toLowerCase()}|${String(t.artist || '').trim().toLowerCase()}|${Math.round(Number(t.duration) || 0)}`;
         if (seen.has(key)) continue;
         seen.add(key);
       }
