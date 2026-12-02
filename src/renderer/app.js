@@ -5413,7 +5413,13 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     el.nativeAudio.addEventListener('ended', () => {
       clearPlaybackStallTimer();
-      if (window._autoMixHandlingEnd) return;
+      const bypassAutoMix = window.EclipseRepeatController
+        ? window.EclipseRepeatController.shouldBypassAutoMix({
+            repeatMode: state.repeatMode,
+            repeatNRemaining: state.repeatNRemaining
+          })
+        : false;
+      if (window._autoMixHandlingEnd && !bypassAutoMix) return;
       updatePlayPauseButton(false, false);
       if (state.sleepTimer && state.sleepTimer.mode === 'end') {
         state.sleepTimer = null;
@@ -7889,6 +7895,18 @@ function bindCoverHoldZoom(wrapEl) {
     });
   }
 
+  window.setRepeatNCount = (n) => {
+    const val = window.EclipseRepeatController
+      ? window.EclipseRepeatController.normalizeRepeatN(n)
+      : Math.max(1, Math.min(99, Math.floor(Number(n)) || 3));
+    state.repeatNTarget = val;
+    if (state.repeatMode === 'repeat-n') {
+      state.repeatNRemaining = Math.max(0, val - 1);
+    }
+    localStorage.setItem('eclipse_repeat_n', String(val));
+    updateRepeatUI(true);
+    return val;
+  };
   window.toggleShuffle = () => el.btnShuffle && el.btnShuffle.click();
   window.toggleRepeat = () => el.btnRepeat && el.btnRepeat.click();
 

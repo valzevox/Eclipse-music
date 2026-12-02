@@ -42,10 +42,19 @@
     };
   }
 
+  function shouldBypassAutoMix({ repeatMode = 'off', repeatNRemaining = 0 } = {}) {
+    if (repeatMode === 'one' || repeatMode === 'stop-after') return true;
+    if (repeatMode === 'repeat-n' && Math.max(0, Math.floor(Number(repeatNRemaining) || 0)) > 0) {
+      return true;
+    }
+    return false;
+  }
+
   return {
     MODES,
     normalizeRepeatN,
     cycleMode,
-    onTrackEnded
+    onTrackEnded,
+    shouldBypassAutoMix
   };
 }));
