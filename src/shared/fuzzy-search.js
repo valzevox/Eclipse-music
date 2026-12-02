@@ -8,6 +8,7 @@
 }(typeof self !== 'undefined' ? self : this, function () {
   function normalize(str) {
     return String(str || '')
+      .replace(/[đĐ]/g, 'd')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
@@ -79,7 +80,11 @@
       const sTitle = scoreField(q, normalize(t.title)) * 1.0;
       const sArtist = scoreField(q, normalize(t.artist)) * 0.9;
       const sAlbum = scoreField(q, normalize(t.album)) * 0.75;
-      const sLyrics = t.lyrics ? scoreField(q, normalize(t.lyrics)) * 0.65 : 0;
+      let sLyrics = 0;
+      if (t.lyrics) {
+        const normLyrics = normalize(String(t.lyrics).slice(0, 4000));
+        if (normLyrics.includes(q)) sLyrics = 0.65;
+      }
       const best = Math.max(sTitle, sArtist, sAlbum, sLyrics);
       if (best >= minScore) {
         scored.push({ track: t, score: best });

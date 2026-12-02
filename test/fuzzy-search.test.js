@@ -24,3 +24,19 @@ test('P1-4: fuzzySearchTracks matches exact, diacritic-insensitive, typo, and ly
   assert.equal(lyrRes.length, 1);
   assert.equal(lyrRes[0].title, 'Bohemian Rhapsody');
 });
+
+test('P1-4: Vietnamese đ/Đ normalizes to d and empty/absent lyrics are handled safely', () => {
+  const tracks = [
+    { title: 'Đi Về Nhà', artist: 'Đen Vâu', album: 'Single' },
+    { title: 'No Lyrics Track', artist: 'Someone', album: 'Album' }
+  ];
+
+  const vnRes = fuzzySearchTracks(tracks, 'Di Ve Nha');
+  assert.equal(vnRes.length, 1);
+  assert.equal(vnRes[0].artist, 'Đen Vâu');
+
+  const artistRes = fuzzySearchTracks(tracks, 'Den Vau');
+  assert.equal(artistRes.length, 1);
+
+  assert.equal(fuzzySearchTracks(tracks, '').length, 2);
+});
