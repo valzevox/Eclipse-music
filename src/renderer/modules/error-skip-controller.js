@@ -25,6 +25,7 @@
       this._onTick = typeof options.onTick === 'function' ? options.onTick : () => {};
       this._onCancel = typeof options.onCancel === 'function' ? options.onCancel : () => {};
       this._timer = null;
+      this._tickTimer = null;
       this._activeToken = null;
       this._disposed = false;
       this._failedCache = new Map();
@@ -55,10 +56,24 @@
 
       const token = { trackId, generation: gen, reason };
       this._activeToken = token;
-      this._onTick({ remainingMs: this._countdownMs, trackId, reason });
+      const startedAt = Date.now();
+      this._onTick({ remainingMs: this._countdownMs, remainingSec: Math.ceil(this._countdownMs / 1000), trackId, reason });
+
+      this._tickTimer = setInterval(() => {
+        if (this._disposed || this._activeToken !== token) return;
+        const remMs = Math.max(0, this._countdownMs - (Date.now() - startedAt));
+        this._onTick({ remainingMs: remMs, remainingSec: Math.ceil(remMs / 1000), trackId, reason });
+      }, 1000);
+      if (this._tickTimer && typeof this._tickTimer.unref === 'function') {
+        this._tickTimer.unref();
+      }
 
       this._timer = setTimeout(() => {
         this._timer = null;
+        if (this._tickTimer) {
+          clearInterval(this._tickTimer);
+          this._tickTimer = null;
+        }
         if (this._disposed || this._activeToken !== token) return;
         if (this._getCurrentGeneration() !== token.generation) return;
         if (token.trackId && this._getCurrentTrackId() !== token.trackId) return;
@@ -76,6 +91,10 @@
       if (this._timer) {
         clearTimeout(this._timer);
         this._timer = null;
+      }
+      if (this._tickTimer) {
+        clearInterval(this._tickTimer);
+        this._tickTimer = null;
       }
       if (this._activeToken) {
         const prev = this._activeToken;

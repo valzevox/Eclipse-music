@@ -3296,6 +3296,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
 async function playTrack(track, queueList = null, startIndex = -1, context = null) {
+  if (window._eclipseErrorSkipCtrl) {
+    window._eclipseErrorSkipCtrl.cancel(queueList ? 'queue_replace' : 'track_change');
+  }
   try { checkDonatePromptMilestone(); } catch (_) {}
     if (track) {
       track._errorRetryStage = 0;
@@ -4768,6 +4771,9 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   }
 
   async function playNext() {
+    if (window._eclipseErrorSkipCtrl) {
+      window._eclipseErrorSkipCtrl.cancel('manual_next');
+    }
     if (typeof window !== 'undefined') {
     window._eclipsePlayNext = playNext;
     window.EclipseCore = window.MurielCore = {
@@ -5247,24 +5253,66 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       updatePlayPauseButton(false, false);
       state._consecutiveErrors = (state._consecutiveErrors || 0) + 1;
       if (state._consecutiveErrors <= 2 && state.queue && state.queue.length > 1) {
+        const hideSkipBanner = () => {
+          const b = document.getElementById('eclipse-error-skip-banner');
+          if (b) b.remove();
+        };
+        const renderSkipBanner = (sec, reasonLabel) => {
+          let banner = document.getElementById('eclipse-error-skip-banner');
+          if (!banner) {
+            banner = document.createElement('div');
+            banner.id = 'eclipse-error-skip-banner';
+            banner.style.cssText = 'position:fixed;bottom:92px;left:50%;transform:translateX(-50%);z-index:99999;display:flex;align-items:center;gap:10px;padding:8px 14px;border-radius:10px;background:rgba(24,24,32,0.95);border:1px solid rgba(255,255,255,0.16);color:#fff;font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,0.5);';
+            const msg = document.createElement('span');
+            msg.className = 'skip-msg';
+            const btnRetry = document.createElement('button');
+            btnRetry.type = 'button';
+            btnRetry.textContent = 'Retry now';
+            btnRetry.style.cssText = 'padding:4px 8px;border-radius:6px;background:rgba(255,255,255,0.14);color:#fff;border:none;cursor:pointer;';
+            btnRetry.addEventListener('click', () => window._eclipseErrorSkipCtrl?.retryNow());
+            const btnSkip = document.createElement('button');
+            btnSkip.type = 'button';
+            btnSkip.textContent = 'Skip now';
+            btnSkip.style.cssText = 'padding:4px 8px;border-radius:6px;background:rgba(255,255,255,0.14);color:#fff;border:none;cursor:pointer;';
+            btnSkip.addEventListener('click', () => window._eclipseErrorSkipCtrl?.skipNow());
+            const btnCancel = document.createElement('button');
+            btnCancel.type = 'button';
+            btnCancel.textContent = 'Cancel';
+            btnCancel.style.cssText = 'padding:4px 8px;border-radius:6px;background:rgba(255,80,80,0.28);color:#fff;border:none;cursor:pointer;';
+            btnCancel.addEventListener('click', () => window._eclipseErrorSkipCtrl?.cancel('user_cancel'));
+            banner.append(msg, btnRetry, btnSkip, btnCancel);
+            document.body.appendChild(banner);
+          }
+          const msgEl = banner.querySelector('.skip-msg');
+          if (msgEl) msgEl.textContent = `Playback error (${reasonLabel}) — skipping in ${sec}s`;
+        };
+
         if (!window._eclipseErrorSkipCtrl && window.EclipseErrorSkipController) {
           window._eclipseErrorSkipCtrl = new window.EclipseErrorSkipController.ErrorSkipController({
             countdownMs: 7000,
             getCurrentGeneration: () => state.loadToken,
             getCurrentTrackId: () => state.currentTrack?.id || state.currentTrack?.songId || null,
+            onTick: ({ remainingSec, reason }) => renderSkipBanner(remainingSec, reason),
+            onCancel: () => hideSkipBanner(),
             onSkip: () => {
+              hideSkipBanner();
               if (!state.isPlaying) playNext();
             },
             onRetry: () => {
+              hideSkipBanner();
               if (state.currentTrack) playTrack(state.currentTrack);
             }
           });
+          window.addEventListener('beforeunload', () => window._eclipseErrorSkipCtrl?.dispose());
         }
         if (window._eclipseErrorSkipCtrl) {
-          showToast('Stream unavailable — skipping in 7s', 'warning');
+          const idInfo = window._eclipseErrorSkipCtrl.classifyTrack(cur);
+          const prevFail = window._eclipseErrorSkipCtrl.getFailureRecord(cur.id || cur.songId);
+          const reason = cur._lastStreamErrorReason
+            || (idInfo.idType === 'real_yt' ? 'original_id_unavailable' : (prevFail?.reason || 'timeout'));
           window._eclipseErrorSkipCtrl.startCountdown({
             track: cur,
-            reason: 'timeout',
+            reason,
             generation: myToken
           });
         }
