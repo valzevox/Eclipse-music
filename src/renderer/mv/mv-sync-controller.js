@@ -384,11 +384,10 @@
       const initialStartSec = this._getTargetVideoSec();
       try {
         this.engine.setMuted?.(true);
-        const readyPromise = this._waitForReady(gen);
         await this.engine.load({ type: 'direct', videoId: resolved.videoId, quality: this.quality }, initialStartSec);
         if (this._disposed || gen !== this.generation || autoplayBlocked) return;
 
-        const isReady = await readyPromise;
+        const isReady = await this._waitForReady(gen);
         if (!isReady || this._disposed || gen !== this.generation || autoplayBlocked) {
           if (!autoplayBlocked && gen === this.generation) {
             this._stopOldEngine();
