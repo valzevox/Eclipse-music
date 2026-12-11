@@ -3628,7 +3628,16 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       const resolverPathStr = String((data && data.resolverPath) || '').trim().toLowerCase();
       const isSearchResolved = Boolean((data && data.isSearchResolved) || (resolverPathStr && resolverPathStr.includes('search')) || (!hasExactId && data && data.resolvedId));
 
-      if (isSearchResolved && window.EclipseTrackIdentity) {
+      if (isSearchResolved) {
+        if (!window.EclipseTrackIdentity) {
+          delete track._preloadedStreamUrl;
+          delete track._preloadedAt;
+          delete track._preloadedStreamQuality;
+          delete track._preloadedStreamPlatform;
+          delete track._preloadedStreamUrlExpires;
+          if (typeof showToast === 'function') showToast('Track identity module unavailable', 'error');
+          throw Object.assign(new Error('TRACK_IDENTITY_MISMATCH'), { code: 'TRACK_IDENTITY_MISMATCH' });
+        }
         const idCheck = window.EclipseTrackIdentity.validateResolvedTrackIdentity(track, data);
         if (!idCheck || !idCheck.ok) {
           delete track._preloadedStreamUrl;

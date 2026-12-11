@@ -1100,14 +1100,18 @@ function rememberScStreamMeta(streamUrl, tObj) {
   boundMap(scStreamMetaByUrl, 100);
 }
 
-async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback) {
+async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts = {}) {
+  const signal = opts.signal;
+  const deadlineAt = opts.deadlineAt;
+  if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return null;
   let cid = await refreshSoundCloudClientId(false);
   const norm = normalizeSoundCloudUrl(scUrlOrId || '');
   const idMatch = String(norm).match(/(?:tracks\/|^)(\d{6,})/i);
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return null;
     try {
       if (idMatch && idMatch[1]) {
-        const r = await fetch(`https://api-v2.soundcloud.com/tracks/${idMatch[1]}?client_id=${cid}`, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        const r = await fetch(`https://api-v2.soundcloud.com/tracks/${idMatch[1]}?client_id=${cid}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal });
         if (r.status === 401 || r.status === 403) { cid = await refreshServerScClientId(); continue; }
         if (r.ok) {
           const tObj = await r.json();
@@ -1119,16 +1123,30 @@ async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback) {
         }
       }
       if (queryFallback) {
-        const sr = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(queryFallback)}&limit=5&client_id=${cid}`, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        const sr = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(queryFallback)}&limit=5&client_id=${cid}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal });
         if (sr.status === 401 || sr.status === 403) { cid = await refreshServerScClientId(); continue; }
         if (sr.ok) {
           const sj = await sr.json();
           const col = (sj && Array.isArray(sj.collection)) ? sj.collection : [];
-          const pick = col.find(t => t.policy !== 'SNIP' && t.duration > 30000 && !t.snipped) || col[0];
+          const playable = col.filter(t => t && t.policy !== 'SNIP' && !t.snipped && (t.duration || 0) > 30000);
+          const scored = playable.map(t => ({
+            id: String(t.id || ''),
+            title: t.title || '',
+            artist: t.user?.username || '',
+            duration: Math.round((t.duration || 0) / 1000),
+            raw: t,
+            score: scoreImportedCandidate(opts.title || queryFallback, opts.artist || '', opts.duration || 0, {
+              title: t.title || '',
+              artist: t.user?.username || '',
+              duration: Math.round((t.duration || 0) / 1000)
+            })
+          }));
+          const gate = selectPlaybackCandidate(scored, { title: opts.title || queryFallback, duration: opts.duration || 0 });
+          const pick = gate.ok && gate.candidate ? gate.candidate.raw : null;
           if (pick) {
             const u = await resolveScTranscodingServer(pick, cid);
             if (u && !u.includes('/preview/') && !u.includes('cf-preview-media')) {
-              rememberScStreamMeta(u, pick);
+              rememberScStreamMeta(u, pick, { matchScore: gate.score, matchReason: gate.reason, resolverPath: 'sc_direct_search' });
               return u;
             }
           }
@@ -4015,7 +4033,13 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       // 3. Fallback to fetchDirectSoundCloudStreamServer('', q)
       if (!streamUrl && q) {
         try {
-          streamUrl = await fetchDirectSoundCloudStreamServer('', q);
+          streamUrl = await fetchDirectSoundCloudStreamServer('', q, {
+            signal: reqAbortController.signal,
+            deadlineAt,
+            title: title || q,
+            artist,
+            duration
+          });
         } catch (_) {}
       }
     } else {
@@ -4078,7 +4102,13 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
             }
           }
           if (!streamUrl) {
-            streamUrl = await fetchDirectSoundCloudStreamServer('', q || searchQ);
+            streamUrl = await fetchDirectSoundCloudStreamServer('', q || searchQ, {
+              signal: reqAbortController.signal,
+              deadlineAt,
+              title: title || searchQ,
+              artist,
+              duration
+            });
             if (streamUrl) return sendStreamResponse(streamUrl);
           }
         } catch (_) {}
