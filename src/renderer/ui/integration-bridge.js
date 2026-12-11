@@ -357,6 +357,10 @@
             const st = getCoreState();
             if (!st || !Array.isArray(st.queue) || st.queue.length <= 1) return;
             const currentTrack = st.currentTrack || st.queue[st.queueIndex];
+            if (cur < 15) return;
+            if (currentTrack && Number.isFinite(currentTrack.duration) && currentTrack.duration > 30 && dur < currentTrack.duration * 0.65) {
+              return;
+            }
             let nextIdx = st.queueIndex + 1;
             let nextTrack = nextIdx < st.queue.length ? st.queue[nextIdx] : null;
 
