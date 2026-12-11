@@ -7,7 +7,7 @@ const {
   validateExternalSessionCookies
 } = require('./external-cookie-validator');
 
-const EXTERNAL_LOGIN_URL = `https://${EXTERNAL_TARGET_HOST}/`;
+const EXTERNAL_LOGIN_URL = `https://accounts.spotify.com/en/login?continue=${encodeURIComponent(`https://${EXTERNAL_TARGET_HOST}/`)}`;
 const GOOGLE_DISALLOWED_UA_MESSAGE =
   'Open in Chrome/Edge and connect using Eclipse Connect, or use Official OAuth PKCE in your system browser';
 
