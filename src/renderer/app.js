@@ -3035,7 +3035,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const qQuality = encodeURIComponent(curQuality);
       const qFallback = encodeURIComponent(nextTrack.searchQuery || ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')));
       const tokenParam = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
-      const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?id=${encodeURIComponent(nextTrack.id || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${qQuality}&prefetch=1&token=${encodeURIComponent(tokenParam)}`;
+      const timeoutSec = typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20;
+      const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?id=${encodeURIComponent(nextTrack.id || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${qQuality}&prefetch=1&timeout=${timeoutSec}&token=${encodeURIComponent(tokenParam)}`;
       const res = await fetch(fetchUrl, { signal: controller.signal });
       const data = await res.json();
       if (myGen !== _nextPreloadGeneration || (nextTrackCoordinator && nextTrackCoordinator.generation !== coordGen) || controller.signal.aborted) return;
@@ -3579,7 +3580,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       const streamInfoPlatform = isScTrack
         ? 'soundcloud'
         : (!isRealYtId ? 'ytmusic' : ((state.platform === 'soundcloud' && (!resolvedUrl || !resolvedUrl.includes('youtube.com'))) ? 'soundcloud' : (track.platform || state.platform || 'ytmusic')));
-      const buildStreamInfoUrl = (qVal) => `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${encodeURIComponent(streamInfoPlatform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${encodeURIComponent(qVal)}&q=${qSearch}&token=${encodeURIComponent((window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '')}`;
+      const buildStreamInfoUrl = (qVal) => `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${encodeURIComponent(streamInfoPlatform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${encodeURIComponent(qVal)}&q=${qSearch}&timeout=${typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20}&token=${encodeURIComponent((window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '')}`;
 
       const fetchStreamInfoWithRetry = async (qVal) => {
         const url = buildStreamInfoUrl(qVal);
@@ -5086,7 +5087,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         const forceYtDlpParam = (cur._retryCount >= 2) ? '&forceYtDlp=1' : '';
         const retryTimeoutMs = (cur._retryCount >= 2) ? 25000 : 12000;
         const tokenParam = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
-        const retryUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(retryTrackUrl)}&id=${encodeURIComponent(retryYtId)}&platform=${encodeURIComponent(cur.platform || state.platform)}&title=${encodeURIComponent(cur.title || '')}&artist=${encodeURIComponent(cur.artist || '')}&duration=${encodeURIComponent(cur.duration || 0)}&quality=${qQuality}&q=${qSearch}&forceRefresh=1${forceYtDlpParam}&token=${encodeURIComponent(tokenParam)}&bust=${Date.now()}`;
+        const timeoutSec = typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20;
+        const retryUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(retryTrackUrl)}&id=${encodeURIComponent(retryYtId)}&platform=${encodeURIComponent(cur.platform || state.platform)}&title=${encodeURIComponent(cur.title || '')}&artist=${encodeURIComponent(cur.artist || '')}&duration=${encodeURIComponent(cur.duration || 0)}&quality=${qQuality}&q=${qSearch}&forceRefresh=1${forceYtDlpParam}&timeout=${timeoutSec}&token=${encodeURIComponent(tokenParam)}&bust=${Date.now()}`;
         const r = await fetch(retryUrl, { signal: AbortSignal.timeout(retryTimeoutMs) });
         d = await r.json();
         if (myToken !== state.loadToken) return;

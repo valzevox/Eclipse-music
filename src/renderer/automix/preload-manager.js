@@ -92,7 +92,8 @@ class PreloadManager {
 
     const qFallback = encodeURIComponent(track.searchQuery || ((track.artist ? track.artist + ' - ' : '') + (track.title || '')));
     const tkn = this.token || (typeof window !== 'undefined' && window.electronAPI?.serverToken) || '';
-    const url = `${this.apiBase}/api/stream-info?id=${encodeURIComponent(trackId)}&url=${encodeURIComponent(track.url || '')}&platform=${encodeURIComponent(platform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&q=${qFallback}&quality=${encodeURIComponent(reqQuality)}&prefetch=1&token=${encodeURIComponent(tkn)}&t=${encodeURIComponent(tkn)}`;
+    const timeoutSec = typeof window !== 'undefined' && typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20;
+    const url = `${this.apiBase}/api/stream-info?id=${encodeURIComponent(trackId)}&url=${encodeURIComponent(track.url || '')}&platform=${encodeURIComponent(platform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&q=${qFallback}&quality=${encodeURIComponent(reqQuality)}&prefetch=1&timeout=${timeoutSec}&token=${encodeURIComponent(tkn)}&t=${encodeURIComponent(tkn)}`;
 
     try {
       const signal = this.abortController ? this.abortController.signal : undefined;

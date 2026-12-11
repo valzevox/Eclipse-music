@@ -313,7 +313,8 @@
           }
           const qFallback = encodeURIComponent(nextTrack.searchQuery || ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')));
           const tkn = getInternalApiToken();
-          const url = `${getInternalApiBase()}/api/stream-info?id=${encodeURIComponent(nextTrack.id || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${encodeURIComponent(curQuality)}&token=${encodeURIComponent(tkn)}&t=${encodeURIComponent(tkn)}`;
+          const timeoutSec = typeof window !== 'undefined' && typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20;
+          const url = `${getInternalApiBase()}/api/stream-info?id=${encodeURIComponent(nextTrack.id || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${encodeURIComponent(curQuality)}&timeout=${timeoutSec}&token=${encodeURIComponent(tkn)}&t=${encodeURIComponent(tkn)}`;
           const res = await fetch(url, { headers: { 'X-Eclipse-Token': tkn, 'X-Muriel-Token': tkn } });
           const data = await res.json();
           if (data && data.success && (data.proxyUrl || data.streamUrl)) {

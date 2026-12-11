@@ -454,6 +454,20 @@ if (sliderUiAlphaHome && typeof el !== 'undefined' && el.sliderUiAlpha) {
     if (valUiAlphaHome) valUiAlphaHome.textContent = `${el.sliderUiAlpha.value}%`;
   });
 }
+
+const sliderStreamTimeout = document.getElementById('slider-stream-timeout');
+const valStreamTimeout = document.getElementById('val-stream-timeout');
+if (sliderStreamTimeout) {
+  const initialSec = window.EclipseStreamTimeout ? window.EclipseStreamTimeout.getStreamTimeoutSec() : 20;
+  sliderStreamTimeout.value = String(initialSec);
+  if (valStreamTimeout) valStreamTimeout.textContent = `${initialSec}s`;
+  sliderStreamTimeout.addEventListener('input', () => {
+    const sec = window.EclipseStreamTimeout
+      ? window.EclipseStreamTimeout.setStreamTimeoutSec(sliderStreamTimeout.value)
+      : Math.max(5, Math.min(30, Math.round(Number(sliderStreamTimeout.value) || 20)));
+    if (valStreamTimeout) valStreamTimeout.textContent = `${sec}s`;
+  });
+}
 const btnPerfHome = document.getElementById('btn-perf-mode-home');
 const btnPerfMain = document.getElementById('btn-perf-mode');
 if (btnPerfHome && btnPerfMain) {

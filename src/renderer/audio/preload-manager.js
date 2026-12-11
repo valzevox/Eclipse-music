@@ -245,7 +245,8 @@ class EclipsePreloadManager {
     const qFallback = ((track.artist ? track.artist + ' - ' : '') + (track.title || '')).trim();
     const token = this.getServerToken();
 
-    const fetchUrl = `http://127.0.0.1:${this.serverPort}/api/stream-info?id=${encodeURIComponent(cleanId)}&url=${encodeURIComponent(resolvedUrl)}&platform=${encodeURIComponent(track.platform || 'ytmusic')}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&q=${encodeURIComponent(qFallback)}&quality=${encodeURIComponent(curQuality)}&prefetch=1&token=${encodeURIComponent(token)}`;
+    const timeoutSec = typeof window !== 'undefined' && typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20;
+    const fetchUrl = `http://127.0.0.1:${this.serverPort}/api/stream-info?id=${encodeURIComponent(cleanId)}&url=${encodeURIComponent(resolvedUrl)}&platform=${encodeURIComponent(track.platform || 'ytmusic')}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&q=${encodeURIComponent(qFallback)}&quality=${encodeURIComponent(curQuality)}&prefetch=1&timeout=${timeoutSec}&token=${encodeURIComponent(token)}`;
 
     const res = await fetch(fetchUrl, { signal });
     if (!res.ok) return null;
