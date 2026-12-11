@@ -63,3 +63,21 @@ test('P0-B2/B3: selectPlaybackCandidate enforces score, duration, version-tag, a
     true
   );
 });
+
+test('P0-B2: server.js wires selectPlaybackCandidate only in handleStreamInfo and leaves matchAndResolveTrack untouched', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'server.js'), 'utf8');
+
+  assert.match(serverSrc, /const\s*\{\s*selectPlaybackCandidate\s*\}\s*=\s*require\(['"]\.\.\/shared\/track-identity['"]\)/);
+
+  const streamInfoStart = serverSrc.indexOf('async function handleStreamInfo(');
+  const streamInfoEnd = serverSrc.indexOf('\nfunction ', streamInfoStart + 1);
+  const streamInfoBody = serverSrc.slice(streamInfoStart, streamInfoEnd > streamInfoStart ? streamInfoEnd : undefined);
+  assert.ok(streamInfoBody.includes('selectPlaybackCandidate('), 'handleStreamInfo must call selectPlaybackCandidate');
+
+  const matchStart = serverSrc.indexOf('async function matchAndResolveTrack(');
+  const matchEnd = serverSrc.indexOf('\nasync function ', matchStart + 1);
+  const matchBody = serverSrc.slice(matchStart, matchEnd > matchStart ? matchEnd : undefined);
+  assert.ok(!matchBody.includes('selectPlaybackCandidate'), 'matchAndResolveTrack must remain untouched');
+});

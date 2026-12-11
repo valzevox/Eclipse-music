@@ -28,6 +28,7 @@ const { YtmLibraryService } = require('./ytm-library-service');
 const ytmAuth = new YtmAuthManager(DATA_DIR);
 const ytmLibraryService = new YtmLibraryService(ytmAuth);
 const { getTempCookieManager, isCookiePayloadAuthenticated } = require('../shared/temp-cookie-manager');
+const { selectPlaybackCandidate } = require('../shared/track-identity');
 const tempCookieMgr = getTempCookieManager(DATA_DIR);
 // Clean up any orphan temporary jars on server startup
 try { tempCookieMgr.sweepStaleCookieJars(); } catch (_) {}
@@ -3905,15 +3906,12 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           const ytmCandidates = await ytmusicSearch(q);
           if (Array.isArray(ytmCandidates) && ytmCandidates.length > 0) {
             const scored = ytmCandidates
-              .map(c => ({ cand: c, score: scoreImportedCandidate(title, artist, duration, c) }))
-              .filter(x => x.score >= 20)
-              .sort((a, b) => b.score - a.score);
-            for (const item of scored) {
-              streamUrl = await resolveYtCandidateStream(item.cand.id);
-              if (streamUrl) {
-                cleanId = item.cand.id;
-                break;
-              }
+              .map(c => ({ ...c, score: scoreImportedCandidate(title, artist, duration, c) }))
+              .filter(x => x.score >= 20);
+            const gate = selectPlaybackCandidate(scored, { title, duration });
+            if (gate.ok && gate.candidate) {
+              streamUrl = await resolveYtCandidateStream(gate.candidate.id);
+              if (streamUrl) cleanId = gate.candidate.id;
             }
           }
         } catch (_) {}
@@ -3925,15 +3923,12 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           const ytCandidates = await directYoutubeSearch(q, false, 15);
           if (Array.isArray(ytCandidates) && ytCandidates.length > 0) {
             const scored = ytCandidates
-              .map(c => ({ cand: c, score: scoreImportedCandidate(title, artist, duration, c) }))
-              .filter(x => x.score > -500)
-              .sort((a, b) => b.score - a.score);
-            for (const item of scored) {
-              streamUrl = await resolveYtCandidateStream(item.cand.id);
-              if (streamUrl) {
-                cleanId = item.cand.id;
-                break;
-              }
+              .map(c => ({ ...c, score: scoreImportedCandidate(title, artist, duration, c) }))
+              .filter(x => x.score > -500);
+            const gate = selectPlaybackCandidate(scored, { title, duration });
+            if (gate.ok && gate.candidate) {
+              streamUrl = await resolveYtCandidateStream(gate.candidate.id);
+              if (streamUrl) cleanId = gate.candidate.id;
             }
           }
         } catch (_) {}
@@ -3962,15 +3957,12 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           const ytmCandidates = await ytmusicSearch(q);
           if (Array.isArray(ytmCandidates) && ytmCandidates.length > 0) {
             const scored = ytmCandidates
-              .map(c => ({ cand: c, score: scoreImportedCandidate(title, artist, duration, c) }))
-              .filter(x => x.score >= 20)
-              .sort((a, b) => b.score - a.score);
-            for (const item of scored) {
-              streamUrl = await resolveYtCandidateStream(item.cand.id);
-              if (streamUrl) {
-                cleanId = item.cand.id;
-                break;
-              }
+              .map(c => ({ ...c, score: scoreImportedCandidate(title, artist, duration, c) }))
+              .filter(x => x.score >= 20);
+            const gate = selectPlaybackCandidate(scored, { title, duration });
+            if (gate.ok && gate.candidate) {
+              streamUrl = await resolveYtCandidateStream(gate.candidate.id);
+              if (streamUrl) cleanId = gate.candidate.id;
             }
           }
         } catch (_) {}
@@ -3996,12 +3988,12 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           const ytmCandidates = await ytmusicSearch(searchQ || q);
           if (Array.isArray(ytmCandidates) && ytmCandidates.length > 0) {
             const scored = ytmCandidates
-              .map(c => ({ cand: c, score: scoreImportedCandidate(title || searchQ, artist, duration, c) }))
-              .sort((a, b) => b.score - a.score);
-            for (const item of scored.slice(0, 4)) {
-              streamUrl = await resolveYtCandidateStream(item.cand.id);
+              .map(c => ({ ...c, score: scoreImportedCandidate(title || searchQ, artist, duration, c) }));
+            const gate = selectPlaybackCandidate(scored, { title: title || searchQ, duration });
+            if (gate.ok && gate.candidate) {
+              streamUrl = await resolveYtCandidateStream(gate.candidate.id);
               if (streamUrl) {
-                cleanId = item.cand.id;
+                cleanId = gate.candidate.id;
                 return sendStreamResponse(streamUrl, cleanId);
               }
             }
@@ -4015,12 +4007,12 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           const ytCandidates = await directYoutubeSearch(searchQ || q, false, 15);
           if (Array.isArray(ytCandidates) && ytCandidates.length > 0) {
             const scored = ytCandidates
-              .map(c => ({ cand: c, score: scoreImportedCandidate(title || searchQ, artist, duration, c) }))
-              .sort((a, b) => b.score - a.score);
-            for (const item of scored.slice(0, 4)) {
-              streamUrl = await resolveYtCandidateStream(item.cand.id);
+              .map(c => ({ ...c, score: scoreImportedCandidate(title || searchQ, artist, duration, c) }));
+            const gate = selectPlaybackCandidate(scored, { title: title || searchQ, duration });
+            if (gate.ok && gate.candidate) {
+              streamUrl = await resolveYtCandidateStream(gate.candidate.id);
               if (streamUrl) {
-                cleanId = item.cand.id;
+                cleanId = gate.candidate.id;
                 return sendStreamResponse(streamUrl, cleanId);
               }
             }
@@ -4034,10 +4026,10 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           const scCandidates = await fetchSoundCloudSearch(q || searchQ, 10);
           if (Array.isArray(scCandidates) && scCandidates.length > 0) {
             const scored = scCandidates
-              .map(c => ({ cand: c, score: scoreImportedCandidate(title || searchQ, artist, duration, c) }))
-              .sort((a, b) => b.score - a.score);
-            for (const item of scored.slice(0, 4)) {
-              streamUrl = await resolveScCandidateStream(item.cand.url, item.cand.id);
+              .map(c => ({ ...c, score: scoreImportedCandidate(title || searchQ, artist, duration, c) }));
+            const gate = selectPlaybackCandidate(scored, { title: title || searchQ, duration });
+            if (gate.ok && gate.candidate) {
+              streamUrl = await resolveScCandidateStream(gate.candidate.url, gate.candidate.id);
               if (streamUrl) return sendStreamResponse(streamUrl);
             }
           }
