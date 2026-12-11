@@ -3518,7 +3518,9 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         delete track._preloadedAt;
         if (globalPreloadManager) {
           const cachedPreload = globalPreloadManager.getCached(track, configuredQuality);
-          if (cachedPreload && (cachedPreload.proxyUrl || cachedPreload.streamUrl) && cachedPreload.quality === configuredQuality) {
+          const preloadIdOk = !cachedPreload || !cachedPreload.resolvedTitle || !window.EclipseTrackIdentity
+            || window.EclipseTrackIdentity.validateResolvedTrackIdentity(track, cachedPreload).ok;
+          if (cachedPreload && preloadIdOk && (cachedPreload.proxyUrl || cachedPreload.streamUrl) && cachedPreload.quality === configuredQuality) {
             track._preloadedStreamUrl = cachedPreload.proxyUrl || cachedPreload.streamUrl;
             track._preloadedAt = Date.now();
             track._preloadedStreamQuality = configuredQuality;
