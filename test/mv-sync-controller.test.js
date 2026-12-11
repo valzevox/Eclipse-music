@@ -1371,3 +1371,51 @@ test('P2-A Integration: storyboard defers until MV resolve, switches Track A->B 
   sync.dispose();
   preview.dispose();
 });
+
+test('P0-D: DirectVideoEngine.load aborts obsolete initial _fetchStreamInfo requests on track change and dispose', async () => {
+  const requests = [];
+
+  const engine = new DirectVideoEngine({
+    apiBase: 'http://127.0.0.1:4567',
+    fetch: (url, opts = {}) => new Promise((resolve, reject) => {
+      const entry = { url, signal: opts.signal, aborted: false };
+      requests.push(entry);
+      const onAbort = () => {
+        entry.aborted = true;
+        reject(new Error('ABORTED'));
+      };
+      if (opts.signal) {
+        if (opts.signal.aborted) return onAbort();
+        opts.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      if (url.includes('trackBBBBBB')) {
+        setTimeout(() => resolve({
+          ok: true,
+          json: async () => ({ streamUrl: 'https://cdn.example.com/trackB.mp4', availableQualities: ['360p', '720p'] }),
+        }), 5);
+      }
+    }),
+  });
+
+  const loadA = engine.load({ type: 'direct', videoId: 'trackAAAAAA', quality: '720p' }, 0);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].aborted, false);
+
+  const loadB = engine.load({ type: 'direct', videoId: 'trackBBBBBB', quality: '720p' }, 0);
+  await Promise.all([loadA, loadB]);
+
+  assert.equal(requests[0].aborted, true, 'Track A initial stream request must be aborted on track change');
+  assert.equal(engine.currentVideoId, 'trackBBBBBB');
+  assert.equal(engine.state, 'READY');
+
+  const loadC = engine.load({ type: 'direct', videoId: 'trackCCCCCC', quality: '720p' }, 0);
+  await new Promise((r) => setTimeout(r, 5));
+  const reqC = requests.find((r) => r.url.includes('trackCCCCCC'));
+  assert.ok(reqC);
+  assert.equal(reqC.aborted, false);
+
+  engine.dispose();
+  await loadC;
+  assert.equal(reqC.aborted, true, 'Pending initial stream request must be aborted on dispose');
+});

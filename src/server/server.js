@@ -1956,6 +1956,9 @@ function directYoutubeSearch(query, isMusic = false, limit = 40) {
 
 function executeYtDlp(args, timeoutMs = 15000, opts = {}) {
   return new Promise((resolve, reject) => {
+    if (opts && opts.signal && opts.signal.aborted) {
+      return reject(opts.signal.reason || new Error('yt-dlp aborted'));
+    }
     const cleanEnv = Object.assign({}, process.env);
     let finalArgs = Array.isArray(args) ? [...args] : [];
     const prependFlags = [];
@@ -2014,18 +2017,32 @@ function executeYtDlp(args, timeoutMs = 15000, opts = {}) {
     const outDecoder = new StringDecoder('utf8');
     const errDecoder = new StringDecoder('utf8');
     let timer = null;
-
     let isSettled = false;
+    const onAbort = () => {
+      try { proc.kill('SIGKILL'); } catch (e) {}
+      safeReject((opts && opts.signal && opts.signal.reason) || new Error('yt-dlp aborted'));
+    };
+    const cleanupAbort = () => {
+      if (opts && opts.signal && typeof opts.signal.removeEventListener === 'function') {
+        opts.signal.removeEventListener('abort', onAbort);
+      }
+    };
+    if (opts && opts.signal && typeof opts.signal.addEventListener === 'function') {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     const safeResolve = (val) => {
       if (isSettled) return;
       isSettled = true;
       if (timer) clearTimeout(timer);
+      cleanupAbort();
       resolve(val);
     };
     const safeReject = (err) => {
       if (isSettled) return;
       isSettled = true;
       if (timer) clearTimeout(timer);
+      cleanupAbort();
       reject(err);
     };
 
@@ -3476,6 +3493,8 @@ function makeCleanSearchQuery(artist, title) {
 }
 
 async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube', title = '', artist = '', duration = 0, thumbnail = '', timeoutSec = 20) {
+  const { clampStreamTimeoutSec } = require('../shared/stream-timeout');
+  timeoutSec = clampStreamTimeoutSec(timeoutSec);
   const deadlineAt = Date.now() + timeoutSec * 1000;
   let timedOut = false;
   const activeYtDlps = new Set();
@@ -3504,13 +3523,16 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   });
   const runYtDlp = (args, limit, extraOpts = {}) => {
     const remaining = deadlineAt - Date.now();
-    if (timedOut || remaining <= 0) return Promise.reject(new Error('Stream resolution timed out'));
+    if (timedOut || remaining <= 0 || reqAbortController.signal.aborted) {
+      return Promise.reject(new Error('Stream resolution timed out'));
+    }
     return executeYtDlp(args, Math.max(1, Math.min(limit, remaining)), {
       ...extraOpts,
+      signal: reqAbortController.signal,
       onChild: (proc) => {
         activeYtDlps.add(proc);
         proc.once('close', () => activeYtDlps.delete(proc));
-        if (timedOut) proc.kill('SIGKILL');
+        if (timedOut || reqAbortController.signal.aborted) proc.kill('SIGKILL');
       }
     });
   };
@@ -3539,10 +3561,15 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     if (savedSource) {
       const blockedSet = new Set(savedSource.blockedSourceIds || []);
       if (savedSource.selectedSource && savedSource.selectedSource.sourceId && !blockedSet.has(savedSource.selectedSource.sourceId) && !forceYtDlp) {
-        cleanId = savedSource.selectedSource.sourceId;
-        platform = savedSource.selectedSource.provider || platform;
-        if (savedSource.selectedSource.canonicalUrl) {
-          trackUrl = savedSource.selectedSource.canonicalUrl;
+        const autoCheck = trackSourceStore.validateAutoSource(savedSource.selectedSource, { title, artist, provider: platform });
+        if (!autoCheck.valid) {
+          trackSourceStore.clearSelectedSource(artist, title).catch(() => {});
+        } else {
+          cleanId = savedSource.selectedSource.sourceId;
+          platform = savedSource.selectedSource.provider || platform;
+          if (savedSource.selectedSource.canonicalUrl) {
+            trackUrl = savedSource.selectedSource.canonicalUrl;
+          }
         }
       } else if (cleanId && blockedSet.has(cleanId)) {
         cleanId = '';
@@ -3685,9 +3712,11 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
 
     const q = ((artist ? artist + ' - ' : '') + (title || '')).trim() || queryQ;
 
-    const sendStreamResponse = (url, resolvedId = null) => {
+    const sendStreamResponse = (url, resolvedId = null, matchMeta = null) => {
+      clearTimeout(deadlineTimer);
       resolveInflight(url);
       streamInfoInflight.delete(cacheKey);
+      if (timedOut || res.writableEnded) return;
       const finalId = resolvedId || cleanId;
       if (forShare) {
         const shareWebUrl = finalId ? `https://www.youtube.com/watch?v=${finalId}` : (trackUrl || '');
@@ -3717,6 +3746,15 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       };
       const expiresAt = extractUpstreamExpiryMs(url) || (Date.now() + 7200000);
       if (resolvedId) data.resolvedId = resolvedId;
+      if (matchMeta && typeof matchMeta === 'object') {
+        if (matchMeta.resolvedTitle) data.resolvedTitle = matchMeta.resolvedTitle;
+        if (matchMeta.resolvedArtist) data.resolvedArtist = matchMeta.resolvedArtist;
+        if (matchMeta.resolvedDuration != null) data.resolvedDuration = matchMeta.resolvedDuration;
+        if (matchMeta.matchScore != null) data.matchScore = matchMeta.matchScore;
+        if (matchMeta.matchReason) data.matchReason = matchMeta.matchReason;
+        if (matchMeta.resolverPath) data.resolverPath = matchMeta.resolverPath;
+        if (matchMeta.resolvedPlatform) data.resolvedPlatform = matchMeta.resolvedPlatform;
+      }
       if (cacheKey) streamUrlCache.set(cacheKey, { timestamp: Date.now(), expiresAt, data });
       if (finalId && (finalId + '_' + quality) !== cacheKey) streamUrlCache.set(finalId + '_' + quality, { timestamp: Date.now(), expiresAt, data });
       networkDiagnostics.recordStreamInfo({
@@ -3732,15 +3770,21 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           cacheHit: false
         }
       });
-      if (title && finalId) {
+      const canPersistAuto = Boolean(title && finalId && (!matchMeta || matchMeta.matchReason !== 'LOW_CONFIDENCE'));
+      if (canPersistAuto) {
         try {
           const trackSourceStore = require('./track-source-store');
-          if (!trackSourceStore.getSavedTrackSource(artist || '', title)) {
+          const existing = trackSourceStore.getSavedTrackSource(artist || '', title);
+          if (!existing || !existing.selectedSource) {
             trackSourceStore.saveTrackSource(artist || 'unknown artist', title, {
-              provider: platform || 'youtube',
+              provider: (matchMeta && matchMeta.resolvedPlatform) || platform || 'youtube',
               sourceId: finalId,
               canonicalUrl: trackUrl || (isRealYtId ? `https://www.youtube.com/watch?v=${finalId}` : ''),
-              sourceMeta: { title: title || '', artist: artist || '', thumbnail: thumbnail || '' },
+              sourceMeta: {
+                title: (matchMeta && matchMeta.resolvedTitle) || title || '',
+                artist: (matchMeta && matchMeta.resolvedArtist) || artist || '',
+                thumbnail: thumbnail || ''
+              },
               selection: 'auto'
             }).catch(() => {});
           }
@@ -3886,7 +3930,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
             "-f", audioFormat,
             "--", candUrl
           ];
-          const raw = await executeYtDlp(args, 8000);
+          const raw = await runYtDlp(args, 8000);
           const lines = raw.trim().split(String.fromCharCode(10)).map(l => l.trim()).filter(l => l.startsWith("http"));
           const nonDrm = lines.find(l => !/preview|drm|cf-preview-media/i.test(l));
           if (nonDrm && !nonDrm.includes('/preview/') && !nonDrm.includes('cf-preview-media')) s = nonDrm;
@@ -3945,7 +3989,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
             "-f", (forShare ? audioFormat : ytDlpQualityFormat),
             "--", trackUrl
           ];
-          const raw = await executeYtDlp(args, 7000);
+          const raw = await runYtDlp(args, 7000);
           const lines = raw.trim().split(String.fromCharCode(10)).map(l => l.trim()).filter(l => l.startsWith("http"));
           if (lines.length > 0) streamUrl = lines[0];
         } catch (_) {}
@@ -4040,35 +4084,72 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
         } catch (_) {}
       }
 
-      // Priority 4 — Aggressive yt-dlp search fallback (ytsearch1: & scsearch1:)
-      if (!streamUrl && (q || searchQ)) {
-        try {
-          const fbRaw = await executeYtDlp([
+      // Priority 4 — Validated yt-dlp search fallback (ytsearch1: & scsearch1:)
+      const resolveValidatedYtDlpSearch = async (searchExpr, resolvedPlatform) => {
+        const rawJson = await runYtDlp([
+          '--no-config', '-J', '--no-warnings', '--no-playlist', '--no-check-certificates',
+          '--socket-timeout', '8', '--retries', '1',
+          '--extractor-args', 'youtube:player_client=default,android_vr,android',
+          '-f', (forShare ? audioFormat : ytDlpQualityFormat),
+          searchExpr
+        ], 12000);
+        const parsed = JSON.parse(rawJson);
+        const entry = Array.isArray(parsed?.entries) ? parsed.entries[0] : parsed;
+        if (!entry) return null;
+        const cand = {
+          id: entry.id || '',
+          title: entry.title || '',
+          artist: entry.artist || entry.uploader || entry.channel || '',
+          duration: Number(entry.duration) || 0
+        };
+        const scored = [{ ...cand, score: scoreImportedCandidate(title || searchQ, artist, duration, cand) }];
+        const gate = selectPlaybackCandidate(scored, { title: title || searchQ, duration });
+        if (!gate.ok || !gate.candidate) return null;
+        let resolvedUrl = entry.url && String(entry.url).startsWith('http') ? entry.url : '';
+        if (!resolvedUrl && Array.isArray(entry.formats)) {
+          const audioFmt = entry.formats.filter(f => f && f.url && f.acodec && f.acodec !== 'none').pop();
+          if (audioFmt) resolvedUrl = audioFmt.url;
+        }
+        if (!resolvedUrl && entry.webpage_url) {
+          const gRaw = await runYtDlp([
             '--no-config', '-g', '--no-warnings', '--no-playlist', '--no-check-certificates',
             '--socket-timeout', '8', '--retries', '1',
-            '--extractor-args', 'youtube:player_client=default,android_vr,android',
             '-f', (forShare ? audioFormat : ytDlpQualityFormat),
-            `ytsearch1:${q || searchQ} audio`
-          ], 12000);
-          const fbLines = fbRaw.trim().split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
-          if (fbLines.length > 0) {
-            streamUrl = fbLines[0];
-            return sendStreamResponse(streamUrl);
+            '--', entry.webpage_url
+          ], 10000);
+          const gLines = gRaw.trim().split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
+          resolvedUrl = gLines.find(l => !/preview|drm|cf-preview-media/i.test(l)) || '';
+        }
+        if (!resolvedUrl || /preview|drm|cf-preview-media/i.test(resolvedUrl)) return null;
+        return {
+          streamUrl: resolvedUrl,
+          resolvedId: cand.id || null,
+          matchMeta: {
+            resolvedTitle: cand.title,
+            resolvedArtist: cand.artist,
+            resolvedDuration: cand.duration,
+            matchScore: gate.candidate.score,
+            matchReason: gate.reason || 'MATCH',
+            resolverPath: 'yt-dlp-search',
+            resolvedPlatform
+          }
+        };
+      };
+
+      if (!streamUrl && (q || searchQ)) {
+        try {
+          const ytFb = await resolveValidatedYtDlpSearch(`ytsearch1:${q || searchQ} audio`, 'youtube');
+          if (ytFb && ytFb.streamUrl) {
+            streamUrl = ytFb.streamUrl;
+            return sendStreamResponse(streamUrl, ytFb.resolvedId, ytFb.matchMeta);
           }
         } catch (_) {}
         if (!streamUrl) {
           try {
-            const scRaw = await executeYtDlp([
-              '--no-config', '-g', '--no-warnings', '--no-playlist', '--no-check-certificates',
-              '--socket-timeout', '8', '--retries', '1',
-              '-f', audioFormat,
-              `scsearch1:${q || searchQ}`
-            ], 10000);
-            const scLines = scRaw.trim().split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
-            const nonDrm = scLines.find(l => !/preview|drm|cf-preview-media/i.test(l));
-            if (nonDrm) {
-              streamUrl = nonDrm;
-              return sendStreamResponse(streamUrl);
+            const scFb = await resolveValidatedYtDlpSearch(`scsearch1:${q || searchQ}`, 'soundcloud');
+            if (scFb && scFb.streamUrl) {
+              streamUrl = scFb.streamUrl;
+              return sendStreamResponse(streamUrl, scFb.resolvedId, scFb.matchMeta);
             }
           } catch (_) {}
         }
@@ -4079,7 +4160,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     let shareWebUrl = '';
     if (forShare && (!streamUrl || streamUrl.includes('.m3u8')) && (title || artist)) {
       try {
-        const rawYt = await executeYtDlp([
+        const rawYt = await runYtDlp([
           '--no-config', '--no-warnings', '--no-playlist',
           '--extractor-args', 'youtube:player_client=android',
           '--print', '%(webpage_url)s\n%(url)s',
@@ -4114,6 +4195,9 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     streamInfoInflight.delete(cacheKey);
   }
 
+  clearTimeout(deadlineTimer);
+  if (timedOut || res.writableEnded) return;
+
   if (forShare) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
@@ -4125,8 +4209,12 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
 
   if (!streamUrl) {
     try { logger.error('Stream resolve failed: ' + (title || trackUrl)); } catch (_) {}
-    res.writeHead(500, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ success: false, error: 'could not extract audio stream' }));
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({
+      success: false,
+      code: (!isRealYtId && !isSc) ? 'LOW_CONFIDENCE' : 'NO_MATCH',
+      error: 'could not extract audio stream'
+    }));
   }
 
   const isHls = streamUrl.includes('.m3u8');

@@ -61,6 +61,7 @@
       this._listeners = new Map();
       this._videoUnsubs = [];
       this._preloadAbort = null;
+      this._loadAbort = null;
       this._watchdogTimer = null;
       this._watchdogVideo = null;
       this._rvfcId = null;
@@ -106,6 +107,7 @@
       if (this._preloadAbort) {
         try { this._preloadAbort.abort(); } catch (_) {}
         this._preloadAbort = null;
+      this._loadAbort = null;
       }
       if (this._preloadCleanup) {
         try { this._preloadCleanup(); } catch (_) {}
@@ -300,6 +302,10 @@
 
     _destroyCurrentPlayer() {
       this._stopWatchdog();
+      if (this._loadAbort) {
+        try { this._loadAbort.abort(); } catch (_) {}
+        this._loadAbort = null;
+      }
       this._cleanupPreload();
       this._clearVideoListeners();
       this._ready = false;
@@ -510,15 +516,18 @@
       const shouldProgressive = source.progressive !== false &&
         (targetQuality === '720p' || targetQuality === '1080p' || targetQuality === 'auto');
       const initialQuality = shouldProgressive ? '360p' : targetQuality;
+      const loadAbort = typeof AbortController === 'function' ? new AbortController() : null;
+      this._loadAbort = loadAbort;
+      const loadOpts = loadAbort ? { signal: loadAbort.signal } : {};
 
       let info;
       try {
-        info = await this._fetchStreamInfo(source.videoId, initialQuality);
+        info = await this._fetchStreamInfo(source.videoId, initialQuality, loadOpts);
       } catch (err) {
         if (this._disposed || gen !== this._loadGen) return;
         if (shouldProgressive) {
           try {
-            info = await this._fetchStreamInfo(source.videoId, targetQuality);
+            info = await this._fetchStreamInfo(source.videoId, targetQuality, loadOpts);
           } catch (err2) {
             if (this._disposed || gen !== this._loadGen) return;
             this.state = 'ERROR';
@@ -530,6 +539,8 @@
           this._emit('error', err?.message || 'STREAM_RESOLVE_FAILED');
           return;
         }
+      } finally {
+        if (this._loadAbort === loadAbort) this._loadAbort = null;
       }
 
       if (this._disposed || gen !== this._loadGen) return;

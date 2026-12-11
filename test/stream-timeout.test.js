@@ -32,3 +32,21 @@ test('P0-A: stream timeout helper clamps [5, 30] with canonical default 20s', ()
     delete global.localStorage;
   }
 });
+
+test('P0-A: server.js wires AbortSignal, deadlineTimer, and single-response guard in handleStreamInfo', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'server.js'), 'utf8');
+  const execStart = serverSrc.indexOf('function executeYtDlp(');
+  const execEnd = serverSrc.indexOf('\nconst thumbHostFails', execStart);
+  const execBody = serverSrc.slice(execStart, execEnd);
+  assert.ok(execBody.includes('opts.signal'), 'executeYtDlp must support AbortSignal');
+  assert.ok(execBody.includes("proc.kill('SIGKILL')"), 'executeYtDlp must kill child on abort/timeout');
+
+  const hStart = serverSrc.indexOf('async function handleStreamInfo(');
+  const hEnd = serverSrc.indexOf('\nfunction upgradeArtworkUrl(', hStart);
+  const hBody = serverSrc.slice(hStart, hEnd);
+  assert.ok(hBody.includes('clampStreamTimeoutSec(timeoutSec)'), 'handleStreamInfo must clamp timeoutSec [5, 30] with 20s default');
+  assert.ok(hBody.includes('signal: reqAbortController.signal'), 'runYtDlp must pass reqAbortController.signal');
+  assert.ok(hBody.includes('if (timedOut || res.writableEnded) return;'), 'must never send a second response after timeout');
+});

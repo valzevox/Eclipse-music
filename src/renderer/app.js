@@ -3624,21 +3624,48 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         showToast(`Requested ${configuredQuality} quality unavailable; playing ${resolvedQuality}`, 'warning');
       }
 
+      const hasExactId = Boolean(track && (track.ytId || track.videoId || /^[a-zA-Z0-9_-]{11}$/.test(String(track.id || ''))));
+      const resolverPathStr = String((data && data.resolverPath) || '').trim().toLowerCase();
+      const isSearchResolved = Boolean((data && data.isSearchResolved) || (resolverPathStr && resolverPathStr.includes('search')) || (!hasExactId && data && data.resolvedId));
+
+      if (isSearchResolved && window.EclipseTrackIdentity) {
+        const idCheck = window.EclipseTrackIdentity.validateResolvedTrackIdentity(track, data);
+        if (!idCheck || !idCheck.ok) {
+          delete track._preloadedStreamUrl;
+          delete track._preloadedAt;
+          delete track._preloadedStreamQuality;
+          delete track._preloadedStreamPlatform;
+          delete track._preloadedStreamUrlExpires;
+          if (window.EclipsePlaybackDiagnostic) {
+            window._lastPlaybackDiagnostic = window.EclipsePlaybackDiagnostic.buildPlaybackDiagnostic({
+              track,
+              resolvedId: data.resolvedId,
+              resolvedTitle: data.resolvedTitle || data.title,
+              resolvedArtist: data.resolvedArtist || data.artist,
+              resolvedDuration: data.resolvedDuration || data.duration,
+              matchScore: data.matchScore,
+              matchReason: (idCheck && idCheck.reason) || data.matchReason || 'TRACK_IDENTITY_MISMATCH',
+              resolverPath: data.resolverPath,
+              requestedPlatform: streamInfoPlatform,
+              resolvedPlatform: data.resolvedPlatform || streamInfoPlatform,
+              cacheHit: Boolean(data.cacheHit),
+              error: 'TRACK_IDENTITY_MISMATCH',
+              timeoutSec: typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20
+            });
+          }
+          showToast('Track identity mismatch — playback aborted', 'error');
+          throw new Error('TRACK_IDENTITY_MISMATCH: ' + ((idCheck && idCheck.reason) || (data.resolvedTitle || data.title || 'unknown')));
+        }
+      }
+
       track._preloadedStreamUrl = data.proxyUrl || data.streamUrl;
       track._preloadedAt = Date.now();
       track._preloadedStreamQuality = resolvedQuality;
       track._preloadedStreamPlatform = String(streamInfoPlatform || 'ytmusic').trim().toLowerCase();
       track._preloadedStreamUrlExpires = Date.now() + 3600 * 1000;
       if (data.resolvedId && /^[a-zA-Z0-9_-]{11}$/.test(data.resolvedId)) {
-        const idCheck = window.EclipseTrackIdentity
-          ? window.EclipseTrackIdentity.validateResolvedTrackIdentity(track, data)
-          : { ok: true };
-        if (idCheck.ok) {
-          track._matchedYtId = data.resolvedId;
-          if (!track.url) track.url = 'https://www.youtube.com/watch?v=' + data.resolvedId;
-        } else {
-          console.warn('[Identity] TRACK_IDENTITY_MISMATCH', track.title, '!=', data.resolvedTitle || data.title);
-        }
+        track._matchedYtId = data.resolvedId;
+        if (!track.url) track.url = 'https://www.youtube.com/watch?v=' + data.resolvedId;
       }
       if (window.EclipsePlaybackDiagnostic) {
         window._lastPlaybackDiagnostic = window.EclipsePlaybackDiagnostic.buildPlaybackDiagnostic({

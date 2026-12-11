@@ -166,6 +166,47 @@ async function blockTrackSource(artist, title, sourceId) {
   });
 }
 
+async function clearSelectedSource(artist, title) {
+  const key = normalizeTrackKey(artist, title);
+  if (!key) return null;
+  return enqueueMutation((store) => {
+    const prev = store.tracks[key];
+    if (!prev) return { normalizedTrackKey: key, selectedSource: null, blockedSourceIds: [] };
+    const next = {
+      normalizedTrackKey: key,
+      selectedSource: null,
+      blockedSourceIds: Array.isArray(prev.blockedSourceIds) ? [...prev.blockedSourceIds] : []
+    };
+    store.tracks[key] = next;
+    return next;
+  });
+}
+
+function validateAutoSource(selectedSource, { title = '', artist = '', provider = '' } = {}) {
+  if (!selectedSource || typeof selectedSource !== 'object') {
+    return { valid: false, reason: 'missing_source' };
+  }
+  if (selectedSource.selection !== 'auto') {
+    return { valid: true, selection: 'manual' };
+  }
+  const reqProvider = String(provider || '').trim().toLowerCase();
+  const srcProvider = String(selectedSource.provider || '').trim().toLowerCase();
+  if (reqProvider && srcProvider && reqProvider !== srcProvider) {
+    return { valid: false, reason: 'provider_mismatch' };
+  }
+  const metaTitle = normalizePart(selectedSource.sourceMeta?.title || '');
+  const reqTitle = normalizePart(title);
+  if (reqTitle && metaTitle && metaTitle !== reqTitle && !metaTitle.includes(reqTitle) && !reqTitle.includes(metaTitle)) {
+    return { valid: false, reason: 'title_mismatch' };
+  }
+  const metaArtist = normalizePart(selectedSource.sourceMeta?.artist || '');
+  const reqArtist = normalizePart(artist);
+  if (reqArtist && metaArtist && metaArtist !== reqArtist && !metaArtist.includes(reqArtist) && !reqArtist.includes(metaArtist)) {
+    return { valid: false, reason: 'artist_mismatch' };
+  }
+  return { valid: true, selection: 'auto' };
+}
+
 async function resetTrackSource(artist, title) {
   const key = normalizeTrackKey(artist, title);
   if (!key) return null;
@@ -184,5 +225,7 @@ module.exports = {
   getSavedTrackSource,
   saveTrackSource,
   blockTrackSource,
+  clearSelectedSource,
+  validateAutoSource,
   resetTrackSource
 };
