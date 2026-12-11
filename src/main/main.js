@@ -1975,10 +1975,13 @@ ipcMain.on('window-minimize', () => {
         };
       }
 
+      let lastYtAuthError = null;
       async function verifyAndPersistYtSession(cookieStr, sessionObj) {
+        lastYtAuthError = null;
         if (!cookieStr || typeof cookieStr !== 'string') return false;
         if (!serverPort) {
           console.warn('[auth] Cannot verify session: backend serverPort not available');
+          lastYtAuthError = { code: 'SERVER_UNAVAILABLE', error: 'Backend serverPort not available' };
           return false;
         }
         try {
@@ -1988,13 +1991,15 @@ ipcMain.on('window-minimize', () => {
             body: JSON.stringify({ cookie: cookieStr }),
             signal: AbortSignal.timeout(15000)
           });
+          const body = await res.json().catch(() => null);
           if (!res.ok) {
             console.warn(`[auth] intercept-cookie returned HTTP ${res.status}`);
+            lastYtAuthError = { code: body?.code || `HTTP_${res.status}`, error: body?.error || `HTTP ${res.status}` };
             return false;
           }
-          const body = await res.json().catch(() => null);
           if (!body || !body.success || !body.account) {
             console.warn('[auth] intercept-cookie returned unauthenticated profile:', body && body.error);
+            lastYtAuthError = { code: body?.code || 'UNAUTHENTICATED', error: body?.error || 'Unauthenticated profile' };
             return false;
           }
           capturedGoogleCookieHeader = cookieStr;
@@ -2002,6 +2007,7 @@ ipcMain.on('window-minimize', () => {
           return true;
         } catch (err) {
           console.warn('[auth] verifyAndPersistYtSession network/timeout error:', err && err.message);
+          lastYtAuthError = { code: err?.code || 'NETWORK_ERROR', error: err?.message || 'Network error' };
           return false;
         }
       }
@@ -2738,15 +2744,16 @@ ipcMain.on('window-minimize', () => {
                               await s.cookies.set(cookieObj);
                             } catch (_) {}
                           }
-                          ws.close();
-                          if (activeWs === ws) activeWs = null;
                           const verified = await verifyAndPersistYtSession(candidate.cookieHeader, s);
                           if (verified) {
+                            ws.close();
+                            if (activeWs === ws) activeWs = null;
                             resWs(true);
                             await finish(true);
                             return;
                           } else {
                             validating = false;
+                            return;
                           }
                         }
                       }
