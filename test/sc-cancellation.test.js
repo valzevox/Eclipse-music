@@ -154,8 +154,14 @@ test('A7: deadline 504 is the only response even when resolver unwinds later', a
   handler = route({ html: 'hang' });
   const title = 'timeout-' + process.hrtime.bigint();
   const res = fakeRes();
-  await handleStreamInfo(scReq(title), res, 'https://soundcloud.com/a/' + title, '', 'soundcloud', title, 'Artist', 200, '', 5);
-  await sleep(50);
+  // deadlineTimer is unref'd (the live HTTP server keeps the loop alive in prod); hold a ref'd handle here.
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    await handleStreamInfo(scReq(title), res, 'https://soundcloud.com/a/' + title, '', 'soundcloud', title, 'Artist', 200, '', 5);
+    await sleep(50);
+  } finally {
+    clearInterval(keepAlive);
+  }
   assert.deepEqual(res.heads, [504]);
   assert.equal(scStreamMetaByUrl.size, 0);
 });
