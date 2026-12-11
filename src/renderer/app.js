@@ -3627,8 +3627,31 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       track._preloadedStreamPlatform = String(streamInfoPlatform || 'ytmusic').trim().toLowerCase();
       track._preloadedStreamUrlExpires = Date.now() + 3600 * 1000;
       if (data.resolvedId && /^[a-zA-Z0-9_-]{11}$/.test(data.resolvedId)) {
-        track._matchedYtId = data.resolvedId;
-        if (!track.url) track.url = 'https://www.youtube.com/watch?v=' + data.resolvedId;
+        const idCheck = window.EclipseTrackIdentity
+          ? window.EclipseTrackIdentity.validateResolvedTrackIdentity(track, data)
+          : { ok: true };
+        if (idCheck.ok) {
+          track._matchedYtId = data.resolvedId;
+          if (!track.url) track.url = 'https://www.youtube.com/watch?v=' + data.resolvedId;
+        } else {
+          console.warn('[Identity] TRACK_IDENTITY_MISMATCH', track.title, '!=', data.resolvedTitle || data.title);
+        }
+      }
+      if (window.EclipsePlaybackDiagnostic) {
+        window._lastPlaybackDiagnostic = window.EclipsePlaybackDiagnostic.buildPlaybackDiagnostic({
+          track,
+          resolvedId: data.resolvedId,
+          resolvedTitle: data.resolvedTitle || data.title,
+          resolvedArtist: data.resolvedArtist || data.artist,
+          resolvedDuration: data.resolvedDuration || data.duration,
+          matchScore: data.matchScore,
+          matchReason: data.matchReason,
+          resolverPath: data.resolverPath,
+          requestedPlatform: streamInfoPlatform,
+          resolvedPlatform: data.resolvedPlatform || streamInfoPlatform,
+          cacheHit: Boolean(data.cacheHit),
+          timeoutSec: typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20
+        });
       }
 
       if (hlsInstance) {
