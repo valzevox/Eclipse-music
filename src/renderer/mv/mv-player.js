@@ -409,20 +409,34 @@
       let url = `${this.apiBase}/api/ytm/mv-stream?videoId=${encodeURIComponent(videoId)}&quality=${encodeURIComponent(q)}`;
       if (opts && opts.forceRefresh) url += '&forceRefresh=1';
       const headers = this.apiToken ? { 'X-Eclipse-Token': this.apiToken } : {};
-      const fetchOpts = { headers };
-      if (opts && opts.signal) fetchOpts.signal = opts.signal;
-      const resp = await this.fetchImpl(url, fetchOpts);
-      if (!resp || !resp.ok) {
-        throw new Error(`MV_STREAM_HTTP_${resp?.status || 0}`);
+      const ctrl = new AbortController();
+      const callerSignal = opts && opts.signal;
+      const onCallerAbort = () => ctrl.abort(callerSignal.reason);
+      if (callerSignal) {
+        if (callerSignal.aborted) {
+          ctrl.abort(callerSignal.reason);
+        } else {
+          callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+        }
       }
-      const data = await resp.json();
-      if (!data || !data.streamUrl) {
-        throw new Error('MV_STREAM_MISSING_URL');
+      const timeoutId = setTimeout(() => ctrl.abort(new Error('MV_STREAM_TIMEOUT')), 8500);
+      try {
+        const resp = await this.fetchImpl(url, { headers, signal: ctrl.signal });
+        if (!resp || !resp.ok) {
+          throw new Error(`MV_STREAM_HTTP_${resp?.status || 0}`);
+        }
+        const data = await resp.json();
+        if (!data || !data.streamUrl) {
+          throw new Error('MV_STREAM_MISSING_URL');
+        }
+        const fullUrl = (this.apiBase && data.streamUrl.startsWith('/'))
+          ? `${this.apiBase}${data.streamUrl}`
+          : data.streamUrl;
+        return { ...data, fullUrl };
+      } finally {
+        clearTimeout(timeoutId);
+        if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
       }
-      const fullUrl = (this.apiBase && data.streamUrl.startsWith('/'))
-        ? `${this.apiBase}${data.streamUrl}`
-        : data.streamUrl;
-      return { ...data, fullUrl };
     }
 
     _applySourceAndSeek(video, fullUrl, targetSec, shouldPlay, opts = {}) {
@@ -1472,6 +1486,7 @@
     }
 
     setTrack(track) {
+      this._abortMvFetch();
       return this.sync.setTrack(track);
     }
 
@@ -1498,6 +1513,7 @@
     }
 
     switchToSong() {
+      this._abortMvFetch();
       return this.sync.switchToSong({ keepPreferred: false });
     }
 
@@ -1515,6 +1531,7 @@
     dispose() {
       if (this._disposed) return;
       this._disposed = true;
+      this._abortMvFetch();
       for (const unbind of this._boundHandlers) {
         try { unbind(); } catch (_) {}
       }
@@ -1528,11 +1545,22 @@
       return this.apiToken ? { 'X-Eclipse-Token': this.apiToken } : {};
     }
 
+    _abortMvFetch() {
+      if (this._mvAbortController) {
+        try { this._mvAbortController.abort(); } catch (_) {}
+        this._mvAbortController = null;
+      }
+    }
+
     async _fetchMv(track) {
       if (!track) return { found: false };
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return { found: false, reason: 'OFFLINE' };
       }
+      this._abortMvFetch();
+      const ctrl = new AbortController();
+      this._mvAbortController = ctrl;
+      const timeoutId = setTimeout(() => ctrl.abort(new Error('MV_FETCH_TIMEOUT')), 8500);
       if (this.loadingOverlay) this.loadingOverlay.classList.remove('hidden');
       try {
         const rawId = track.id || track.songId || '';
@@ -1544,7 +1572,7 @@
         const url = `${this.apiBase}/api/ytm/mv?songId=${encodeURIComponent(songId)}&title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}&durationSec=${encodeURIComponent(durationSec)}`;
         const doFetch = this.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
         if (!doFetch) return { found: false, reason: 'OFFLINE' };
-        const resp = await doFetch(url, { headers: this._authHeaders() });
+        const resp = await doFetch(url, { headers: this._authHeaders(), signal: ctrl.signal });
         if (!resp.ok) {
           if (resp.status === 401) {
             return { found: false, reason: 'AUTH_ERROR', status: 401 };
@@ -1564,6 +1592,8 @@
         }
         return { found: false, reason: 'NETWORK_ERROR', error: fetchErr?.message };
       } finally {
+        clearTimeout(timeoutId);
+        if (this._mvAbortController === ctrl) this._mvAbortController = null;
         if (this.loadingOverlay) this.loadingOverlay.classList.add('hidden');
       }
     }
