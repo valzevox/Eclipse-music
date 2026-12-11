@@ -2113,6 +2113,15 @@ function renderPlaylistsList() {
     btnDeleteSel.disabled = __selectedPlaylistIds.size === 0;
     btnDeleteSel.onclick = () => {
       if (__selectedPlaylistIds.size === 0) return;
+      const toDelete = state.playlists.filter(p => __selectedPlaylistIds.has(p.id));
+      try {
+        const prev = JSON.parse(localStorage.getItem('eclipse_deleted_ytm_playlists') || '[]');
+        const set = new Set(Array.isArray(prev) ? prev : []);
+        for (const p of toDelete) {
+          if (p && p.ytId) set.add(String(p.ytId).trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, ''));
+        }
+        localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify([...set]));
+      } catch (_) {}
       state.playlists = state.playlists.filter(p => !__selectedPlaylistIds.has(p.id));
       localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
       if (state.currentView === 'playlist-detail' && __selectedPlaylistIds.has(state.currentPlaylistId)) {
@@ -2720,6 +2729,15 @@ function removeTrackFromCurrentPlaylist(trackId) {
 
 function deleteCurrentPlaylist() {
   if (!state.currentPlaylistId) return;
+  const victim = state.playlists.find(p => p.id === state.currentPlaylistId);
+  if (victim && victim.ytId) {
+    try {
+      const prev = JSON.parse(localStorage.getItem('eclipse_deleted_ytm_playlists') || '[]');
+      const set = new Set(Array.isArray(prev) ? prev : []);
+      set.add(String(victim.ytId).trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, ''));
+      localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify([...set]));
+    } catch (_) {}
+  }
   state.playlists = state.playlists.filter(p => p.id !== state.currentPlaylistId);
   localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
   state.currentPlaylistId = null;

@@ -2129,12 +2129,18 @@ async function autoSyncYtmLibraryOnLogin(account, opts) {
       const normPlId = (raw) => (syncEngine && typeof syncEngine.normalizeUpstreamId === 'function')
         ? syncEngine.normalizeUpstreamId(raw)
         : String(raw || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
+      let deletedYtmSet = new Set();
+      try {
+        const rawDel = JSON.parse(localStorage.getItem('eclipse_deleted_ytm_playlists') || '[]');
+        if (Array.isArray(rawDel)) deletedYtmSet = new Set(rawDel.map(normPlId).filter(Boolean));
+      } catch (_) {}
       for (const pl of playlists) {
         const rawPlTracks = pl.tracks || [];
         const plTracks = (syncEngine && typeof syncEngine.deduplicateTracks === 'function')
           ? syncEngine.deduplicateTracks(rawPlTracks)
           : rawPlTracks;
         const plYtId = normPlId(pl.id);
+        if (plYtId && deletedYtmSet.has(plYtId)) continue;
         const normName = (pl.name || '').trim().toLowerCase();
         // P1-2: Match by normalized upstream ID (migrating 'default' -> activeYtmAccountId) or fallback name
         const existingPl = state.playlists.find(p => {
