@@ -48,5 +48,7 @@ test('P0-A: server.js wires AbortSignal, deadlineTimer, and single-response guar
   const hBody = serverSrc.slice(hStart, hEnd);
   assert.ok(hBody.includes('clampStreamTimeoutSec(timeoutSec)'), 'handleStreamInfo must clamp timeoutSec [5, 30] with 20s default');
   assert.ok(hBody.includes('signal: reqAbortController.signal'), 'runYtDlp must pass reqAbortController.signal');
-  assert.ok(hBody.includes('if (timedOut || res.writableEnded) return;'), 'must never send a second response after timeout');
+  assert.ok(hBody.includes('const isAborted = () => timedOut || reqAbortController.signal.aborted;'), 'abort guard must cover timeout and client disconnect');
+  assert.ok(!hBody.includes('if (timedOut || res.writableEnded) return;'), 'response guards must use isAborted() so disconnect also blocks a response');
+  assert.equal((hBody.match(/if \(isAborted\(\) \|\| res\.writableEnded\) return;/g) || []).length, 2, 'success and final paths must never send a second response after timeout/disconnect');
 });

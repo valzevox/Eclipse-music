@@ -283,7 +283,11 @@ test('handleStreamInfo clears stale streamUrlCache when forceRefresh=1', async (
   res.writeHead = () => {};
   res.end = () => { res.writableEnded = true; };
 
-  await handleStreamInfo(req, res, '', 'dQw4w9WgXcQ', 'youtube', '', '', 0, '', 1);
+  // timeoutSec is clamped to >=5s, so a live resolve could re-populate the key with a fresh URL.
+  // Disconnecting right away isolates the forceRefresh delete from any network outcome.
+  const p = handleStreamInfo(req, res, '', 'dQw4w9WgXcQ', 'youtube', '', '', 0, '', 1);
+  res.emit('close');
+  await p;
   assert.strictEqual(streamUrlCache.has(cacheKey), false);
 });
 

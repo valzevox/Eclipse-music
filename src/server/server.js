@@ -1034,10 +1034,12 @@ async function fetchDirectYoutubeStreamServer(videoId, quality = 'medium', optio
   }
 }
 
+const scCancelled = (signal, deadlineAt) => Boolean(signal?.aborted || (deadlineAt && Date.now() >= deadlineAt));
+
 async function resolveScTranscodingServer(trackObj, cid, opts = {}) {
   const signal = opts.signal;
   const deadlineAt = opts.deadlineAt;
-  if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return null;
+  if (scCancelled(signal, deadlineAt)) return null;
   if (!trackObj || !trackObj.media || !Array.isArray(trackObj.media.transcodings)) return null;
   const list = trackObj.media.transcodings.filter(t => !t.snipped);
   const prog = list.find(t => t.format && t.format.protocol === 'progressive');
@@ -1047,11 +1049,12 @@ async function resolveScTranscodingServer(trackObj, cid, opts = {}) {
   const sep = chosen.url.includes('?') ? '&' : '?';
   const auth = trackObj.track_authorization ? `&track_authorization=${encodeURIComponent(trackObj.track_authorization)}` : '';
   const res = await fetch(`${chosen.url}${sep}client_id=${cid}${auth}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal });
-  if (!res.ok) return null;
+  if (scCancelled(signal, deadlineAt) || !res.ok) return null;
   const j = await res.json();
+  if (scCancelled(signal, deadlineAt)) return null;
   const u = (j && j.url) ? j.url : null;
   if (!u || u.includes('/preview/') || u.includes('cf-preview-media')) return null;
-  return u;
+  return scCancelled(signal, deadlineAt) ? null : u;
 }
 
 let serverScClientId = 'tHVbSbDP4TaoMbPppngv6Tdry83vNbMQ';
@@ -1062,7 +1065,7 @@ boundMap(scClientCache, 35);
 async function refreshSoundCloudClientId(force = false, opts = {}) {
   const signal = opts.signal;
   const deadlineAt = opts.deadlineAt;
-  if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return serverScClientId;
+  if (scCancelled(signal, deadlineAt)) return serverScClientId;
   if (!force && serverScClientId && (Date.now() - serverScClientIdTs < 30 * 60 * 1000)) {
     return serverScClientId;
   }
@@ -1073,10 +1076,11 @@ async function refreshSoundCloudClientId(force = false, opts = {}) {
     }).then(r => r.text());
     const scripts = [...html.matchAll(/src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)].map(m => m[1]);
     for (let i = scripts.length - 1; i >= Math.max(0, scripts.length - 5); i--) {
-      if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) break;
+      if (scCancelled(signal, deadlineAt)) break;
       try {
         const js = await fetch(scripts[i], { signal }).then(r => r.text());
         const m = js.match(/client_id\s*[:=]\s*["']([a-zA-Z0-9]{32})["']/);
+        if (scCancelled(signal, deadlineAt)) break;
         if (m && m[1]) {
           serverScClientId = m[1];
           serverScClientIdTs = Date.now();
@@ -1111,12 +1115,12 @@ function rememberScStreamMeta(streamUrl, tObj) {
 async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts = {}) {
   const signal = opts.signal;
   const deadlineAt = opts.deadlineAt;
-  if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return null;
+  if (scCancelled(signal, deadlineAt)) return null;
   let cid = await refreshSoundCloudClientId(false, { signal, deadlineAt });
   const norm = normalizeSoundCloudUrl(scUrlOrId || '');
   const idMatch = String(norm).match(/(?:tracks\/|^)(\d{6,})/i);
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return null;
+    if (scCancelled(signal, deadlineAt)) return null;
     try {
       if (idMatch && idMatch[1]) {
         const r = await fetch(`https://api-v2.soundcloud.com/tracks/${idMatch[1]}?client_id=${cid}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal });
@@ -1124,6 +1128,7 @@ async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts 
         if (r.ok) {
           const tObj = await r.json();
           const u = await resolveScTranscodingServer(tObj, cid, { signal, deadlineAt });
+          if (scCancelled(signal, deadlineAt)) return null;
           if (u && !u.includes('/preview/') && !u.includes('cf-preview-media')) {
             rememberScStreamMeta(u, tObj);
             return u;
@@ -1153,6 +1158,7 @@ async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts 
           const pick = gate.ok && gate.candidate ? gate.candidate.raw : null;
           if (pick) {
             const u = await resolveScTranscodingServer(pick, cid, { signal, deadlineAt });
+            if (scCancelled(signal, deadlineAt)) return null;
             if (u && !u.includes('/preview/') && !u.includes('cf-preview-media')) {
               rememberScStreamMeta(u, pick, { matchScore: gate.score, matchReason: gate.reason, resolverPath: 'sc_direct_search' });
               return u;
@@ -1161,7 +1167,9 @@ async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts 
         }
       }
       break;
-    } catch (_) {}
+    } catch (_) {
+      if (scCancelled(signal, deadlineAt)) return null;
+    }
   }
   return null;
 }
@@ -3547,6 +3555,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       stopActiveYtDlps();
     }
   });
+  const isAborted = () => timedOut || reqAbortController.signal.aborted;
   const runYtDlp = (args, limit, extraOpts = {}) => {
     const remaining = deadlineAt - Date.now();
     if (timedOut || remaining <= 0 || reqAbortController.signal.aborted) {
@@ -3742,7 +3751,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       clearTimeout(deadlineTimer);
       resolveInflight(url);
       streamInfoInflight.delete(cacheKey);
-      if (timedOut || res.writableEnded) return;
+      if (isAborted() || res.writableEnded) return;
       const finalId = resolvedId || cleanId;
       if (forShare) {
         const shareWebUrl = finalId ? `https://www.youtube.com/watch?v=${finalId}` : (trackUrl || '');
@@ -3946,9 +3955,9 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     const resolveScCandidateStream = async (candUrl, candId) => {
       let s = null;
       try {
-        s = await fetchDirectSoundCloudStreamServer(candUrl || candId, '');
+        s = await fetchDirectSoundCloudStreamServer(candUrl || candId, '', { signal: reqAbortController.signal, deadlineAt });
       } catch (_) {}
-      if (!s && candUrl && isSafeMediaUrl(candUrl)) {
+      if (!s && !isAborted() && candUrl && isSafeMediaUrl(candUrl)) {
         try {
           const args = [
             "--no-config", "-g", "--no-warnings", "--no-playlist", "--no-check-certificates",
@@ -3971,7 +3980,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       streamUrl = await resolveScCandidateStream(trackUrl, cleanId);
 
       // 2. Fallback to ytmusicSearch(q) scored by scoreImportedCandidate
-      if (!streamUrl && q) {
+      if (!streamUrl && !isAborted() && q) {
         try {
           const ytmCandidates = await ytmusicSearch(q);
           if (Array.isArray(ytmCandidates) && ytmCandidates.length > 0) {
@@ -3988,7 +3997,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       }
 
       // 3. Fallback to directYoutubeSearch(q) scored by scoreImportedCandidate
-      if (!streamUrl && q) {
+      if (!streamUrl && !isAborted() && q) {
         try {
           const ytCandidates = await directYoutubeSearch(q, false, 15);
           if (Array.isArray(ytCandidates) && ytCandidates.length > 0) {
@@ -4007,7 +4016,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       // If platform === 'youtube' and isRealYtId:
       // 1. Try YouTube stream for cleanId (fetchDirectYoutubeStreamServer / yt-dlp)
       streamUrl = await resolveYtCandidateStream(cleanId);
-      if (!streamUrl && trackUrl && isSafeMediaUrl(trackUrl) && !trackUrl.includes(cleanId)) {
+      if (!streamUrl && !isAborted() && trackUrl && isSafeMediaUrl(trackUrl) && !trackUrl.includes(cleanId)) {
         try {
           const args = [
             "--no-config", "-g", "--no-warnings", "--no-playlist", "--no-check-certificates",
@@ -4022,7 +4031,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       }
 
       // 2. Fallback to ytmusicSearch(q) scored by scoreImportedCandidate
-      if (!streamUrl && q) {
+      if (!streamUrl && !isAborted() && q) {
         try {
           const ytmCandidates = await ytmusicSearch(q);
           if (Array.isArray(ytmCandidates) && ytmCandidates.length > 0) {
@@ -4039,7 +4048,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       }
 
       // 3. Fallback to fetchDirectSoundCloudStreamServer('', q)
-      if (!streamUrl && q) {
+      if (!streamUrl && !isAborted() && q) {
         try {
           streamUrl = await fetchDirectSoundCloudStreamServer('', q, {
             signal: reqAbortController.signal,
@@ -4059,7 +4068,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       const searchQ = makeCleanSearchQuery(artist, title) || q;
 
       // Priority 1 — YouTube Music (ytmusicSearch): loosened threshold + yt-dlp fallback
-      if (!streamUrl && (q || searchQ)) {
+      if (!streamUrl && !isAborted() && (q || searchQ)) {
         try {
           const ytmCandidates = await ytmusicSearch(searchQ || q);
           if (Array.isArray(ytmCandidates) && ytmCandidates.length > 0) {
@@ -4078,7 +4087,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       }
 
       // Priority 2 — YouTube (directYoutubeSearch)
-      if (!streamUrl && (q || searchQ)) {
+      if (!streamUrl && !isAborted() && (q || searchQ)) {
         try {
           const ytCandidates = await directYoutubeSearch(searchQ || q, false, 15);
           if (Array.isArray(ytCandidates) && ytCandidates.length > 0) {
@@ -4097,7 +4106,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       }
 
       // Priority 3 — SoundCloud (fetchSoundCloudSearch)
-      if (!streamUrl && (q || searchQ)) {
+      if (!streamUrl && !isAborted() && (q || searchQ)) {
         try {
           const scCandidates = await fetchSoundCloudSearch(q || searchQ, 10);
           if (Array.isArray(scCandidates) && scCandidates.length > 0) {
@@ -4174,7 +4183,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
         };
       };
 
-      if (!streamUrl && (q || searchQ)) {
+      if (!streamUrl && !isAborted() && (q || searchQ)) {
         try {
           const ytFb = await resolveValidatedYtDlpSearch(`ytsearch1:${q || searchQ} audio`, 'youtube');
           if (ytFb && ytFb.streamUrl) {
@@ -4234,7 +4243,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   }
 
   clearTimeout(deadlineTimer);
-  if (timedOut || res.writableEnded) return;
+  if (isAborted() || res.writableEnded) return;
 
   if (forShare) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -13199,7 +13208,7 @@ async function handleInterceptCookie(req, res, deps = {}) {
   
 function stopServer() { ytmAuth.stopRotationTimer(); return new Promise((resolve) => { if (!server || !server.listening) return resolve(); server.close(() => resolve()); }); }
 
-module.exports = { stopServer, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect };
+module.exports = { stopServer, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl };
 
 if (require.main === module) {
   startServer();
