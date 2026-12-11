@@ -1034,7 +1034,10 @@ async function fetchDirectYoutubeStreamServer(videoId, quality = 'medium', optio
   }
 }
 
-async function resolveScTranscodingServer(trackObj, cid) {
+async function resolveScTranscodingServer(trackObj, cid, opts = {}) {
+  const signal = opts.signal;
+  const deadlineAt = opts.deadlineAt;
+  if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return null;
   if (!trackObj || !trackObj.media || !Array.isArray(trackObj.media.transcodings)) return null;
   const list = trackObj.media.transcodings.filter(t => !t.snipped);
   const prog = list.find(t => t.format && t.format.protocol === 'progressive');
@@ -1043,7 +1046,7 @@ async function resolveScTranscodingServer(trackObj, cid) {
   if (!chosen || !chosen.url || chosen.snipped === true) return null;
   const sep = chosen.url.includes('?') ? '&' : '?';
   const auth = trackObj.track_authorization ? `&track_authorization=${encodeURIComponent(trackObj.track_authorization)}` : '';
-  const res = await fetch(`${chosen.url}${sep}client_id=${cid}${auth}`, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+  const res = await fetch(`${chosen.url}${sep}client_id=${cid}${auth}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal });
   if (!res.ok) return null;
   const j = await res.json();
   const u = (j && j.url) ? j.url : null;
@@ -1056,18 +1059,23 @@ let serverScClientIdTs = 0;
 scClientCache.set('clientId', serverScClientId);
 boundMap(scClientCache, 35);
 
-async function refreshSoundCloudClientId(force = false) {
+async function refreshSoundCloudClientId(force = false, opts = {}) {
+  const signal = opts.signal;
+  const deadlineAt = opts.deadlineAt;
+  if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return serverScClientId;
   if (!force && serverScClientId && (Date.now() - serverScClientIdTs < 30 * 60 * 1000)) {
     return serverScClientId;
   }
   try {
     const html = await fetch('https://soundcloud.com', {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36' }
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36' },
+      signal
     }).then(r => r.text());
     const scripts = [...html.matchAll(/src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)].map(m => m[1]);
     for (let i = scripts.length - 1; i >= Math.max(0, scripts.length - 5); i--) {
+      if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) break;
       try {
-        const js = await fetch(scripts[i]).then(r => r.text());
+        const js = await fetch(scripts[i], { signal }).then(r => r.text());
         const m = js.match(/client_id\s*[:=]\s*["']([a-zA-Z0-9]{32})["']/);
         if (m && m[1]) {
           serverScClientId = m[1];
@@ -1082,7 +1090,7 @@ async function refreshSoundCloudClientId(force = false) {
   return serverScClientId;
 }
 
-const refreshServerScClientId = () => refreshSoundCloudClientId(true);
+const refreshServerScClientId = (opts = {}) => refreshSoundCloudClientId(true, opts);
 
 const scStreamMetaByUrl = new Map();
 function rememberScStreamMeta(streamUrl, tObj) {
@@ -1104,7 +1112,7 @@ async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts 
   const signal = opts.signal;
   const deadlineAt = opts.deadlineAt;
   if (signal?.aborted || (deadlineAt && Date.now() >= deadlineAt)) return null;
-  let cid = await refreshSoundCloudClientId(false);
+  let cid = await refreshSoundCloudClientId(false, { signal, deadlineAt });
   const norm = normalizeSoundCloudUrl(scUrlOrId || '');
   const idMatch = String(norm).match(/(?:tracks\/|^)(\d{6,})/i);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1112,10 +1120,10 @@ async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts 
     try {
       if (idMatch && idMatch[1]) {
         const r = await fetch(`https://api-v2.soundcloud.com/tracks/${idMatch[1]}?client_id=${cid}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal });
-        if (r.status === 401 || r.status === 403) { cid = await refreshServerScClientId(); continue; }
+        if (r.status === 401 || r.status === 403) { cid = await refreshServerScClientId({ signal, deadlineAt }); continue; }
         if (r.ok) {
           const tObj = await r.json();
-          const u = await resolveScTranscodingServer(tObj, cid);
+          const u = await resolveScTranscodingServer(tObj, cid, { signal, deadlineAt });
           if (u && !u.includes('/preview/') && !u.includes('cf-preview-media')) {
             rememberScStreamMeta(u, tObj);
             return u;
@@ -1124,7 +1132,7 @@ async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts 
       }
       if (queryFallback) {
         const sr = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(queryFallback)}&limit=5&client_id=${cid}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal });
-        if (sr.status === 401 || sr.status === 403) { cid = await refreshServerScClientId(); continue; }
+        if (sr.status === 401 || sr.status === 403) { cid = await refreshServerScClientId({ signal, deadlineAt }); continue; }
         if (sr.ok) {
           const sj = await sr.json();
           const col = (sj && Array.isArray(sj.collection)) ? sj.collection : [];
@@ -1144,7 +1152,7 @@ async function fetchDirectSoundCloudStreamServer(scUrlOrId, queryFallback, opts 
           const gate = selectPlaybackCandidate(scored, { title: opts.title || queryFallback, duration: opts.duration || 0 });
           const pick = gate.ok && gate.candidate ? gate.candidate.raw : null;
           if (pick) {
-            const u = await resolveScTranscodingServer(pick, cid);
+            const u = await resolveScTranscodingServer(pick, cid, { signal, deadlineAt });
             if (u && !u.includes('/preview/') && !u.includes('cf-preview-media')) {
               rememberScStreamMeta(u, pick, { matchScore: gate.score, matchReason: gate.reason, resolverPath: 'sc_direct_search' });
               return u;
