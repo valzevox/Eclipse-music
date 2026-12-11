@@ -5247,10 +5247,27 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       updatePlayPauseButton(false, false);
       state._consecutiveErrors = (state._consecutiveErrors || 0) + 1;
       if (state._consecutiveErrors <= 2 && state.queue && state.queue.length > 1) {
-        showToast('Could not play this track, trying next...', 'warning');
-        setTimeout(() => {
-          if (myToken === state.loadToken && !state.isPlaying) playNext();
-        }, 1200);
+        if (!window._eclipseErrorSkipCtrl && window.EclipseErrorSkipController) {
+          window._eclipseErrorSkipCtrl = new window.EclipseErrorSkipController.ErrorSkipController({
+            countdownMs: 7000,
+            getCurrentGeneration: () => state.loadToken,
+            getCurrentTrackId: () => state.currentTrack?.id || state.currentTrack?.songId || null,
+            onSkip: () => {
+              if (!state.isPlaying) playNext();
+            },
+            onRetry: () => {
+              if (state.currentTrack) playTrack(state.currentTrack);
+            }
+          });
+        }
+        if (window._eclipseErrorSkipCtrl) {
+          showToast('Stream unavailable — skipping in 7s', 'warning');
+          window._eclipseErrorSkipCtrl.startCountdown({
+            track: cur,
+            reason: 'timeout',
+            generation: myToken
+          });
+        }
       } else {
         state._consecutiveErrors = 0;
         const now = Date.now();
