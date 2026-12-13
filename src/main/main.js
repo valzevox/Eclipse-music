@@ -2745,16 +2745,11 @@ ipcMain.on('window-minimize', () => {
                             } catch (_) {}
                           }
                           const verified = await verifyAndPersistYtSession(candidate.cookieHeader, s);
-                          if (verified) {
-                            ws.close();
-                            if (activeWs === ws) activeWs = null;
-                            resWs(true);
-                            await finish(true);
-                            return;
-                          } else {
-                            validating = false;
-                            return;
-                          }
+                          ws.close();
+                          if (activeWs === ws) activeWs = null;
+                          resWs(verified);
+                          await finish(verified);
+                          return;
                         }
                       }
                     } catch (_) {
@@ -2836,11 +2831,8 @@ ipcMain.on('window-minimize', () => {
               if (candidate) {
                 validating = true;
                 const verified = await verifyAndPersistYtSession(candidate.cookieHeader, s);
-                if (verified) {
-                  await finish(true);
-                  return;
-                }
-                validating = false;
+                await finish(verified, verified ? null : (lastYtAuthError?.error || 'Google sign-in verification failed'));
+                return;
               }
             }
           };
