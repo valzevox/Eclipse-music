@@ -2082,14 +2082,19 @@ async function syncExternalSavedAlbumsToAlbumTab() {
   }
 }
 
-let _autoSyncInFlightPromise = null;
 async function autoSyncYtmLibraryOnLogin(account, opts) {
-  if (_autoSyncInFlightPromise) return _autoSyncInFlightPromise;
-  _autoSyncInFlightPromise = _autoSyncYtmLibraryOnLoginImpl(account, opts).finally(() => {
-    _autoSyncInFlightPromise = null;
-    syncExternalSavedAlbumsToAlbumTab().catch(() => {});
-  });
-  return _autoSyncInFlightPromise;
+  if (autoSyncYtmLibraryOnLogin._inFlight) return autoSyncYtmLibraryOnLogin._inFlight;
+  autoSyncYtmLibraryOnLogin._inFlight = (async () => {
+    try {
+      return await _autoSyncYtmLibraryOnLoginImpl(account, opts);
+    } finally {
+      autoSyncYtmLibraryOnLogin._inFlight = null;
+      if (typeof syncExternalSavedAlbumsToAlbumTab === 'function') {
+        syncExternalSavedAlbumsToAlbumTab().catch(() => {});
+      }
+    }
+  })();
+  return autoSyncYtmLibraryOnLogin._inFlight;
 }
 
 async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
