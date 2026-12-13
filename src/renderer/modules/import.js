@@ -2047,11 +2047,47 @@ if (typeof window !== 'undefined' && librarySyncCoordinator) {
   window.__eclipseLibrarySyncCoordinator = librarySyncCoordinator;
 }
 
+async function syncExternalSavedAlbumsToAlbumTab() {
+  try {
+    if (!window.electronAPI || typeof window.electronAPI.externalFetchSavedAlbums !== 'function') return 0;
+    const res = await window.electronAPI.externalFetchSavedAlbums();
+    const items = (res && res.success && Array.isArray(res.albums)) ? res.albums : [];
+    if (items.length === 0) return 0;
+    const existing = Array.isArray(state.savedAlbums) ? state.savedAlbums : [];
+    const seen = new Set(existing.map(a => String(a && (a.id || a.albumId || a.ytId) || '').trim()).filter(Boolean));
+    let added = 0;
+    for (const alb of items) {
+      const aid = String((alb && (alb.id || alb.albumId)) || '').trim();
+      if (!aid || seen.has(aid)) continue;
+      seen.add(aid);
+      existing.push({
+        id: aid,
+        title: alb.title || alb.name || 'Saved Album',
+        artist: alb.artist || 'Unknown Artist',
+        cover: alb.cover || '',
+        tracks: Array.isArray(alb.tracks) ? alb.tracks : [],
+        source: 'external',
+        addedAt: Date.now()
+      });
+      added++;
+    }
+    if (added > 0) {
+      state.savedAlbums = existing;
+      try { localStorage.setItem('devsize_saved_albums', JSON.stringify(state.savedAlbums)); } catch (_) {}
+      if (typeof renderAlbumsList === 'function') renderAlbumsList();
+    }
+    return added;
+  } catch (_) {
+    return 0;
+  }
+}
+
 let _autoSyncInFlightPromise = null;
 async function autoSyncYtmLibraryOnLogin(account, opts) {
   if (_autoSyncInFlightPromise) return _autoSyncInFlightPromise;
   _autoSyncInFlightPromise = _autoSyncYtmLibraryOnLoginImpl(account, opts).finally(() => {
     _autoSyncInFlightPromise = null;
+    syncExternalSavedAlbumsToAlbumTab().catch(() => {});
   });
   return _autoSyncInFlightPromise;
 }
