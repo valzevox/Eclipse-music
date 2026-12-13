@@ -2557,7 +2557,11 @@ if (btnInappYtmSignin) {
       const res = await window.electronAPI.googleLogin();
       if (res && res.success) {
         onLoginSuccess(res.user || res.account || null);
-      } else if (res && !res.cancelled) {
+      } else if (res && res.needsAccountSelection && res.pendingToken && Array.isArray(res.candidates)) {
+        showCandidateSelectionModal(res.pendingToken, res.candidates);
+      } else if (res && res.cancelled) {
+        if (typeof showToast === 'function') showToast('Google sign-in cancelled', 'info');
+      } else if (res) {
         showBrowserLoginError((res && res.error) || 'Google sign-in did not complete.');
       }
     } catch (err) {

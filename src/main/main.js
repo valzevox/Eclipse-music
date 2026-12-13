@@ -1994,7 +1994,17 @@ ipcMain.on('window-minimize', () => {
           const body = await res.json().catch(() => null);
           if (!res.ok) {
             console.warn(`[auth] intercept-cookie returned HTTP ${res.status}`);
-            lastYtAuthError = { code: body?.code || `HTTP_${res.status}`, error: body?.error || `HTTP ${res.status}` };
+            if (res.status === 409 && body && body.pendingToken && Array.isArray(body.candidates)) {
+              lastYtAuthError = {
+                code: body.code || 'AMBIGUOUS_ACCOUNT_SELECTION',
+                needsAccountSelection: true,
+                pendingToken: body.pendingToken,
+                candidates: body.candidates,
+                error: body.error || 'Multiple YouTube channels found'
+              };
+            } else {
+              lastYtAuthError = { code: body?.code || `HTTP_${res.status}`, error: body?.error || `HTTP ${res.status}` };
+            }
             return false;
           }
           if (!body || !body.success || !body.account) {
@@ -2665,7 +2675,7 @@ ipcMain.on('window-minimize', () => {
             const configuredCdpTargets = new Set();
             const COOKIE_CMD_ID = 1;
             const timeoutTimer = setTimeout(() => {
-              finish(false, 'Login timed out after 120 seconds');
+              finish(false, lastYtAuthError?.error || 'Login timed out after 120 seconds');
             }, 120000);
 
             const cleanup = createCdpSessionCleanup({
@@ -2679,15 +2689,15 @@ ipcMain.on('window-minimize', () => {
               fsImpl: fs
             });
 
-            const finish = async (loggedIn, err = null) => {
+            const finish = async (loggedIn, err = null, extra = null) => {
               if (finished) return;
               finished = true;
               cleanup();
-              resolve({ success: loggedIn, loggedIn, error: err });
+              resolve({ success: loggedIn, loggedIn, error: err, ...(extra || {}) });
             };
 
             proc.on('error', (err) => { if (!finished) finish(false, err && err.message ? err.message : 'Browser launch failed'); });
-            proc.on('exit', () => { if (!finished) finish(false); });
+            proc.on('exit', () => { if (!finished) finish(false, 'Login cancelled', { cancelled: true }); });
 
             const timer = setInterval(async () => {
               if (finished || validating) return;
@@ -2745,10 +2755,25 @@ ipcMain.on('window-minimize', () => {
                             } catch (_) {}
                           }
                           const verified = await verifyAndPersistYtSession(candidate.cookieHeader, s);
-                          ws.close();
-                          if (activeWs === ws) activeWs = null;
-                          resWs(verified);
-                          await finish(verified);
+                          if (verified) {
+                            ws.close();
+                            if (activeWs === ws) activeWs = null;
+                            resWs(true);
+                            await finish(true);
+                            return;
+                          }
+                          if (lastYtAuthError?.needsAccountSelection) {
+                            ws.close();
+                            if (activeWs === ws) activeWs = null;
+                            resWs(false);
+                            await finish(false, lastYtAuthError.error, {
+                              needsAccountSelection: true,
+                              pendingToken: lastYtAuthError.pendingToken,
+                              candidates: lastYtAuthError.candidates
+                            });
+                            return;
+                          }
+                          validating = false;
                           return;
                         }
                       }
@@ -2814,13 +2839,13 @@ ipcMain.on('window-minimize', () => {
             } catch (_) { return null; }
           };
 
-          const finish = async (loggedIn, err = null) => {
+          const finish = async (loggedIn, err = null, extra = null) => {
             if (finished) return;
             finished = true;
             clearTimeout(timeoutTimer);
             clearInterval(timer);
             if (!win.isDestroyed()) win.close();
-            resolve({ success: loggedIn, loggedIn, error: err });
+            resolve({ success: loggedIn, loggedIn, error: err, ...(extra || {}) });
           };
 
           const check = async () => {
@@ -2831,7 +2856,19 @@ ipcMain.on('window-minimize', () => {
               if (candidate) {
                 validating = true;
                 const verified = await verifyAndPersistYtSession(candidate.cookieHeader, s);
-                await finish(verified, verified ? null : (lastYtAuthError?.error || 'Google sign-in verification failed'));
+                if (verified) {
+                  await finish(true);
+                  return;
+                }
+                if (lastYtAuthError?.needsAccountSelection) {
+                  await finish(false, lastYtAuthError.error, {
+                    needsAccountSelection: true,
+                    pendingToken: lastYtAuthError.pendingToken,
+                    candidates: lastYtAuthError.candidates
+                  });
+                  return;
+                }
+                validating = false;
                 return;
               }
             }
