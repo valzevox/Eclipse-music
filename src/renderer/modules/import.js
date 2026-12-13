@@ -2047,7 +2047,16 @@ if (typeof window !== 'undefined' && librarySyncCoordinator) {
   window.__eclipseLibrarySyncCoordinator = librarySyncCoordinator;
 }
 
+let _autoSyncInFlightPromise = null;
 async function autoSyncYtmLibraryOnLogin(account, opts) {
+  if (_autoSyncInFlightPromise) return _autoSyncInFlightPromise;
+  _autoSyncInFlightPromise = _autoSyncYtmLibraryOnLoginImpl(account, opts).finally(() => {
+    _autoSyncInFlightPromise = null;
+  });
+  return _autoSyncInFlightPromise;
+}
+
+async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
   if (!window.electronAPI || typeof window.electronAPI.googleImportLibrary !== 'function') return;
   const trigger = (opts && opts.trigger) || 'manual';
   if (account && (account.id || account.pageId || account.name)) {
