@@ -8300,38 +8300,90 @@ function fetchItunesJson(itunesUrl) {
   });
 }
 
+function normalizeCanvasText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isItunesCanvasMatch(item, reqTitle, reqArtist) {
+  if (!item || typeof item !== 'object') return false;
+  const candTitle = normalizeCanvasText(item.trackName || item.collectionName || '');
+  const targetTitle = normalizeCanvasText(reqTitle);
+  if (!candTitle || !targetTitle) return false;
+
+  const titleMatch =
+    candTitle === targetTitle ||
+    candTitle.includes(targetTitle) ||
+    targetTitle.includes(candTitle);
+  if (!titleMatch) {
+    const targetTokens = targetTitle.split(' ').filter(t => t.length > 1);
+    const candTokens = new Set(candTitle.split(' ').filter(t => t.length > 1));
+    if (targetTokens.length === 0) return false;
+    const hits = targetTokens.filter(t => candTokens.has(t)).length;
+    if (hits / targetTokens.length < 0.7) return false;
+  }
+
+  const targetArtist = normalizeCanvasText(reqArtist);
+  if (targetArtist && targetArtist !== 'unknown' && targetArtist !== 'various artists') {
+    const candArtist = normalizeCanvasText(item.artistName || '');
+    if (!candArtist) return false;
+    const artistMatch =
+      candArtist === targetArtist ||
+      candArtist.includes(targetArtist) ||
+      targetArtist.includes(candArtist);
+    if (!artistMatch) {
+      const artistTokens = targetArtist.split(' ').filter(t => t.length > 1);
+      const candArtistTokens = new Set(candArtist.split(' ').filter(t => t.length > 1));
+      const artistHits = artistTokens.filter(t => candArtistTokens.has(t)).length;
+      if (artistTokens.length === 0 || artistHits === 0) return false;
+    }
+  }
+  return true;
+}
+
 async function fetchCanvasForTrack(title, artist, videoId) {
   const key = `${(title || '').toLowerCase()}:${(artist || '').toLowerCase()}:${videoId || ''}`;
   if (canvasCache.has(key)) return canvasCache.get(key);
 
   const isValidYtId = typeof videoId === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(videoId);
   const ytThumbFallback = isValidYtId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null;
-  const fallback = { success: true, canvasUrl: ytThumbFallback, isVideo: false };
   if (!title && !isValidYtId) return { success: true, canvasUrl: null, isVideo: false };
 
   let staticArtworkUrl = null;
   if (title) {
     try {
       const term = encodeURIComponent(`${title || ''} ${artist || ''}`.trim());
-      const mvRes = await fetchItunesJson(`https://itunes.apple.com/search?term=${term}&entity=musicVideo&limit=1`);
-      if (mvRes && Array.isArray(mvRes.results) && mvRes.results.length > 0) {
-        const item = mvRes.results[0];
-        const previewUrl = item.previewUrl;
-        if (previewUrl && (previewUrl.endsWith('.m4v') || previewUrl.endsWith('.mp4'))) {
-          const result = { success: true, canvasUrl: previewUrl, isVideo: true };
-          if (canvasCache.size > 200) canvasCache.clear();
-          canvasCache.set(key, result);
-          return result;
-        }
-        if (item.artworkUrl100) {
-          staticArtworkUrl = upgradeItunesArtworkUrl(item.artworkUrl100);
+      const mvRes = await fetchItunesJson(`https://itunes.apple.com/search?term=${term}&entity=musicVideo&limit=5`);
+      if (mvRes && Array.isArray(mvRes.results)) {
+        const item = mvRes.results.find(r => isItunesCanvasMatch(r, title, artist));
+        if (item) {
+          const previewUrl = item.previewUrl;
+          if (previewUrl && (previewUrl.endsWith('.m4v') || previewUrl.endsWith('.mp4'))) {
+            const result = { success: true, canvasUrl: previewUrl, isVideo: true };
+            if (canvasCache.size > 200) canvasCache.clear();
+            canvasCache.set(key, result);
+            return result;
+          }
+          if (item.artworkUrl100) {
+            staticArtworkUrl = upgradeItunesArtworkUrl(item.artworkUrl100);
+          }
         }
       }
 
       if (!staticArtworkUrl) {
-        const songRes = await fetchItunesJson(`https://itunes.apple.com/search?term=${term}&entity=song&limit=1`);
-        if (songRes && Array.isArray(songRes.results) && songRes.results.length > 0 && songRes.results[0].artworkUrl100) {
-          staticArtworkUrl = upgradeItunesArtworkUrl(songRes.results[0].artworkUrl100);
+        const songRes = await fetchItunesJson(`https://itunes.apple.com/search?term=${term}&entity=song&limit=5`);
+        if (songRes && Array.isArray(songRes.results)) {
+          const item = songRes.results.find(r => isItunesCanvasMatch(r, title, artist) && r.artworkUrl100);
+          if (item) {
+            staticArtworkUrl = upgradeItunesArtworkUrl(item.artworkUrl100);
+          }
         }
       }
     } catch (_) {}
