@@ -234,9 +234,9 @@ class EclipsePreloadManager {
   }
 
   async _resolveStreamInfo(track, signal, qualityOverride = null) {
-    const cleanId = String(track.id || track.videoId || '').trim();
+    const cleanId = String((track._audio && track._audio.id) || track.id || track.videoId || '').trim();
     const isRealYtId = /^[a-zA-Z0-9_-]{11}$/.test(cleanId) && !/^(cand_|dz_|it_|sp_|ym_|alb_|local_|track_)/i.test(cleanId);
-    let resolvedUrl = track.url || '';
+    let resolvedUrl = (track._audio && track._audio.url) || track.url || '';
     if (!resolvedUrl && isRealYtId) {
       resolvedUrl = `https://www.youtube.com/watch?v=${cleanId}`;
     }

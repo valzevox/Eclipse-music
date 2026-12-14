@@ -59,7 +59,7 @@
     }
 
     // 5. Streaming tracks (YouTube / YTM / SoundCloud / imported pseudo-IDs) -> /api/stream-info -> proxyUrl
-    const trackId = track.id || track.videoId;
+    const trackId = (track._audio && track._audio.id) || track.id || track.videoId;
     if (trackId && fetchImpl) {
       const params = new URLSearchParams();
       params.set('id', String(trackId));

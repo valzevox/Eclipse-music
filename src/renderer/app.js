@@ -3061,7 +3061,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       const qFallback = encodeURIComponent(nextTrack.searchQuery || ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')));
       const tokenParam = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
       const timeoutSec = typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20;
-      const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?id=${encodeURIComponent(nextTrack.id || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${qQuality}&prefetch=1&timeout=${timeoutSec}&token=${encodeURIComponent(tokenParam)}`;
+      const prefetchId = (nextTrack._audio && nextTrack._audio.id) ? nextTrack._audio.id : (nextTrack.id || '');
+      const prefetchUrl = (nextTrack._audio && nextTrack._audio.url) ? nextTrack._audio.url : (nextTrack.url || '');
+      const prefetchDuration = (nextTrack._audio && nextTrack._audio.duration) ? nextTrack._audio.duration : (nextTrack.duration || 0);
+      const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?id=${encodeURIComponent(prefetchId)}&url=${encodeURIComponent(prefetchUrl)}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(prefetchDuration)}&q=${qFallback}&quality=${qQuality}&prefetch=1&timeout=${timeoutSec}&token=${encodeURIComponent(tokenParam)}`;
       const res = await fetch(fetchUrl, { signal: controller.signal });
       const data = await res.json();
       if (myGen !== _nextPreloadGeneration || (nextTrackCoordinator && nextTrackCoordinator.generation !== coordGen) || controller.signal.aborted) return;
@@ -3655,10 +3658,19 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       }
 
       await resolveAudioMatch(track, signal);
+      if (track._audio && track._audio.duration && track._audio.duration !== track.duration && state.currentTrack === track && typeof loadSyncedLyrics === 'function') {
+        if (typeof lyricsSessionCache !== 'undefined') {
+          const lyrSrc = localStorage.getItem('eclipse_lyrics_source') || 'auto';
+          const lyrTid = track.id || `${track.artist}:${track.title}`;
+          lyricsSessionCache.delete(`${lyrTid}:${lyrSrc}`);
+        }
+        loadSyncedLyrics(track.title, track.artist, currentToken);
+      }
       // MV mode keeps original track.id; audio stream uses matched _audio.id when available
-      const effectiveAudioId = (track._audio && track._audio.id) ? track._audio.id : resolvedId;
-      const effectiveAudioUrl = (track._audio && track._audio.url) ? track._audio.url : resolvedUrl;
-      const buildStreamInfoUrl = (qVal) => `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(effectiveAudioUrl || '')}&id=${encodeURIComponent(effectiveAudioId || '')}&platform=${encodeURIComponent(streamInfoPlatform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${encodeURIComponent(qVal)}&q=${qSearch}&timeout=${typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20}&token=${encodeURIComponent((window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '')}`;
+      let effectiveAudioId = (track._audio && track._audio.id) ? track._audio.id : resolvedId;
+      let effectiveAudioUrl = (track._audio && track._audio.url) ? track._audio.url : resolvedUrl;
+      let effectiveAudioDuration = (track._audio && track._audio.duration) ? track._audio.duration : (track.duration || 0);
+      const buildStreamInfoUrl = (qVal) => `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(effectiveAudioUrl || '')}&id=${encodeURIComponent(effectiveAudioId || '')}&platform=${encodeURIComponent(streamInfoPlatform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(effectiveAudioDuration)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${encodeURIComponent(qVal)}&q=${qSearch}&timeout=${typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20}&token=${encodeURIComponent((window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '')}`;
 
       const fetchStreamInfoWithRetry = async (qVal) => {
         const url = buildStreamInfoUrl(qVal);
@@ -3685,6 +3697,20 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       }
 
       if (currentToken !== state.loadToken) return;
+
+      if ((!data || !data.success || !data.streamUrl) && track._audio && track._audio.id) {
+        track._audio = null;
+        effectiveAudioId = resolvedId;
+        effectiveAudioUrl = resolvedUrl;
+        effectiveAudioDuration = track.duration || 0;
+        try {
+          data = await fetchStreamInfoWithRetry(configuredQuality);
+        } catch (err) {
+          if (err && err.name === 'AbortError') throw err;
+          data = null;
+        }
+        if (currentToken !== state.loadToken) return;
+      }
 
       if (!data || !data.success || !data.streamUrl) {
         if (!navigator.onLine) {

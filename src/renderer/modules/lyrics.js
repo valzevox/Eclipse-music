@@ -320,7 +320,8 @@ async function loadSyncedLyrics(title, artist, token) {
     const pillEl = document.getElementById('lyrics-provider-pill');
     if (!data) {
       const onlineParam = getAdv('online_lyrics', true) ? '1' : '0';
-      const durationParam = (state.currentTrack && state.currentTrack.duration) ? `&duration=${encodeURIComponent(state.currentTrack.duration)}` : '';
+      const lyricsDuration = state.currentTrack && (state.currentTrack._audio?.duration || state.currentTrack.duration);
+      const durationParam = lyricsDuration ? `&duration=${encodeURIComponent(lyricsDuration)}` : '';
       const vidParam = (state.currentTrack && state.currentTrack.id) ? `&videoId=${encodeURIComponent(state.currentTrack.id)}` : '';
       if (pillEl) {
         pillEl.textContent = 'Fetching...';
