@@ -16818,6 +16818,7 @@ function bindCoverHoldZoom(wrapEl) {
           if (Array.isArray(playlists) && playlists.length > 0) {
             state.playlists = playlists;
             try { localStorage.setItem('devsize_playlists', JSON.stringify(playlists)); } catch (_) {}
+            if (typeof deduplicateLibraryData === 'function') deduplicateLibraryData({ silent: true });
             if (typeof renderPlaylistsList === 'function') renderPlaylistsList();
           }
           if (Array.isArray(favorites) && favorites.length > 0) {

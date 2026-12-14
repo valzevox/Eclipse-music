@@ -131,4 +131,28 @@ describe('LibraryDatabase - SQLite Operations', () => {
     assert.ok(elapsed < 200, `Bulk insert took ${elapsed.toFixed(1)}ms (expected < 200ms)`);
     db.close();
   });
+
+  it('prunes stale playlists and orphan playlist_songs when setPlaylists receives a snapshot', () => {
+    const db = new LibraryDatabase(':memory:');
+    db.setPlaylists([
+      { id: 'pl_1', name: 'Mix A', ytId: 'VL_DUP', tracks: [{ id: 't1', title: 'S1', artist: 'A1' }] },
+      { id: 'pl_2', name: 'Mix A', ytId: 'VL_DUP', tracks: [{ id: 't2', title: 'S2', artist: 'A2' }] },
+      { id: 'pl_3', name: 'Mix A', ytId: 'VL_DUP', tracks: [{ id: 't3', title: 'S3', artist: 'A3' }] }
+    ], 'default');
+    assert.strictEqual(db.getPlaylists('default').length, 3);
+
+    db.setPlaylists([
+      { id: 'pl_1', name: 'Mix A', ytId: 'VL_DUP', tracks: [{ id: 't1', title: 'S1', artist: 'A1' }] }
+    ], 'default');
+
+    const remaining = db.getPlaylists('default');
+    assert.strictEqual(remaining.length, 1);
+    assert.strictEqual(remaining[0].id, 'pl_1');
+
+    const orphans = db.db.prepare(
+      'SELECT COUNT(*) AS cnt FROM playlist_songs WHERE playlist_id NOT IN (SELECT id FROM playlists)'
+    ).get().cnt;
+    assert.strictEqual(orphans, 0);
+    db.close();
+  });
 });

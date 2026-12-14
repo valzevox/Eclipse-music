@@ -390,11 +390,14 @@ class LibraryDatabase {
   setPlaylists(playlists, accountId = 'default') {
     if (!Array.isArray(playlists)) return false;
     const now = Date.now();
+    const targetAccountId = String(accountId || 'default');
+    const keepIds = new Set();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const pl of playlists) {
         if (!pl || !pl.id) continue;
         const id = String(pl.id);
+        keepIds.add(id);
         const accId = String(pl.accountId || accountId || 'default');
         const name = String(pl.name || 'Untitled Playlist');
         const cover = String(pl.cover || pl.thumbnail || '');
@@ -426,6 +429,13 @@ class LibraryDatabase {
             const trackAddedAt = typeof track.addedAt === 'number' ? track.addedAt : now;
             this.stmtInsertPlaylistSong.run(id, s.id, pos++, trackAddedAt);
           }
+        }
+      }
+      const existingRows = this.db.prepare('SELECT id FROM playlists WHERE account_id = ?').all(targetAccountId);
+      for (const row of existingRows) {
+        if (!keepIds.has(row.id)) {
+          this.stmtClearPlaylistSongs.run(row.id);
+          this.stmtDeletePlaylist.run(row.id);
         }
       }
       this.db.exec('COMMIT');
