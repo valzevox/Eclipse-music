@@ -59,6 +59,9 @@
     }
 
     // 5. Streaming tracks (YouTube / YTM / SoundCloud / imported pseudo-IDs) -> /api/stream-info -> proxyUrl
+    if (typeof window !== 'undefined' && typeof window.resolveAudioMatch === 'function') {
+      try { await window.resolveAudioMatch(track, signal); } catch (_) {}
+    }
     const trackId = (track._audio && track._audio.id) || track.id || track.videoId;
     if (trackId && fetchImpl) {
       const params = new URLSearchParams();

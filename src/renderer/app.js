@@ -2173,6 +2173,46 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.applyTrackRenames = applyTrackRenames;
   window.isTrackPreloadValid = isTrackPreloadValid;
   window.preloadNextTrackStream = preloadNextTrackStream;
+  async function resolveAudioMatch(t, outerSignal) {
+    if (!t || t._audio !== undefined) return t && t._audio;
+    if (localStorage.getItem('eclipse_prefer_official_audio') === '0') return null;
+    const rawId = String(t.id || t.videoId || '').trim();
+    const isRealYtId = /^[a-zA-Z0-9_-]{11}$/.test(rawId) && !/^(cand_|dz_|it_|sp_|ym_|alb_|local_|track_)/i.test(rawId);
+    const isYt = !t.platform || t.platform === 'youtube' || t.platform === 'ytmusic' || t.source === 'youtube';
+    if (!isYt || !isRealYtId) return null;
+    const amc = typeof window !== 'undefined' ? window.EclipseAudioMatchClient : null;
+    if (amc) {
+      const hit = amc.readAudioMatchCache(localStorage, rawId);
+      if (hit.hit) {
+        t._audio = hit.match;
+        return t._audio;
+      }
+    }
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000);
+    const onOuterAbort = () => ac.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) { clearTimeout(timer); return null; }
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    try {
+      const u = `http://127.0.0.1:${state.serverPort}/api/audio-match?id=${encodeURIComponent(rawId)}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&duration=${encodeURIComponent(t.duration || 0)}`;
+      const r = await fetch(u, { signal: ac.signal });
+      if (!r.ok) return null;
+      const data = await r.json();
+      const m = (data && data.match) ? data.match : null;
+      t._audio = m;
+      if (amc) amc.writeAudioMatchCache(localStorage, rawId, m);
+      return m;
+    } catch (_) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
+    }
+  }
+  window.resolveAudioMatch = resolveAudioMatch;
+
   function prefetchNextQueueTrack() {
     if (typeof preloadNextTrackStream === 'function') {
       preloadNextTrackStream();
@@ -3061,6 +3101,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       const qFallback = encodeURIComponent(nextTrack.searchQuery || ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')));
       const tokenParam = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
       const timeoutSec = typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20;
+      if (typeof window.resolveAudioMatch === 'function') {
+        try { await window.resolveAudioMatch(nextTrack, controller.signal); } catch (_) {}
+      }
       const prefetchId = (nextTrack._audio && nextTrack._audio.id) ? nextTrack._audio.id : (nextTrack.id || '');
       const prefetchUrl = (nextTrack._audio && nextTrack._audio.url) ? nextTrack._audio.url : (nextTrack.url || '');
       const prefetchDuration = (nextTrack._audio && nextTrack._audio.duration) ? nextTrack._audio.duration : (nextTrack.duration || 0);
@@ -3614,48 +3657,6 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       const streamInfoPlatform = isScTrack
         ? 'soundcloud'
         : (!isRealYtId ? 'ytmusic' : ((state.platform === 'soundcloud' && (!resolvedUrl || !resolvedUrl.includes('youtube.com'))) ? 'soundcloud' : (track.platform || state.platform || 'ytmusic')));
-      async function resolveAudioMatch(t, outerSignal) {
-        if (!t || t._audio !== undefined) return t && t._audio;
-        if (localStorage.getItem('eclipse_prefer_official_audio') === '0') return null;
-        const isYt = !t.platform || t.platform === 'youtube' || t.platform === 'ytmusic' || t.source === 'youtube';
-        if (!isYt || !isRealYtId) return null;
-        try {
-          const cache = JSON.parse(localStorage.getItem('eclipse_audio_match') || '{}') || {};
-          const cached = cache[resolvedId];
-          if (cached && (Date.now() - (cached.ts || 0) < 7 * 86400000)) {
-            t._audio = cached.match || null;
-            return t._audio;
-          }
-        } catch (_) {}
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(), 6000);
-        const onOuterAbort = () => ac.abort();
-        if (outerSignal) {
-          if (outerSignal.aborted) { clearTimeout(timer); return null; }
-          outerSignal.addEventListener('abort', onOuterAbort, { once: true });
-        }
-        try {
-          const u = `http://127.0.0.1:${state.serverPort}/api/audio-match?id=${encodeURIComponent(resolvedId)}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&duration=${encodeURIComponent(t.duration || 0)}`;
-          const r = await fetch(u, { signal: ac.signal });
-          if (!r.ok) return null;
-          const data = await r.json();
-          const m = (data && data.match) ? data.match : null;
-          t._audio = m;
-          try {
-            const cache = JSON.parse(localStorage.getItem('eclipse_audio_match') || '{}') || {};
-            const keys = Object.keys(cache);
-            if (keys.length >= 500) delete cache[keys[0]];
-            cache[resolvedId] = { match: m, ts: Date.now() };
-            localStorage.setItem('eclipse_audio_match', JSON.stringify(cache));
-          } catch (_) {}
-          return m;
-        } catch (_) {
-          return null;
-        } finally {
-          clearTimeout(timer);
-          if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
-        }
-      }
 
       await resolveAudioMatch(track, signal);
       if (track._audio && track._audio.duration && track._audio.duration !== track.duration && state.currentTrack === track && typeof loadSyncedLyrics === 'function') {
@@ -3699,6 +3700,9 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (currentToken !== state.loadToken) return;
 
       if ((!data || !data.success || !data.streamUrl) && track._audio && track._audio.id) {
+        if (window.EclipseAudioMatchClient) {
+          window.EclipseAudioMatchClient.invalidateAudioMatchCache(localStorage, resolvedId);
+        }
         track._audio = null;
         effectiveAudioId = resolvedId;
         effectiveAudioUrl = resolvedUrl;
