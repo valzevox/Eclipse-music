@@ -237,10 +237,15 @@ class BrowserPairingServer {
 
         const isExternalWebTarget = this.target === BrowserLoginTarget.EXTERNAL_WEB;
         const targetMatches = isExternalWebTarget
-          ? (payload.target === undefined || payload.target === this.target || payload.target === 'spotify')
+          ? (payload.target === this.target || payload.target === 'spotify')
           : (payload.target === undefined || payload.target === this.target);
         if (!targetMatches) {
-          return this.sendJson(res, 400, { success: false, error: BrowserLoginFailure.INVALID_DATA }, origin);
+          return this.sendJson(res, 400, {
+            success: false,
+            error: BrowserLoginFailure.INVALID_DATA,
+            reason: 'SERVICE_MISMATCH',
+            details: 'In Eclipse Connect, select the External Web service before pairing'
+          }, origin);
         }
 
         const rawCookies = payload.cookies;

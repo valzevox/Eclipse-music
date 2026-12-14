@@ -959,3 +959,38 @@ test('32 (P1 Behavioral): Production pairing controller executes real countdown 
   simulateExpiry();
   assert.equal(btnStart.disabled, false, 'Start Pairing must enable on expiry if and only if all 4 checkboxes are checked');
 });
+
+test('EXTERNAL_WEB pairing server rejects payload without target with 400 SERVICE_MISMATCH and skips validator', async () => {
+  let validatorCalled = false;
+  const server = new BrowserPairingServer({
+    target: BrowserLoginTarget.EXTERNAL_WEB,
+    onCookiesReceived: async () => {
+      validatorCalled = true;
+      return { ok: true };
+    }
+  });
+  const { port, nonce } = await server.start();
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/extension/pair`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Eclipse-Nonce': nonce,
+        Origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop'
+      },
+      body: JSON.stringify({
+        nonce,
+        cookies: [{ name: 'sp_dc', value: 'test-token', domain: '.spotify.com', path: '/' }]
+      })
+    });
+    const body = await res.json();
+    assert.equal(res.status, 400);
+    assert.equal(body.success, false);
+    assert.equal(body.error, BrowserLoginFailure.INVALID_DATA);
+    assert.equal(body.reason, 'SERVICE_MISMATCH');
+    assert.equal(body.details, 'In Eclipse Connect, select the External Web service before pairing');
+    assert.equal(validatorCalled, false);
+  } finally {
+    await server.close();
+  }
+});

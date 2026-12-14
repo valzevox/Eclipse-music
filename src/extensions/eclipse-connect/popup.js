@@ -280,8 +280,12 @@ document.addEventListener('DOMContentLoaded', () => {
         btnPair.disabled = false;
       }
     } else {
-      const errMsg = resJson.error || 'Failed to authenticate pairing with Eclipse';
-      showStatus(`Error: ${errMsg}`, 'error');
+      if (resJson && resJson.reason === 'SERVICE_MISMATCH' && resJson.details) {
+        showStatus(resJson.details, 'error');
+      } else {
+        const errMsg = resJson.error || 'Failed to authenticate pairing with Eclipse';
+        showStatus(`Error: ${errMsg}`, 'error');
+      }
       if (resJson && resJson.details) {
         const dc = document.getElementById('diag-container');
         const dt = document.getElementById('diag-text');
