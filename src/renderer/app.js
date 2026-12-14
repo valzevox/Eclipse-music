@@ -3416,6 +3416,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     }, 40000);
 
     state.currentTrack = track;
+    try { window.dispatchEvent(new CustomEvent('eclipse:track', { detail: track })); } catch (_) {}
     try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
     try { mvController.onTrackChanged(track); } catch (_) {}
     if (typeof window.updateEclipseMvTrack === 'function') { try { window.updateEclipseMvTrack(track); } catch (_) {} }
@@ -5663,6 +5664,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         }
       } catch (_) {}
       try {
+        try { window.EclipseABLoop && window.EclipseABLoop.onTimeUpdate(el.nativeAudio, isDraggingScrubber); } catch (_) {}
         if (localStorage.getItem('eclipse_sponsorblock_enabled') !== '0' && currentTrackSponsorSegments.length > 0 && el.nativeAudio && !isDraggingScrubber) {
           const curTime = el.nativeAudio.currentTime;
           const enabledCats = typeof getEnabledSponsorBlockCategories === 'function' ? getEnabledSponsorBlockCategories() : null;

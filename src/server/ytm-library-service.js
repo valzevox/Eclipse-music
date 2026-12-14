@@ -31,12 +31,82 @@ function parseDurationSec(val) {
   return null;
 }
 
-function extractTracksFromPage(root, globalSeenIds = new Set()) {
+function isAutoPlaylistId(id) {
+  const bare = String(id || '').replace(/^VL/, '');
+  return /^(?:LM|LL|WL|SE|FL)$/.test(bare) || /^RD/.test(bare) || /^OLAK5uy/.test(bare);
+}
+
+function hasPlaylistScopeItem(o) {
+  let hit = false;
+  const visited = new Set();
+  const w = (x) => {
+    if (hit || !x || typeof x !== 'object' || visited.has(x)) return;
+    visited.add(x);
+    if (Array.isArray(x)) {
+      for (const item of x) w(item);
+      return;
+    }
+    if (x.playlistVideoRenderer || (x.musicResponsiveListItemRenderer && x.musicResponsiveListItemRenderer.playlistItemData)) {
+      hit = true;
+      return;
+    }
+    for (const k of Object.keys(x)) w(x[k]);
+  };
+  w(o);
+  return hit;
+}
+
+function playlistScopes(root) {
+  const scopes = [];
+  const visited = new Set();
+  const walk = (o) => {
+    if (!o || typeof o !== 'object' || visited.has(o)) return;
+    visited.add(o);
+    if (Array.isArray(o)) {
+      for (const item of o) walk(item);
+      return;
+    }
+    if (o.musicPlaylistShelfRenderer) { scopes.push(o.musicPlaylistShelfRenderer); return; }
+    if (o.musicPlaylistShelfContinuation) { scopes.push(o.musicPlaylistShelfContinuation); return; }
+    if (o.playlistVideoListRenderer) { scopes.push(o.playlistVideoListRenderer); return; }
+    if (o.playlistVideoListContinuation) { scopes.push(o.playlistVideoListContinuation); return; }
+    const act = o.appendContinuationItemsAction || o.reloadContinuationItemsCommand;
+    if (act && Array.isArray(act.continuationItems)) {
+      if (/pl-video-list|playlist|browse-feedVL/i.test(String(act.targetId || '')) || hasPlaylistScopeItem(act.continuationItems)) {
+        scopes.push(act.continuationItems);
+      }
+      return;
+    }
+    for (const k of Object.keys(o)) {
+      if (k === 'musicCarouselShelfRenderer' || k === 'musicShelfRenderer') continue;
+      walk(o[k]);
+    }
+  };
+  walk(root);
+  return scopes;
+}
+
+function extractTracksFromPage(root, globalSeenIds = new Set(), { scoped = false } = {}) {
   const tracks = [];
+  let looseScoped = false;
+  let targets = [root];
+  if (scoped) {
+    const scopes = playlistScopes(root);
+    if (scopes.length > 0) {
+      targets = scopes;
+    } else {
+      looseScoped = true;
+    }
+  }
   function walk(node, visited = new Set()) {
     if (!node || typeof node !== 'object') return;
     if (visited.has(node)) return;
     visited.add(node);
+    if (looseScoped) {
+      if (node.musicCarouselShelfRenderer || node.lockupViewModel) return;
+      const shelf = node.musicShelfRenderer || node.musicShelfContinuation;
+      if (shelf && /suggest|recommend|đề xuất/i.test(extractText(shelf.title))) return;
+    }
     if (node.musicResponsiveListItemRenderer) {
       const r = node.musicResponsiveListItemRenderer;
       let videoId = (r.playlistItemData && r.playlistItemData.videoId) ? r.playlistItemData.videoId : null;
@@ -123,7 +193,7 @@ function extractTracksFromPage(root, globalSeenIds = new Set()) {
       for (const k of Object.keys(node)) walk(node[k], visited);
     }
   }
-  walk(root);
+  for (const target of targets) walk(target);
   return tracks;
 }
 
@@ -211,7 +281,7 @@ function extractPlaylistsFromPage(root, seenIds = new Set()) {
   return playlists;
 }
 
-function findContinuationToken(root) {
+function findContinuationToken(root, { scoped = false } = {}) {
   let found = null;
   function walk(node, visited = new Set()) {
     if (!node || typeof node !== 'object' || found) return;
@@ -230,6 +300,22 @@ function findContinuationToken(root) {
     } else {
       for (const k of Object.keys(node)) walk(node[k], visited);
     }
+  }
+  if (scoped) {
+    const scopes = playlistScopes(root);
+    if (scopes.length === 0) {
+      const jsonStr = JSON.stringify(root || {});
+      if (jsonStr.includes('musicCarouselShelfRenderer') || jsonStr.includes('itemSectionRenderer') || jsonStr.includes('musicShelfRenderer') || jsonStr.includes('continuationContents')) {
+        return null;
+      }
+      walk(root);
+      return found;
+    }
+    for (const scope of scopes) {
+      walk(scope);
+      if (found) break;
+    }
+    return found;
   }
   walk(root);
   return found;
@@ -442,6 +528,7 @@ class YtmLibraryService {
     const effectiveBrowseId = (String(browseId).startsWith('PL') && !String(browseId).startsWith('VLPL'))
       ? `VL${browseId}`
       : String(browseId);
+    const scoped = /^VL/i.test(effectiveBrowseId);
     const globalSeenIds = new Set();
     const seenTokens = new Set();
     let tracks = [];
@@ -451,8 +538,8 @@ class YtmLibraryService {
     try {
       const initial = await this._postBrowse(headers, effectiveBrowseId, null, opts.signal);
       pagesFetched++;
-      tracks = tracks.concat(extractTracksFromPage(initial, globalSeenIds));
-      let token = findContinuationToken(initial);
+      tracks = tracks.concat(extractTracksFromPage(initial, globalSeenIds, { scoped }));
+      let token = findContinuationToken(initial, { scoped });
 
       while (token) {
         if (seenTokens.has(token)) break;
@@ -463,11 +550,9 @@ class YtmLibraryService {
         seenTokens.add(token);
         const contData = await this._postBrowse(headers, null, token, opts.signal);
         pagesFetched++;
-        const pageTracks = extractTracksFromPage(contData, globalSeenIds);
-        if (pageTracks.length > 0) {
-          tracks = tracks.concat(pageTracks);
-        }
-        const nextToken = findContinuationToken(contData);
+        const pageTracks = extractTracksFromPage(contData, globalSeenIds, { scoped });
+        tracks = tracks.concat(pageTracks);
+        const nextToken = findContinuationToken(contData, { scoped });
         if (!nextToken || nextToken === token) {
           token = null;
         } else {
@@ -615,6 +700,7 @@ class YtmLibraryService {
       const includePlaylistTracks = opts.includePlaylistTracks === true;
       const playlists = [];
       for (const pl of rawPlaylists) {
+        if (isAutoPlaylistId(pl.id || pl.playlistId || pl.browseId)) continue;
         const item = {
           id: pl.id,
           name: pl.name,
@@ -765,8 +851,8 @@ class YtmLibraryService {
       }
 
       const seenIds = new Set();
-      const tracks = extractTracksFromPage(data, seenIds);
-      const rawNext = findContinuationToken(data);
+      const tracks = extractTracksFromPage(data, seenIds, { scoped: true });
+      const rawNext = findContinuationToken(data, { scoped: true });
       const nextContinuationToken = (rawNext && rawNext !== continuationToken) ? rawNext : null;
 
       if (this._isEpochStale(startEpoch)) {
@@ -1126,6 +1212,8 @@ module.exports = {
   extractAlbumsFromPage,
   extractPlaylistsFromPage,
   findContinuationToken,
+  isAutoPlaylistId,
+  playlistScopes,
   parseDurationSec,
   parseRetryAfterSeconds
 };

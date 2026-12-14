@@ -235,7 +235,7 @@ test('fetchCanvasForTrack falls back to upgraded iTunes artwork and YouTube thum
       callback(resp);
       if (mode === 'artwork') {
         resp.end(JSON.stringify({
-          results: [{ artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/100x100bb.jpg' }]
+          results: [{ trackName: 'Static Canvas Song', artistName: 'Test Artist', artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/100x100bb.jpg' }]
         }));
       } else {
         resp.end(JSON.stringify({ results: [] }));
