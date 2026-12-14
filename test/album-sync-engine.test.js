@@ -237,3 +237,17 @@ test('6. Post-sync & startup deduplication: normalizes VLPL vs PL, migrates defa
   assert.strictEqual(plRes.playlists[0].tracks.length, 2);
   assert.strictEqual(plRes.playlists[0].accountId, 'acc1');
 });
+
+test('7. Deduplicates legacy Album-typed playlist against incoming Danh sach phat with same upstreamId', () => {
+  const existing = [
+    { id: 'VLPLxyz999', title: 'Liked Music', artist: 'YouTube Music', type: 'Album', entityType: 'album', accountId: 'acc1' }
+  ];
+  const incoming = [
+    { id: 'PLxyz999', title: 'Liked Music', artist: 'Danh sách phát', type: 'Danh sách phát', entityType: 'playlist', accountId: 'acc1' }
+  ];
+  const merged = mergeSavedAlbumEntities(existing, incoming, 'acc1');
+  assert.strictEqual(merged.list.length, 1);
+  assert.strictEqual(merged.list[0].entityType, 'playlist');
+  assert.strictEqual(merged.list[0].type, 'Danh sách phát');
+  assert.strictEqual(merged.list[0].artist, 'Danh sách phát');
+});

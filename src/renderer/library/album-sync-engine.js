@@ -196,7 +196,7 @@
     const entityType = rawType.includes('playlist') || rawType.includes('danh sách phát') ? 'playlist' : 'album';
     const upstreamId = normalizeUpstreamId(entity && (entity.upstreamId || entity.ytId || entity.id));
     if (upstreamId) {
-      return `${accountId}::${entityType}::id:${upstreamId}`;
+      return `${accountId}::id:${upstreamId}`;
     }
     const title = normalizeText(entity && (entity.title || entity.name));
     const artist = normalizeText(entity && entity.artist);
@@ -316,7 +316,13 @@
       const next = { ...prev };
       if (tagged.accountId && tagged.accountId !== 'default') next.accountId = tagged.accountId;
       if (tagged.title) next.title = tagged.title;
-      if (tagged.artist && !prev.artist) next.artist = tagged.artist;
+      if (tagged.entityType === 'playlist' && prev.entityType !== 'playlist') {
+        next.entityType = 'playlist';
+        if (tagged.type) next.type = tagged.type;
+        if (tagged.artist) next.artist = tagged.artist;
+      } else if (tagged.artist && !prev.artist) {
+        next.artist = tagged.artist;
+      }
       if (tagged.cover) next.cover = tagged.cover;
       if (tagged.year && !prev.year) next.year = tagged.year;
       const hasTracks = Array.isArray(tagged.tracks);
