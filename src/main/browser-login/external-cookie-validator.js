@@ -17,9 +17,9 @@ function matchesExternalHost(domain, hostOnly = false) {
   if (!isValidExternalCookieDomain(domain)) return false;
   const clean = domain.trim().toLowerCase().replace(/^\./, '');
   if (hostOnly) {
-    return clean === EXTERNAL_TARGET_HOST;
+    return clean === EXTERNAL_TARGET_HOST || clean === 'accounts.spotify.com' || clean === 'spotify.com';
   }
-  return clean === EXTERNAL_TARGET_HOST || clean === 'spotify.com';
+  return clean === EXTERNAL_TARGET_HOST || clean === 'spotify.com' || clean === 'accounts.spotify.com';
 }
 
 function matchesExternalPath(cookiePath, requestPath = '/') {
