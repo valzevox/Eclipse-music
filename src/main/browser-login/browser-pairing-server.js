@@ -237,7 +237,7 @@ class BrowserPairingServer {
 
         const isExternalWebTarget = this.target === BrowserLoginTarget.EXTERNAL_WEB;
         const targetMatches = isExternalWebTarget
-          ? (payload.target === this.target || payload.target === 'spotify')
+          ? (payload.target === undefined || payload.target === this.target || payload.target === 'spotify')
           : (payload.target === undefined || payload.target === this.target);
         if (!targetMatches) {
           return this.sendJson(res, 400, { success: false, error: BrowserLoginFailure.INVALID_DATA }, origin);

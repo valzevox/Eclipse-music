@@ -132,8 +132,19 @@ function filterCookiesForHost(records, targetHost = 'music.youtube.com', request
   return Array.from(byName.values());
 }
 
+const YTM_ESSENTIAL_COOKIES = new Set([
+  'SID', 'HSID', 'SSID', 'APISID', 'SAPISID',
+  '__Secure-1PSID', '__Secure-3PSID', '__Secure-1PAPISID', '__Secure-3PAPISID',
+  '__Secure-1PSIDTS', '__Secure-3PSIDTS', '__Secure-1PSIDCC', '__Secure-3PSIDCC',
+  'SIDCC', 'LOGIN_INFO', 'PREF', 'VISITOR_INFO1_LIVE'
+]);
+
 function buildCookieHeader(records, targetHost = 'music.youtube.com', requestPath = '/') {
-  const filtered = filterCookiesForHost(records, targetHost, requestPath);
+  let filtered = filterCookiesForHost(records, targetHost, requestPath);
+  if (String(targetHost || '').toLowerCase().endsWith('youtube.com')) {
+    const essential = filtered.filter(c => YTM_ESSENTIAL_COOKIES.has(c.name));
+    if (essential.length > 0) filtered = essential;
+  }
   return filtered.map(c => `${c.name}=${c.value}`).join('; ');
 }
 
