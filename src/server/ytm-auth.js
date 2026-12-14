@@ -166,6 +166,8 @@ class YtmAuthManager {
           return this._cachedMasterKey;
         }
       } catch (_) {}
+      // Never overwrite a key we can't read (e.g. safeStorage-wrapped key seen from a non-Electron run): that orphans ytm-accounts.enc forever.
+      throw this._masterKeyRecoveryError('Master key file exists but is not readable without safeStorage');
     } else if (fs.existsSync(this.encStoragePath)) {
       throw this._masterKeyRecoveryError('Master key file missing while encrypted accounts exist');
     }

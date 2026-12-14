@@ -2558,7 +2558,7 @@ if (btnInappYtmSignin) {
       if (res && res.success) {
         onLoginSuccess(res.user || res.account || null);
       } else if (res && res.needsAccountSelection && res.pendingToken && Array.isArray(res.candidates)) {
-        showCandidateSelectionModal(res.pendingToken, res.candidates);
+        showCandidateSelectionModal(res.candidates, res.pendingToken);
       } else if (res && res.cancelled) {
         if (typeof showToast === 'function') showToast('Google sign-in cancelled', 'info');
       } else if (res) {

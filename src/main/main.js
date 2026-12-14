@@ -1976,6 +1976,8 @@ ipcMain.on('window-minimize', () => {
       }
 
       let lastYtAuthError = null;
+      // Retrying these can't succeed (cookies are fine, local storage/server is broken): close the login window and show the error.
+      const FATAL_YT_AUTH_CODES = new Set(['PERSISTENCE_FAILED', 'SECURE_STORAGE_UNAVAILABLE', 'MASTER_KEY_RECOVERY_REQUIRED', 'SERVER_UNAVAILABLE']);
       async function verifyAndPersistYtSession(cookieStr, sessionObj) {
         lastYtAuthError = null;
         if (!cookieStr || typeof cookieStr !== 'string') return false;
@@ -2773,6 +2775,13 @@ ipcMain.on('window-minimize', () => {
                             });
                             return;
                           }
+                          if (FATAL_YT_AUTH_CODES.has(lastYtAuthError?.code)) {
+                            ws.close();
+                            if (activeWs === ws) activeWs = null;
+                            resWs(false);
+                            await finish(false, lastYtAuthError.error);
+                            return;
+                          }
                           validating = false;
                           return;
                         }
@@ -2866,6 +2875,10 @@ ipcMain.on('window-minimize', () => {
                     pendingToken: lastYtAuthError.pendingToken,
                     candidates: lastYtAuthError.candidates
                   });
+                  return;
+                }
+                if (FATAL_YT_AUTH_CODES.has(lastYtAuthError?.code)) {
+                  await finish(false, lastYtAuthError.error);
                   return;
                 }
                 validating = false;
