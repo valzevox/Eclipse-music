@@ -2397,6 +2397,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         el.playbarArtist.prepend(badge);
       }
     }
+    try {
+      if (window.EclipseVotes && typeof window.EclipseVotes.update === 'function') {
+        window.EclipseVotes.update(track, state.serverPort);
+      }
+    } catch (_) {}
 
     const thumb = getTrackThumbUrl(track);
     if (thumb) {
@@ -2907,19 +2912,34 @@ document.addEventListener('DOMContentLoaded', async () => {
     lastfmState.npTimer = setTimeout(() => {
       if (state.currentTrack && !el.nativeAudio?.paused && !lastfmState.nowPlayingSent) {
         lastfmState.nowPlayingSent = true;
-        sendLastFmNowPlaying(state.currentTrack);
+        if (lastfmState.enabled && lastfmState.sessionKey) sendLastFmNowPlaying(state.currentTrack);
+        try {
+          if (window.EclipseListenBrainz && typeof window.EclipseListenBrainz.submit === 'function') {
+            window.EclipseListenBrainz.submit('playing_now', state.currentTrack, lastfmState.startedAtUnix, state.serverPort);
+          }
+        } catch (_) {}
       }
     }, 1500);
   }
 
   function onLastFmTimeUpdate() {
-    if (!lastfmState.enabled || !lastfmState.sessionKey || !state.currentTrack || !el.nativeAudio || el.nativeAudio.paused) {
+    const hasLbToken = Boolean((localStorage.getItem('eclipse_listenbrainz_token') || '').trim());
+    if ((!lastfmState.enabled || !lastfmState.sessionKey) && !hasLbToken) {
+      lastfmState.lastTickTime = performance.now();
+      return;
+    }
+    if (!state.currentTrack || !el.nativeAudio || el.nativeAudio.paused) {
       lastfmState.lastTickTime = performance.now();
       return;
     }
     if (!lastfmState.nowPlayingSent && el.nativeAudio.currentTime > 1.0) {
       lastfmState.nowPlayingSent = true;
-      sendLastFmNowPlaying(state.currentTrack);
+      if (lastfmState.enabled && lastfmState.sessionKey) sendLastFmNowPlaying(state.currentTrack);
+      try {
+        if (window.EclipseListenBrainz && typeof window.EclipseListenBrainz.submit === 'function') {
+          window.EclipseListenBrainz.submit('playing_now', state.currentTrack, lastfmState.startedAtUnix, state.serverPort);
+        }
+      } catch (_) {}
     }
     const now = performance.now();
     const dt = (now - (lastfmState.lastTickTime || now)) / 1000;
@@ -2940,7 +2960,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const targetSeconds = Math.min(240, Math.max(25, effDur * 0.5));
     if (lastfmState.playedSeconds >= targetSeconds) {
       lastfmState.scrobbled = true;
-      sendLastFmScrobble(state.currentTrack, lastfmState.startedAtUnix);
+      if (lastfmState.enabled && lastfmState.sessionKey) sendLastFmScrobble(state.currentTrack, lastfmState.startedAtUnix);
+      try {
+        if (window.EclipseListenBrainz && typeof window.EclipseListenBrainz.submit === 'function') {
+          window.EclipseListenBrainz.submit('single', state.currentTrack, lastfmState.startedAtUnix, state.serverPort);
+        }
+      } catch (_) {}
     }
   }
 
@@ -3586,7 +3611,54 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       const streamInfoPlatform = isScTrack
         ? 'soundcloud'
         : (!isRealYtId ? 'ytmusic' : ((state.platform === 'soundcloud' && (!resolvedUrl || !resolvedUrl.includes('youtube.com'))) ? 'soundcloud' : (track.platform || state.platform || 'ytmusic')));
-      const buildStreamInfoUrl = (qVal) => `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${encodeURIComponent(streamInfoPlatform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${encodeURIComponent(qVal)}&q=${qSearch}&timeout=${typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20}&token=${encodeURIComponent((window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '')}`;
+      async function resolveAudioMatch(t, outerSignal) {
+        if (!t || t._audio !== undefined) return t && t._audio;
+        if (localStorage.getItem('eclipse_prefer_official_audio') === '0') return null;
+        const isYt = !t.platform || t.platform === 'youtube' || t.platform === 'ytmusic' || t.source === 'youtube';
+        if (!isYt || !isRealYtId) return null;
+        try {
+          const cache = JSON.parse(localStorage.getItem('eclipse_audio_match') || '{}') || {};
+          const cached = cache[resolvedId];
+          if (cached && (Date.now() - (cached.ts || 0) < 7 * 86400000)) {
+            t._audio = cached.match || null;
+            return t._audio;
+          }
+        } catch (_) {}
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 6000);
+        const onOuterAbort = () => ac.abort();
+        if (outerSignal) {
+          if (outerSignal.aborted) { clearTimeout(timer); return null; }
+          outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+        }
+        try {
+          const u = `http://127.0.0.1:${state.serverPort}/api/audio-match?id=${encodeURIComponent(resolvedId)}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&duration=${encodeURIComponent(t.duration || 0)}`;
+          const r = await fetch(u, { signal: ac.signal });
+          if (!r.ok) return null;
+          const data = await r.json();
+          const m = (data && data.match) ? data.match : null;
+          t._audio = m;
+          try {
+            const cache = JSON.parse(localStorage.getItem('eclipse_audio_match') || '{}') || {};
+            const keys = Object.keys(cache);
+            if (keys.length >= 500) delete cache[keys[0]];
+            cache[resolvedId] = { match: m, ts: Date.now() };
+            localStorage.setItem('eclipse_audio_match', JSON.stringify(cache));
+          } catch (_) {}
+          return m;
+        } catch (_) {
+          return null;
+        } finally {
+          clearTimeout(timer);
+          if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
+        }
+      }
+
+      await resolveAudioMatch(track, signal);
+      // MV mode keeps original track.id; audio stream uses matched _audio.id when available
+      const effectiveAudioId = (track._audio && track._audio.id) ? track._audio.id : resolvedId;
+      const effectiveAudioUrl = (track._audio && track._audio.url) ? track._audio.url : resolvedUrl;
+      const buildStreamInfoUrl = (qVal) => `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(effectiveAudioUrl || '')}&id=${encodeURIComponent(effectiveAudioId || '')}&platform=${encodeURIComponent(streamInfoPlatform)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${encodeURIComponent(qVal)}&q=${qSearch}&timeout=${typeof window.getStreamTimeoutSec === 'function' ? window.getStreamTimeoutSec() : 20}&token=${encodeURIComponent((window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '')}`;
 
       const fetchStreamInfoWithRetry = async (qVal) => {
         const url = buildStreamInfoUrl(qVal);
@@ -5655,6 +5727,11 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         preloadNextTrackStream();
       }
       try { onLastFmTimeUpdate(); } catch (_) {}
+      try {
+        if (window.EclipseABLoop && typeof window.EclipseABLoop.onTimeUpdate === 'function') {
+          window.EclipseABLoop.onTimeUpdate(el.nativeAudio, typeof isDraggingScrubber !== 'undefined' ? isDraggingScrubber : false);
+        }
+      } catch (_) {}
       try {
         if (localStorage.getItem('eclipse_skip_silence_enabled') === '1' && audioEngine && el.nativeAudio && !el.nativeAudio.paused && !isDraggingScrubber) {
           const cur = el.nativeAudio.currentTime;

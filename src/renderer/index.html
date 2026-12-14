@@ -1438,6 +1438,16 @@
               <div class="setting-hints"><span>Off</span><span>6s</span><span>12s</span></div>
             </div>
 
+            <div class="setting-item glass-control-card" id="card-prefer-official-audio">
+              <div class="setting-item-top" style="align-items: center;">
+                <div style="display: flex; flex-direction: column; gap: 2px;">
+                  <span class="setting-name">Prefer official audio for music videos <span class="badge-new">NEW</span></span>
+                  <span class="setting-hint">Automatically match official audio tracks when playing music videos</span>
+                </div>
+                <button type="button" class="effect-switch-btn active" id="toggle-prefer-official-audio"><span class="thumb"></span></button>
+              </div>
+            </div>
+
             <div class="setting-item glass-control-card" id="card-automix-dj">
               <div class="setting-item-top" style="align-items: center;">
                 <div style="display: flex; flex-direction: column; gap: 2px;">
@@ -1674,6 +1684,19 @@
                 <div style="display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
                   <button type="button" class="btn-outline-pill" id="btn-lastfm-open-modal" style="padding: 4px 14px; font-size: calc(12px * var(--font-scale, 1)); height: 32px;" data-i18n>Configure</button>
                   <button type="button" class="effect-switch-btn" id="btn-lastfm-toggle" title="Enable Last.fm Scrobbling"><span class="thumb"></span></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-item glass-control-card" id="card-listenbrainz">
+              <div class="setting-item-top" style="align-items: center; justify-content: space-between; gap: 10px;">
+                <div style="display: flex; flex-direction: column; min-width: 0;">
+                  <span class="setting-name">ListenBrainz Scrobbling <span class="badge-new">NEW</span></span>
+                  <span id="listenbrainz-status-label" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Enter user token</span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                  <input type="password" id="listenbrainz-token-input" class="pill-text-input" placeholder="ListenBrainz Token" autocomplete="off" style="width: 170px; height: 32px; font-size: 12px;">
+                  <button type="button" class="btn-outline-pill" id="btn-listenbrainz-save" style="padding: 4px 12px; font-size: 12px; height: 32px;">Save</button>
                 </div>
               </div>
             </div>
@@ -2620,6 +2643,14 @@
     <div class="playbar-right">
       <div class="visualizer-container" id="visualizer-container" title="Visualizer">
         <canvas id="visualizer-canvas" width="60" height="24"></canvas>
+      </div>
+
+      <div class="ab-loop-controls" id="ab-loop-controls" style="display:inline-flex;align-items:center;gap:4px;margin-right:4px;">
+        <button class="btn-icon-pill" id="btn-ab-a" title="Set A-B Loop Start (A)" style="font-size:11px;font-weight:700;min-width:26px;height:26px;padding:0 6px;">A</button>
+        <button class="btn-icon-pill" id="btn-ab-b" title="Set A-B Loop End (B)" style="font-size:11px;font-weight:700;min-width:26px;height:26px;padding:0 6px;">B</button>
+        <button class="btn-icon-pill" id="btn-ab-loop" title="Toggle A-B Loop" style="font-size:11px;font-weight:700;min-width:34px;height:26px;padding:0 6px;">A-B</button>
+        <button class="btn-icon-pill" id="btn-ab-bookmark" title="Add Bookmark" style="font-size:11px;height:26px;padding:0 6px;">BM</button>
+        <span class="badge-new" style="font-size:9px;padding:1px 4px;">NEW</span>
       </div>
 
       <button class="btn-icon-pill" id="btn-toggle-queue-panel" title="Now playing and queue">

@@ -46,7 +46,7 @@
   let activeVotesId = null;
 
   function renderVotesBadge(votes) {
-    const host = document.querySelector('.np-meta') || document.querySelector('.now-playing-meta');
+    const host = document.querySelector('.playbar-left .track-meta') || document.querySelector('.np-meta') || document.querySelector('.now-playing-meta');
     if (!host) return;
     let badge = host.querySelector('[data-ryd-badge]');
     if (!votes || localStorage.getItem('eclipse_ryd_enabled') === '0') {
@@ -56,16 +56,16 @@
     if (!badge) {
       badge = document.createElement('div');
       badge.setAttribute('data-ryd-badge', '1');
-      badge.style.cssText = 'font-size:11px;opacity:.82;margin-top:2px;display:inline-flex;gap:8px;align-items:center;';
+      badge.style.cssText = 'font-size:11px;opacity:.82;margin-top:2px;display:inline-flex;gap:6px;align-items:center;';
       host.appendChild(badge);
     }
     const fmt = window.EclipseRydCore ? window.EclipseRydCore.formatCount : String;
-    badge.textContent = `👍 ${fmt(votes.likes)} · 👎 ${fmt(votes.dislikes)}`;
+    badge.innerHTML = `👍 ${fmt(votes.likes)} · 👎 ${fmt(votes.dislikes)} <span class="badge-new" style="font-size:9px;padding:1px 4px;">NEW</span>`;
   }
 
-  async function updateVotesForTrack(track) {
+  async function updateVotesForTrack(track, serverPort) {
     const id = track && (track.videoId || track.id);
-    const isYt = track && (!track.platform || track.platform === 'youtube' || track.source === 'youtube');
+    const isYt = track && (!track.platform || track.platform === 'youtube' || track.source === 'youtube' || track.platform === 'ytmusic');
     activeVotesId = id || null;
     if (!id || !isYt || localStorage.getItem('eclipse_ryd_enabled') === '0') {
       renderVotesBadge(null);
@@ -76,7 +76,9 @@
       return;
     }
     try {
-      const res = await fetch(`https://returnyoutubedislikeapi.com/votes?videoId=${encodeURIComponent(id)}`);
+      const port = serverPort || window.__eclipseServerPort || '';
+      const base = port ? `http://127.0.0.1:${port}` : '';
+      const res = await fetch(`${base}/api/votes?id=${encodeURIComponent(id)}`);
       if (!res.ok) return;
       const json = await res.json();
       const parsed = window.EclipseRydCore ? window.EclipseRydCore.parseVotes(json) : null;
@@ -90,21 +92,22 @@
     } catch (_) {}
   }
 
+  window.EclipseVotes = { update: updateVotesForTrack };
+
   // #8 ListenBrainz Scrobbler
   window.EclipseListenBrainz = {
-    submit: async (type, track, listenedAtSec) => {
+    submit: async (type, track, listenedAtSec, serverPort) => {
       const token = (localStorage.getItem('eclipse_listenbrainz_token') || '').trim();
       if (!token || !window.EclipseListenBrainzCore) return false;
       const body = window.EclipseListenBrainzCore.buildListenPayload(type, track, listenedAtSec);
       if (!body) return false;
       try {
-        const res = await fetch('https://api.listenbrainz.org/1/submit-listens', {
+        const port = serverPort || window.__eclipseServerPort || '';
+        const base = port ? `http://127.0.0.1:${port}` : '';
+        const res = await fetch(`${base}/api/listenbrainz/submit`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Token ${token}`,
-          },
-          body: JSON.stringify(body),
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token, body }),
         });
         return res.ok;
       } catch (_) {
@@ -145,4 +148,65 @@
     updateVotesForTrack(track);
     applyReplayGain(track);
   });
+
+  function initPortControls() {
+    const btnA = document.getElementById('btn-ab-a');
+    const btnB = document.getElementById('btn-ab-b');
+    const btnLoop = document.getElementById('btn-ab-loop');
+    const btnBm = document.getElementById('btn-ab-bookmark');
+    const audioEl = document.getElementById('native-audio');
+    const syncAbUI = () => {
+      if (btnA) btnA.classList.toggle('active', abState.a != null);
+      if (btnB) btnB.classList.toggle('active', abState.b != null);
+      if (btnLoop) btnLoop.classList.toggle('active', abState.enabled);
+    };
+    if (btnA) btnA.addEventListener('click', () => {
+      if (audioEl) window.EclipseABLoop.setA(audioEl.currentTime);
+      syncAbUI();
+    });
+    if (btnB) btnB.addEventListener('click', () => {
+      if (audioEl) window.EclipseABLoop.setB(audioEl.currentTime);
+      syncAbUI();
+    });
+    if (btnLoop) btnLoop.addEventListener('click', () => {
+      window.EclipseABLoop.setEnabled(!abState.enabled);
+      syncAbUI();
+    });
+    if (btnBm) btnBm.addEventListener('click', () => {
+      if (!audioEl || !abState.trackId) return;
+      window.EclipseABLoop.addBookmark(abState.trackId, audioEl.currentTime, `BM ${Math.floor(audioEl.currentTime)}s`);
+    });
+
+    const prefAudioToggle = document.getElementById('toggle-prefer-official-audio');
+    if (prefAudioToggle) {
+      prefAudioToggle.classList.toggle('active', localStorage.getItem('eclipse_prefer_official_audio') !== '0');
+      prefAudioToggle.addEventListener('click', () => {
+        const next = localStorage.getItem('eclipse_prefer_official_audio') === '0';
+        localStorage.setItem('eclipse_prefer_official_audio', next ? '1' : '0');
+        prefAudioToggle.classList.toggle('active', next);
+      });
+    }
+
+    const lbInput = document.getElementById('listenbrainz-token-input');
+    const lbSave = document.getElementById('btn-listenbrainz-save');
+    const lbStatus = document.getElementById('listenbrainz-status-label');
+    if (lbInput) {
+      const saved = localStorage.getItem('eclipse_listenbrainz_token') || '';
+      lbInput.value = saved;
+      if (lbStatus) lbStatus.textContent = saved ? 'Token saved' : 'Enter user token';
+    }
+    if (lbSave && lbInput) {
+      lbSave.addEventListener('click', () => {
+        const val = lbInput.value.trim();
+        localStorage.setItem('eclipse_listenbrainz_token', val);
+        if (lbStatus) lbStatus.textContent = val ? 'Token saved' : 'Token cleared';
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initPortControls);
+  } else {
+    initPortControls();
+  }
 })();

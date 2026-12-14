@@ -13246,6 +13246,82 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
     return res.end(JSON.stringify({ success: true, segments: segs }));
   }
 
+  if (parsedUrl.pathname === '/api/votes' && req.method === 'GET') {
+    const videoId = String(parsedUrl.query.videoId || '').trim();
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'application/json');
+    if (!videoId) {
+      res.writeHead(400);
+      return res.end(JSON.stringify({ success: false, error: 'missing videoId' }));
+    }
+    try {
+      const r = await fetch(`https://returnyoutubedislikeapi.com/votes?videoId=${encodeURIComponent(videoId)}`, {
+        signal: AbortSignal.timeout(8000)
+      });
+      const data = await r.json().catch(() => ({}));
+      res.writeHead(r.ok ? 200 : r.status);
+      return res.end(JSON.stringify(r.ok ? { success: true, ...data } : { success: false, status: r.status, ...data }));
+    } catch (e) {
+      res.writeHead(502);
+      return res.end(JSON.stringify({ success: false, error: e?.message || 'votes fetch failed' }));
+    }
+  }
+
+  if (parsedUrl.pathname === '/api/listenbrainz/submit' && req.method === 'POST') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'application/json');
+    let body = '';
+    req.on('data', chunk => {
+      if (res.writableEnded) return;
+      body += chunk;
+      if (body.length > 1024 * 1024) {
+        body = '';
+        req.removeAllListeners('data');
+        req.removeAllListeners('end');
+        res.writeHead(413);
+        res.end(JSON.stringify({ success: false, error: 'payload too large' }));
+        req.resume();
+      }
+    });
+    req.on('end', async () => {
+      if (res.writableEnded) return;
+      let parsed = {};
+      try { parsed = JSON.parse(body || '{}'); } catch (_) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ success: false, error: 'invalid json' }));
+      }
+      const token = String(parsed.token || '').trim();
+      if (!token) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ success: false, error: 'missing token' }));
+      }
+      const listenType = String(parsed.listen_type || 'single');
+      const payload = Array.isArray(parsed.payload) ? parsed.payload : (parsed.payload ? [parsed.payload] : []);
+      if (!payload.length) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ success: false, error: 'missing payload' }));
+      }
+      try {
+        const r = await fetch('https://api.listenbrainz.org/1/submit-listens', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Token ${token}`
+          },
+          body: JSON.stringify({ listen_type: listenType, payload }),
+          signal: AbortSignal.timeout(10000)
+        });
+        const data = await r.json().catch(() => ({}));
+        res.writeHead(r.ok ? 200 : r.status);
+        return res.end(JSON.stringify({ success: r.ok, status: r.status, ...data }));
+      } catch (e) {
+        res.writeHead(502);
+        return res.end(JSON.stringify({ success: false, error: e?.message || 'listenbrainz submit failed' }));
+      }
+    });
+    return;
+  }
+
   if (parsedUrl.pathname === '/api/radio') {
     const videoId = parsedUrl.query.videoId || '';
     res.setHeader('Access-Control-Allow-Origin', '*');
