@@ -2297,8 +2297,22 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
         }
         let addedAlbumsCount = 0;
         let updatedAlbumsCount = 0;
-        if (incomingEntities.length > 0 && syncEngine) {
-          const merged = syncEngine.mergeSavedAlbumEntities(currentSaved, incomingEntities, activeYtmAccountId);
+        let filteredIncomingEntities = incomingEntities;
+        if (trigger !== 'manual') {
+          try {
+            const tomb = new Set(JSON.parse(localStorage.getItem('eclipse_deleted_album_keys') || '[]'));
+            if (tomb.size > 0) {
+              filteredIncomingEntities = incomingEntities.filter((e) => {
+                const rawId = String((e && (e.upstreamId || e.ytId || e.id)) || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
+                if (rawId && tomb.has(`id:${rawId}`)) return false;
+                if (e && e.title && tomb.has(`t:${String(e.title).toLowerCase()}::${String(e.artist || '').toLowerCase()}`)) return false;
+                return true;
+              });
+            }
+          } catch (_) {}
+        }
+        if (filteredIncomingEntities.length > 0 && syncEngine) {
+          const merged = syncEngine.mergeSavedAlbumEntities(currentSaved, filteredIncomingEntities, activeYtmAccountId);
           addedAlbumsCount = merged.added;
           updatedAlbumsCount = merged.updated;
           if (merged.added > 0 || merged.updated > 0) {

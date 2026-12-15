@@ -396,7 +396,19 @@ function renderSavedAlbums() {
   if (btnDel) {
     btnDel.onclick = () => {
       if (__selectedAlbumKeys.size === 0) return;
+      const deleted = albums.filter((a, i) => __selectedAlbumKeys.has(getAlbKey(a, i)));
       const remaining = albums.filter((a, i) => !__selectedAlbumKeys.has(getAlbKey(a, i)));
+      try {
+        const tombKey = 'eclipse_deleted_album_keys';
+        const prev = JSON.parse(localStorage.getItem(tombKey) || '[]');
+        const set = new Set(Array.isArray(prev) ? prev : []);
+        for (const a of deleted) {
+          const rawId = String((a && (a.upstreamId || a.ytId || a.id)) || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
+          if (rawId) set.add(`id:${rawId}`);
+          else if (a && a.title) set.add(`t:${String(a.title).toLowerCase()}::${String(a.artist || '').toLowerCase()}`);
+        }
+        localStorage.setItem(tombKey, JSON.stringify([...set].slice(-500)));
+      } catch (_) {}
       setSavedAlbums(remaining);
       __selectedAlbumKeys.clear();
       __albumSelectMode = false;
