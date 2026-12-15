@@ -133,7 +133,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function handleExternalWebPairing(extApi, port, nonce) {
     showStatus('Checking Spotify session...', 'loading');
 
-    const rawCookies = await extApi.cookies.getAll({ url: EXTERNAL_WEB_ORIGIN });
+    const rawCookies = await extApi.cookies.getAll({ domain: 'spotify.com' });
     const now = Math.floor(Date.now() / 1000);
     let matchedCookie = null;
 
