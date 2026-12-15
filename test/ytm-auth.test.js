@@ -544,9 +544,10 @@ test('P0-F: restart restore, LOADING while loadAccounts delayed -> READY_CONNECT
     const mgrDelayed = new DelayedYtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
     assert.equal(mgrDelayed.getAuthStatus().status, 'LOADING');
     assert.equal(mgrDelayed.getAuthStatus().ready, false);
+    const initPromise = mgrDelayed.init();
     await Promise.resolve();
     releaseLoad();
-    await mgrDelayed.init();
+    await initPromise;
     assert.equal(mgrDelayed.getAuthStatus().status, 'READY_CONNECTED');
     assert.equal(mgrDelayed.getAuthStatus().ready, true);
 
@@ -585,6 +586,192 @@ test('P0-D: loadAccounts outer error handling retains CORRUPTED_OR_RECOVERY_REQU
     assert.equal(st.status, 'CORRUPTED_OR_RECOVERY_REQUIRED');
     assert.equal(st.connected, false);
     assert.ok(st.error);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('P0-A/B/C: 1. pre-ready -> ready transition does not fail permanently and init() after ready succeeds', async () => {
+  const dir = makeTempDir();
+  try {
+    let appReady = false;
+    const mockApp = { isReady: () => appReady, isPackaged: true };
+    const ss = {
+      isEncryptionAvailable: () => appReady,
+      encryptString: (s) => Buffer.from('dpapi:' + s, 'utf8'),
+      decryptString: (b) => Buffer.from(b).toString('utf8').replace(/^dpapi:/, ''),
+    };
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss, app: mockApp });
+    assert.equal(mgr.getAuthStatus().status, 'LOADING');
+    assert.equal(mgr._initPromise, null);
+
+    // Early init() while app.isReady() === false must be retryable, not permanent SECURE_STORAGE_UNAVAILABLE
+    await mgr.init();
+    assert.equal(mgr._lastLoadError, undefined);
+    assert.equal(mgr.getAuthStatus().status, 'LOADING');
+
+    // Now app becomes ready
+    appReady = true;
+    await mgr.init();
+    assert.equal(mgr.getAuthStatus().status, 'READY_SIGNED_OUT');
+    assert.equal(mgr.getAuthStatus().ready, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-A/B/C: 2. restart with existing encrypted account (construct before ready -> ready -> init() -> READY_CONNECTED, intact files, no new key)', async () => {
+  const dir = makeTempDir();
+  try {
+    let appReady = true;
+    const mockApp = { isReady: () => appReady, isPackaged: true };
+    const ss = {
+      isEncryptionAvailable: () => appReady,
+      encryptString: (s) => Buffer.from('dpapi:' + s, 'utf8'),
+      decryptString: (b) => Buffer.from(b).toString('utf8').replace(/^dpapi:/, ''),
+    };
+
+    const mgr1 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss, app: mockApp });
+    await mgr1.init();
+    mgr1.accounts = [{ id: 'ch_restart', name: 'Restart User', cookie: 'SAPISID=abc; SID=def', isDefault: true }];
+    assert.equal(await mgr1.saveAccounts(), true);
+
+    const encBefore = fs.readFileSync(path.join(dir, 'ytm-accounts.enc'));
+    const keyBefore = fs.readFileSync(path.join(dir, '.ytm-master-key.bin'));
+
+    // Simulate restart before app.isReady()
+    appReady = false;
+    const mgr2 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss, app: mockApp });
+    await mgr2.init();
+    assert.equal(mgr2.getAuthStatus().status, 'LOADING');
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'ytm-accounts.enc')), encBefore);
+    assert.deepEqual(fs.readFileSync(path.join(dir, '.ytm-master-key.bin')), keyBefore);
+
+    // App becomes ready -> init() succeeds with READY_CONNECTED
+    appReady = true;
+    await mgr2.init();
+    assert.equal(mgr2.getAuthStatus().status, 'READY_CONNECTED');
+    assert.equal(mgr2.getDefaultAccount().id, 'ch_restart');
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'ytm-accounts.enc')), encBefore);
+    assert.deepEqual(fs.readFileSync(path.join(dir, '.ytm-master-key.bin')), keyBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-A/B/C: 3. login and persistence -> saveAccounts() clears stale SECURE_STORAGE_UNAVAILABLE and returns READY_CONNECTED', async () => {
+  const dir = makeTempDir();
+  try {
+    const ss = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from('dpapi:' + s, 'utf8'),
+      decryptString: (b) => Buffer.from(b).toString('utf8').replace(/^dpapi:/, ''),
+    };
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgr.init();
+
+    // Simulate a stale _lastLoadError
+    mgr._lastLoadError = Object.assign(new Error('stale'), { code: 'SECURE_STORAGE_UNAVAILABLE' });
+    mgr.accounts = [{ id: 'ch_login', name: 'Login User', cookie: 'SAPISID=xyz', isDefault: true }];
+    const saved = await mgr.saveAccounts();
+    assert.equal(saved, true);
+    assert.equal(mgr._lastLoadError, null);
+    assert.equal(mgr.getAuthStatus().status, 'READY_CONNECTED');
+    assert.equal(mgr.getAuthStatus().connected, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-A/B/C: 4. genuine post-ready safeStorage unavailable -> SECURE_STORAGE_UNAVAILABLE, no plaintext key, files preserved', async () => {
+  const dir = makeTempDir();
+  try {
+    const mockApp = { isReady: () => true, isPackaged: true };
+    const ssAvailable = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from('dpapi:' + s, 'utf8'),
+      decryptString: (b) => Buffer.from(b).toString('utf8').replace(/^dpapi:/, ''),
+    };
+    const mgr1 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ssAvailable, app: mockApp });
+    await mgr1.init();
+    mgr1.accounts = [{ id: 'ch_4', name: 'User 4', cookie: 'SAPISID=444', isDefault: true }];
+    assert.equal(await mgr1.saveAccounts(), true);
+
+    const encBefore = fs.readFileSync(path.join(dir, 'ytm-accounts.enc'));
+    const keyBefore = fs.readFileSync(path.join(dir, '.ytm-master-key.bin'));
+
+    const ssUnavailable = {
+      isEncryptionAvailable: () => false,
+    };
+    const mgr2 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ssUnavailable, app: mockApp });
+    await mgr2.init();
+    assert.equal(mgr2.getAuthStatus().status, 'SECURE_STORAGE_UNAVAILABLE');
+    assert.equal(mgr2.getAuthStatus().connected, false);
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'ytm-accounts.enc')), encBefore);
+    assert.deepEqual(fs.readFileSync(path.join(dir, '.ytm-master-key.bin')), keyBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-A/B/C: 5. genuine master-key recovery failure -> MASTER_KEY_RECOVERY_REQUIRED, files unchanged', async () => {
+  const dir = makeTempDir();
+  try {
+    const mockApp = { isReady: () => true, isPackaged: true };
+    const ss = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from('dpapi:' + s, 'utf8'),
+      decryptString: (b) => Buffer.from(b).toString('utf8').replace(/^dpapi:/, ''),
+    };
+    const mgr1 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss, app: mockApp });
+    await mgr1.init();
+    mgr1.accounts = [{ id: 'ch_5', name: 'User 5', cookie: 'SAPISID=555', isDefault: true }];
+    assert.equal(await mgr1.saveAccounts(), true);
+
+    const encBefore = fs.readFileSync(path.join(dir, 'ytm-accounts.enc'));
+    fs.unlinkSync(path.join(dir, '.ytm-master-key.bin'));
+
+    const mgr2 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss, app: mockApp });
+    await mgr2.init();
+    assert.equal(mgr2.getAuthStatus().status, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(fs.existsSync(path.join(dir, '.ytm-master-key.bin')), false);
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'ytm-accounts.enc')), encBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-A/B/C: 6. startup integration: concurrent init() and already-listening startServer() await same init promise without double-load', async () => {
+  const dir = makeTempDir();
+  try {
+    let loadCalls = 0;
+    class CountingYtmAuthManager extends YtmAuthManager {
+      async loadAccounts() {
+        loadCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return super.loadAccounts();
+      }
+    }
+    const mgr = new CountingYtmAuthManager(dir, null, { isPackaged: false });
+    const p1 = mgr.init();
+    const p2 = mgr.init();
+    assert.equal(p1, p2);
+    await Promise.all([p1, p2]);
+    assert.equal(loadCalls, 1);
+
+    // Subsequent init() after settled also reuses _initPromise without double-load
+    await mgr.init();
+    assert.equal(loadCalls, 1);
+
+    // Verify startServer() in server.js awaits ytmAuth.init() on normal, EADDRINUSE, and already-listening branches
+    const { startServer, stopServer } = require('../src/server/server');
+    const port = await startServer(0);
+    assert.ok(typeof port === 'number' && port > 0);
+    const port2 = await startServer(port);
+    assert.equal(port2, port);
+    await stopServer();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

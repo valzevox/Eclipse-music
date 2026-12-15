@@ -17,9 +17,10 @@ class YtmAuthManager {
     this.dataDir = dataDir;
     this.vaultProvider = vaultProvider || (typeof globalThis.__eclipseHardwareVault === 'function' ? globalThis.__eclipseHardwareVault('ytm_master_key') : (typeof globalThis.__murielVault === 'function' ? globalThis.__murielVault('ytm_master_key') : null));
     this._safeStorage = options.safeStorage !== undefined ? options.safeStorage : electronSafeStorage;
+    this._app = options.app !== undefined ? options.app : electronApp;
     this.isPackaged = typeof options.isPackaged === 'boolean'
       ? options.isPackaged
-      : !!(electronApp && electronApp.isPackaged);
+      : !!(this._app && this._app.isPackaged);
     this.storagePath = path.join(dataDir, 'ytm-accounts.json');
     this.encStoragePath = path.join(dataDir, 'ytm-accounts.enc');
     this.masterKeyPath = path.join(dataDir, '.ytm-master-key.bin');
@@ -34,9 +35,7 @@ class YtmAuthManager {
     this._clock = typeof options.clock === 'function' ? options.clock : () => Date.now();
     this._sleep = typeof options.sleep === 'function' ? options.sleep : (ms) => new Promise(r => setTimeout(r, ms));
     this._initSettled = false;
-    this._initPromise = Promise.resolve()
-      .then(() => this.loadAccounts())
-      .finally(() => { this._initSettled = true; });
+    this._initPromise = null;
   }
 
   getAuthStatus() {
@@ -93,7 +92,26 @@ class YtmAuthManager {
     return this.epoch;
   }
 
-  async init() {
+  _isAppPreReady() {
+    return !!(this._app && typeof this._app.isReady === 'function' && !this._app.isReady());
+  }
+
+  init() {
+    if (this._initPromise) {
+      return this._initPromise;
+    }
+    const wasPreReady = this._isAppPreReady();
+    this._initSettled = false;
+    this._initPromise = Promise.resolve()
+      .then(() => this.loadAccounts())
+      .finally(() => {
+        if (wasPreReady || this._isAppPreReady()) {
+          this._initPromise = null;
+          this._initSettled = false;
+        } else {
+          this._initSettled = true;
+        }
+      });
     return this._initPromise;
   }
 
@@ -311,6 +329,9 @@ class YtmAuthManager {
   }
 
   async loadAccounts() {
+    if (this._isAppPreReady()) {
+      return this.accounts;
+    }
     this._lastLoadError = null;
     try {
       // 1. Try reading encrypted storage first
@@ -412,6 +433,7 @@ class YtmAuthManager {
       if (fs.existsSync(this.storagePath)) {
         try { fs.unlinkSync(this.storagePath); } catch (_) {}
       }
+      this._lastLoadError = null;
       return true;
     } catch (e) {
       this._lastSaveError = e;
