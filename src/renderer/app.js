@@ -5073,7 +5073,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     let attempts = 0;
     while (attempts < state.queue.length) {
       if (nextIdx >= state.queue.length) {
-        if (state.myWaveActive && typeof extendMyWaveQueue === 'function') {
+        const overrideRepeatAndExt = window.EclipseSleepTimer && window.EclipseSleepTimer.shouldOverrideRepeatAndQueueExtension(state.sleepTimer);
+        if (!overrideRepeatAndExt && state.myWaveActive && typeof extendMyWaveQueue === 'function') {
           extendMyWaveQueue().then(added => {
             if (added && state.queueIndex + 1 < state.queue.length) {
               playNext();
@@ -5081,10 +5082,10 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           });
           return;
         }
-        if (state.repeatMode === 'all') {
+        if (!overrideRepeatAndExt && state.repeatMode === 'all') {
           nextIdx = 0;
         } else {
-          // repeatMode === 'off' (or 'one' ended without loop)
+          // repeatMode === 'off' (or 'one' ended without loop, or sleep timer end_of_queue)
           pauseSmooth();
           return;
         }
@@ -5682,18 +5683,28 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     el.nativeAudio.addEventListener('ended', () => {
       clearPlaybackStallTimer();
-      const bypassAutoMix = window.EclipseRepeatController
+      const isAtQueueEnd = state.queueIndex + 1 >= state.queue.length;
+      const sleepBlocksAutoMix = window.EclipseSleepTimer
+        ? window.EclipseSleepTimer.shouldBlockAutoMix(state.sleepTimer, { isAtQueueEnd })
+        : false;
+      const bypassAutoMix = (window.EclipseRepeatController
         ? window.EclipseRepeatController.shouldBypassAutoMix({
             repeatMode: state.repeatMode,
             repeatNRemaining: state.repeatNRemaining
           })
-        : false;
+        : false) || sleepBlocksAutoMix;
       if (window._autoMixHandlingEnd && !bypassAutoMix) return;
       updatePlayPauseButton(false, false);
-      if (state.sleepTimer && state.sleepTimer.mode === 'end') {
-        state.sleepTimer = null;
+      if (window.EclipseSleepTimer && state.sleepTimer) {
+        const sleepResult = window.EclipseSleepTimer.onTrackEnded(state.sleepTimer, {
+          isManualSkip: false,
+          isAtQueueEnd
+        });
+        state.sleepTimer = sleepResult.timer;
         updateSleepTimerUI();
-        return;
+        if (sleepResult.shouldStop) {
+          return;
+        }
       }
       if (audioEngine) {
         if (audioEngine.suspendAudioContextDebounced) audioEngine.suspendAudioContextDebounced(5000);
@@ -5849,7 +5860,10 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
       const X = parseInt(localStorage.getItem('eclipse_crossfade') || '0', 10);
       const autoMixActive = !!(window.autoMixDjInstance && window.autoMixDjInstance.enabled);
-      if (X > 0 && !autoMixActive && !window._autoMixHandlingEnd && !crossfadeTriggered && !state.isRepeat && dur > Math.max(X * 3, 30) && (!hlsInstance || dur >= (state.currentTrack?.duration || 0) * 0.9) && cur >= dur - X && (!audioEngine || !audioEngine.isLiveStream(el.nativeAudio))) {
+      const sleepBlocksAutoMix = window.EclipseSleepTimer
+        ? window.EclipseSleepTimer.shouldBlockAutoMix(state.sleepTimer, { isAtQueueEnd: state.queueIndex + 1 >= state.queue.length })
+        : false;
+      if (X > 0 && !autoMixActive && !window._autoMixHandlingEnd && !crossfadeTriggered && !state.isRepeat && !sleepBlocksAutoMix && dur > Math.max(X * 3, 30) && (!hlsInstance || dur >= (state.currentTrack?.duration || 0) * 0.9) && cur >= dur - X && (!audioEngine || !audioEngine.isLiveStream(el.nativeAudio))) {
         crossfadeTriggered = true;
         crossfadeFadeInPending = true;
         if (audioEngine) audioEngine.fadeOut(X / 2);
@@ -8848,80 +8862,86 @@ function bindCoverHoldZoom(wrapEl) {
 
   let sleepTimerInterval = null;
 
-  function syncSleepTimerButtons(value) {
+  function syncSleepTimerButtons() {
     if (!el.sleepTimerStatus) return;
     const panel = el.sleepTimerStatus.closest('.audio-panel');
     if (!panel) return;
+    const timer = state.sleepTimer;
     panel.querySelectorAll('[data-sleep-minutes]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.sleepMinutes === value);
+      const active = Boolean(timer && timer.mode === 'minutes' && String(timer.minutes) === btn.dataset.sleepMinutes);
+      btn.classList.toggle('active', active);
+    });
+    panel.querySelectorAll('[data-sleep-songs]').forEach((btn) => {
+      const val = btn.dataset.sleepSongs;
+      const active = Boolean(
+        timer && (
+          (val === 'end' && timer.mode === 'end') ||
+          (val === 'end_of_queue' && timer.mode === 'end_of_queue') ||
+          (timer.mode === 'songs' && String(timer.total) === val)
+        )
+      );
+      btn.classList.toggle('active', active);
+    });
+    const fadeSec = window.EclipseSleepTimer ? window.EclipseSleepTimer.getPersistedFadeSeconds() : 5;
+    panel.querySelectorAll('[data-sleep-fade]').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.sleepFade) === fadeSec);
     });
   }
 
   function updateSleepTimerUI() {
     if (!el.sleepTimerStatus) return;
-    if (!state.sleepTimer) {
+    const timer = state.sleepTimer;
+    const add5Btn = document.getElementById('sleep-add-5min');
+    const turnOffBtn = document.getElementById('sleep-turn-off');
+
+    if (!timer) {
       el.sleepTimerStatus.textContent = 'Off';
       el.sleepTimerStatus.classList.remove('active');
-      syncSleepTimerButtons(null);
+      if (add5Btn) add5Btn.style.display = 'none';
+      if (turnOffBtn) turnOffBtn.style.display = 'none';
+      syncSleepTimerButtons();
       return;
     }
+
     el.sleepTimerStatus.classList.add('active');
-    if (state.sleepTimer.mode === 'end') {
-      el.sleepTimerStatus.textContent = 'End of track';
-      syncSleepTimerButtons('end');
-      return;
+    if (turnOffBtn) turnOffBtn.style.display = '';
+    if (add5Btn) {
+      const isTime = window.EclipseSleepTimer ? window.EclipseSleepTimer.isTimeBased(timer) : (timer.mode === 'minutes' || timer.mode === 'clock');
+      add5Btn.style.display = isTime ? '' : 'none';
     }
-    syncSleepTimerButtons(String(state.sleepTimer.minutes));
-    const left = Math.max(0, state.sleepTimer.endsAt - Date.now());
-    const mins = Math.floor(left / 60000);
-    const secs = Math.floor((left % 60000) / 1000);
-    el.sleepTimerStatus.textContent = `${mins}:${String(secs).padStart(2, '0')}`;
+    el.sleepTimerStatus.textContent = window.EclipseSleepTimer
+      ? window.EclipseSleepTimer.formatStatus(timer)
+      : 'Active';
+    syncSleepTimerButtons();
   }
 
   function fadeOutAndPause() {
-    const from = state.isMuted ? 0 : state.volume;
-    if (!from || !audioEngine || !audioEngine.setVolume) {
+    const fadeSec = window.EclipseSleepTimer ? window.EclipseSleepTimer.getPersistedFadeSeconds() : 5;
+    if (fadeSec <= 0 || !audioEngine || typeof audioEngine.startSleepCosineFade !== 'function') {
+      if (audioEngine && typeof audioEngine.cancelSleepFade === 'function') {
+        audioEngine.cancelSleepFade();
+      }
       pauseSmooth();
       return;
     }
-    const started = Date.now();
-    const step = () => {
-      const p = Math.min(1, (Date.now() - started) / 4000);
-      const k = Math.max(0, 1 - p);
-      audioEngine.setVolume(Math.round(from * k), state.isMuted);
-      if (k < 1) {
-        requestAnimationFrame(step);
-        return;
+    audioEngine.startSleepCosineFade(fadeSec * 1000, 800).then(() => {
+      if (el.nativeAudio && !el.nativeAudio.paused) {
+        pauseSmooth();
       }
-      pauseSmooth();
-      audioEngine.setVolume(state.volume, state.isMuted);
-    };
-    step();
+    });
   }
 
-  function setSleepTimer(value) {
+  function startSleepInterval() {
     if (sleepTimerInterval) {
       clearInterval(sleepTimerInterval);
       sleepTimerInterval = null;
     }
-    if (value === 'off') {
-      state.sleepTimer = null;
-      updateSleepTimerUI();
-      return;
-    }
-    if (value === 'end') {
-      state.sleepTimer = { mode: 'end' };
-      updateSleepTimerUI();
-      showToast('Sleep timer: end of track');
-      return;
-    }
-    const minutes = Number(value);
-    if (!Number.isFinite(minutes) || minutes <= 0) return;
-    state.sleepTimer = { mode: 'minutes', minutes, endsAt: Date.now() + minutes * 60000 };
-    updateSleepTimerUI();
-    showToast(`Sleep timer: ${minutes} min`);
     sleepTimerInterval = setInterval(() => {
-      if (!state.sleepTimer || state.sleepTimer.mode !== 'minutes') return;
+      if (!state.sleepTimer || !(window.EclipseSleepTimer && window.EclipseSleepTimer.isTimeBased(state.sleepTimer))) {
+        clearInterval(sleepTimerInterval);
+        sleepTimerInterval = null;
+        return;
+      }
       if (state.sleepTimer.endsAt > Date.now()) {
         updateSleepTimerUI();
         return;
@@ -8934,12 +8954,104 @@ function bindCoverHoldZoom(wrapEl) {
     }, 1000);
   }
 
+  function setSleepTimer(value, kind = 'auto') {
+    if (sleepTimerInterval) {
+      clearInterval(sleepTimerInterval);
+      sleepTimerInterval = null;
+    }
+    if (audioEngine && typeof audioEngine.cancelSleepFade === 'function') {
+      audioEngine.cancelSleepFade();
+    }
+    if (value === 'off') {
+      state.sleepTimer = null;
+      updateSleepTimerUI();
+      return;
+    }
+    if (!window.EclipseSleepTimer) return;
+
+    if (value === 'end' || (kind === 'songs' && value === 'end')) {
+      state.sleepTimer = window.EclipseSleepTimer.createEndOfTrackTimer();
+      updateSleepTimerUI();
+      showToast('Sleep timer: end of track');
+      return;
+    }
+    if (value === 'end_of_queue' || (kind === 'songs' && value === 'end_of_queue')) {
+      state.sleepTimer = window.EclipseSleepTimer.createEndOfQueueTimer();
+      updateSleepTimerUI();
+      showToast('Sleep timer: end of queue');
+      return;
+    }
+    if (kind === 'songs') {
+      const timer = window.EclipseSleepTimer.createSongsTimer(value);
+      if (!timer) return;
+      state.sleepTimer = timer;
+      updateSleepTimerUI();
+      showToast(`Sleep timer: ${timer.total} ${timer.total === 1 ? 'song' : 'songs'}`);
+      return;
+    }
+    if (kind === 'clock') {
+      const timer = window.EclipseSleepTimer.createClockTimer(value);
+      if (!timer) return;
+      state.sleepTimer = timer;
+      updateSleepTimerUI();
+      showToast(`Sleep timer: at ${timer.clock}`);
+      startSleepInterval();
+      return;
+    }
+    const timer = window.EclipseSleepTimer.createMinutesTimer(value);
+    if (!timer) return;
+    state.sleepTimer = timer;
+    updateSleepTimerUI();
+    showToast(`Sleep timer: ${timer.minutes} min`);
+    startSleepInterval();
+  }
+
   if (el.sleepTimerStatus) {
     const sleepPanel = el.sleepTimerStatus.closest('.audio-panel');
     if (sleepPanel) {
       sleepPanel.querySelectorAll('[data-sleep-minutes]').forEach((btn) => {
-        btn.addEventListener('click', () => setSleepTimer(btn.dataset.sleepMinutes));
+        btn.addEventListener('click', () => setSleepTimer(btn.dataset.sleepMinutes, 'minutes'));
       });
+      sleepPanel.querySelectorAll('[data-sleep-songs]').forEach((btn) => {
+        btn.addEventListener('click', () => setSleepTimer(btn.dataset.sleepSongs, 'songs'));
+      });
+      sleepPanel.querySelectorAll('[data-sleep-fade]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (window.EclipseSleepTimer) {
+            window.EclipseSleepTimer.setPersistedFadeSeconds(btn.dataset.sleepFade);
+          }
+          syncSleepTimerButtons();
+        });
+      });
+      const add5Btn = document.getElementById('sleep-add-5min');
+      if (add5Btn) {
+        add5Btn.addEventListener('click', () => {
+          if (!state.sleepTimer || !window.EclipseSleepTimer) return;
+          state.sleepTimer = window.EclipseSleepTimer.extendTimerMinutes(state.sleepTimer, 5);
+          updateSleepTimerUI();
+          showToast('Sleep timer: +5 min');
+        });
+      }
+      const turnOffBtn = document.getElementById('sleep-turn-off');
+      if (turnOffBtn) {
+        turnOffBtn.addEventListener('click', () => setSleepTimer('off'));
+      }
+      const customMinBtn = document.getElementById('sleep-custom-minutes-btn');
+      const customMinInput = document.getElementById('sleep-custom-minutes');
+      if (customMinBtn && customMinInput) {
+        customMinBtn.addEventListener('click', () => setSleepTimer(customMinInput.value, 'minutes'));
+      }
+      const clockBtn = document.getElementById('sleep-clock-btn');
+      const clockInput = document.getElementById('sleep-clock-time');
+      if (clockBtn && clockInput) {
+        clockBtn.addEventListener('click', () => setSleepTimer(clockInput.value, 'clock'));
+      }
+      const customSongsBtn = document.getElementById('sleep-custom-songs-btn');
+      const customSongsInput = document.getElementById('sleep-custom-songs');
+      if (customSongsBtn && customSongsInput) {
+        customSongsBtn.addEventListener('click', () => setSleepTimer(customSongsInput.value, 'songs'));
+      }
+      syncSleepTimerButtons();
     }
   }
 

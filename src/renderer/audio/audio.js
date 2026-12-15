@@ -621,10 +621,11 @@
         this._sleepTailTimer = null;
       }
 
-      if (!this.sleepFadeGain) {
+      if (!this.sleepFadeGain || durationMs <= 0) {
         if (this._attachedElement) {
           try { this._attachedElement.pause(); } catch (_) {}
         }
+        this.cancelSleepFade();
         return Promise.resolve(true);
       }
 
@@ -670,6 +671,24 @@
           }
         }, stepInterval);
       });
+    }
+
+    cancelSleepFade() {
+      if (this._sleepFadeTimer) {
+        clearInterval(this._sleepFadeTimer);
+        this._sleepFadeTimer = null;
+      }
+      if (this._sleepTailTimer) {
+        clearTimeout(this._sleepTailTimer);
+        this._sleepTailTimer = null;
+      }
+      if (this.sleepFadeGain && this.sleepFadeGain.gain) {
+        if (this.ctx && this.sleepFadeGain.gain.setValueAtTime) {
+          this.sleepFadeGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+        } else {
+          this.sleepFadeGain.gain.value = 1.0;
+        }
+      }
     }
 
     setEq(eq) {
