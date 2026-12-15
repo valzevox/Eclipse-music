@@ -1438,43 +1438,96 @@ const linkImportProgressLabel = document.getElementById('link-import-progress-la
 const linkImportWavyContainer = document.getElementById('link-import-wavy-container');
 const linkImportBtnText = document.getElementById('link-import-btn-text');
 
+let googleAuthErrorState = null;
+
 async function checkGoogleAuthStatus(attempt = 0) {
+  let isLoading = false;
+  googleAuthErrorState = null;
   try {
     if (window.electronAPI && window.electronAPI.googleAuthStatus) {
       const res = await window.electronAPI.googleAuthStatus();
-      if (res && res.status === 'LOADING' && attempt < 10) {
-        const delayMs = Math.min(250 * Math.pow(1.5, attempt), 2000);
-        setTimeout(() => checkGoogleAuthStatus(attempt + 1), delayMs);
+      if (res && res.status === 'LOADING') {
+        isLoading = true;
+        updateGoogleAuthUI({ loading: true });
+        if (attempt < 10) {
+          const delayMs = Math.min(250 * Math.pow(1.5, attempt), 2000);
+          setTimeout(() => checkGoogleAuthStatus(attempt + 1), delayMs);
+        }
         return;
       }
-      googleConnected = !!(res && res.loggedIn);
+      if (
+        res &&
+        (res.status === 'SECURE_STORAGE_UNAVAILABLE' ||
+          res.status === 'MASTER_KEY_RECOVERY_REQUIRED' ||
+          res.status === 'CORRUPTED_OR_RECOVERY_REQUIRED')
+      ) {
+        googleConnected = false;
+        googleAuthErrorState = {
+          code: res.code || res.status,
+          error: res.error || res.status
+        };
+        updateGoogleAuthUI({ loading: false, errorState: googleAuthErrorState });
+        return;
+      }
+      googleConnected = !!(res && (res.status === 'READY_CONNECTED' || res.loggedIn || res.ytmConnected));
+      if (googleConnected) {
+        const acct = res.account || res.ytmAccount;
+        if (acct && acct.id && typeof activeYtmAccountId !== 'undefined') {
+          activeYtmAccountId = String(acct.id);
+        }
+        updateGoogleAuthUI({ loading: false });
+        if (!window.__eclipseAutoSyncedYtmAccounts) {
+          window.__eclipseAutoSyncedYtmAccounts = new Set();
+        }
+        const syncKey = (acct && acct.id) ? String(acct.id) : (typeof activeYtmAccountId !== 'undefined' ? activeYtmAccountId : '__default__');
+        if (!window.__eclipseAutoSyncedYtmAccounts.has(syncKey) && !window.__eclipseAutoSyncing) {
+          window.__eclipseAutoSyncing = true;
+          setTimeout(async () => {
+            try {
+              if (typeof autoSyncYtmLibraryOnLogin === 'function') {
+                await autoSyncYtmLibraryOnLogin(acct || null, { trigger: 'background' });
+                window.__eclipseAutoSyncedYtmAccounts.add(syncKey);
+                window.__eclipseAutoSyncedAlbums = true;
+              }
+            } catch (err) {
+              console.warn('[auto-sync] error:', err);
+            } finally {
+              window.__eclipseAutoSyncing = false;
+            }
+          }, 1500);
+        }
+        return;
+      }
     } else {
       googleConnected = false;
     }
   } catch (e) {
     googleConnected = false;
   }
-  updateGoogleAuthUI();
-  if (googleConnected && typeof getSavedAlbums === 'function' && getSavedAlbums().length === 0 && !window.__eclipseAutoSyncedAlbums && !window.__eclipseAutoSyncing) {
-    window.__eclipseAutoSyncing = true;
-    setTimeout(async () => {
-      try {
-        if (typeof autoSyncYtmLibraryOnLogin === 'function') {
-          await autoSyncYtmLibraryOnLogin(null, { trigger: 'background' });
-          window.__eclipseAutoSyncedAlbums = true;
-        }
-      } catch (err) {
-        console.warn('[auto-sync] error:', err);
-      } finally {
-        window.__eclipseAutoSyncing = false;
-      }
-    }, 1500);
+  if (!isLoading) {
+    updateGoogleAuthUI({ loading: false });
   }
 }
 
-function updateGoogleAuthUI() {
+function updateGoogleAuthUI(opts = {}) {
+  const isLoading = !!(opts && opts.loading);
+  const errorState = (opts && opts.errorState) || googleAuthErrorState;
+  const errorLabel = errorState
+    ? (errorState.code === 'SECURE_STORAGE_UNAVAILABLE'
+        ? 'Secure storage unavailable'
+        : (errorState.code === 'MASTER_KEY_RECOVERY_REQUIRED' || errorState.code === 'CORRUPTED_OR_RECOVERY_REQUIRED')
+          ? 'Account recovery required'
+          : (errorState.error || errorState.code))
+    : null;
+
   if (googleLoginStatus) {
-    if (googleConnected) {
+    if (isLoading) {
+      googleLoginStatus.textContent = typeof t === 'function' ? t('Checking...') : 'Checking...';
+      googleLoginStatus.style.color = 'var(--md-sys-color-outline)';
+    } else if (errorLabel) {
+      googleLoginStatus.textContent = errorLabel;
+      googleLoginStatus.style.color = '#ef5350';
+    } else if (googleConnected) {
       const lbl = typeof t === 'function' ? t('Connected') : 'Connected';
       googleLoginStatus.textContent = (lbl === 'Connected' || !lbl) ? 'Đã kết nối' : lbl;
       googleLoginStatus.style.color = '#4caf50';
@@ -1485,7 +1538,13 @@ function updateGoogleAuthUI() {
     }
   }
   if (settingsYtmAccountStatus) {
-    if (googleConnected) {
+    if (isLoading) {
+      settingsYtmAccountStatus.textContent = typeof t === 'function' ? t('Checking...') : 'Checking...';
+      settingsYtmAccountStatus.style.color = 'var(--md-sys-color-outline)';
+    } else if (errorLabel) {
+      settingsYtmAccountStatus.textContent = errorLabel;
+      settingsYtmAccountStatus.style.color = '#ef5350';
+    } else if (googleConnected) {
       settingsYtmAccountStatus.textContent = typeof t === 'function' ? t('Connected') : 'Connected';
       settingsYtmAccountStatus.style.color = '#4caf50';
     } else {
@@ -1501,8 +1560,16 @@ function updateGoogleAuthUI() {
   const btnInappYtmSignin = document.getElementById('btn-inapp-ytm-signin');
   const btnInappYtmLogout = document.getElementById('btn-inapp-ytm-logout');
   if (inappYtmStatus) {
-    inappYtmStatus.textContent = googleConnected ? (typeof t === 'function' ? t('Connected') : 'Connected') : (typeof t === 'function' ? t('Not connected') : 'Not connected');
-    inappYtmStatus.style.color = googleConnected ? '#4caf50' : 'var(--md-sys-color-outline)';
+    if (isLoading) {
+      inappYtmStatus.textContent = typeof t === 'function' ? t('Checking...') : 'Checking...';
+      inappYtmStatus.style.color = 'var(--md-sys-color-outline)';
+    } else if (errorLabel) {
+      inappYtmStatus.textContent = errorLabel;
+      inappYtmStatus.style.color = '#ef5350';
+    } else {
+      inappYtmStatus.textContent = googleConnected ? (typeof t === 'function' ? t('Connected') : 'Connected') : (typeof t === 'function' ? t('Not connected') : 'Not connected');
+      inappYtmStatus.style.color = googleConnected ? '#4caf50' : 'var(--md-sys-color-outline)';
+    }
   }
   if (btnInappYtmSignin) {
     btnInappYtmSignin.textContent = googleConnected ? 'Switch Account' : 'Sign in with Google';
@@ -3665,4 +3732,12 @@ if (linkImportUrl) {
       handleLinkImportAction();
     }
   });
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => checkGoogleAuthStatus(), { once: true });
+  } else {
+    setTimeout(() => checkGoogleAuthStatus(), 0);
+  }
 }

@@ -364,6 +364,15 @@ function runGUI() {
     }
   });
 
+  ipcMain.handle('library-db:replace-all-albums', async (event, { albums } = {}) => {
+    try {
+      getLibraryDb().replaceAllSavedAlbums(albums);
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('library-db:delete-album', async (event, { id, accountId = 'default', entityType = 'Album' } = {}) => {
     try {
       getLibraryDb().deleteAlbum(id, accountId, entityType);
@@ -385,6 +394,15 @@ function runGUI() {
   ipcMain.handle('library-db:replace-playlists', async (event, { playlists, accountId = 'default' } = {}) => {
     try {
       getLibraryDb().replacePlaylists(accountId, playlists);
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('library-db:replace-all-playlists', async (event, { playlists } = {}) => {
+    try {
+      getLibraryDb().replaceAllPlaylists(playlists);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
@@ -2573,30 +2591,62 @@ ipcMain.on('window-minimize', () => {
             hasRefreshToken: !!(auth && typeof auth.refreshToken === 'string' && auth.refreshToken.trim())
           };
 
-          // YouTube Music authentication status is strictly verified via backend active account
-          // Never rely on unverified raw cookies or Google Data OAuth refresh tokens!
+          // YouTube Music authentication status is strictly verified via backend /api/ytm/auth-status
+          // Never rely on unverified raw cookies or Google Data OAuth refresh tokens, and never
+          // collapse storage/recovery errors into READY_SIGNED_OUT.
           let ytmConnected = false;
           let ytmAccount = null;
+          let status = 'READY_SIGNED_OUT';
+          let code = null;
+          let error = null;
+          let authStatus = null;
 
           if (serverPort) {
             try {
-              const sRes = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/accounts`, { signal: AbortSignal.timeout(3000) });
-              if (sRes.ok) {
-                const sData = await sRes.json();
-                if (sData && sData.activeAccount && sData.activeAccount.id && sData.activeAccount.id !== 'unknown') {
+              const aRes = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/auth-status`, { signal: AbortSignal.timeout(3000) });
+              if (aRes.ok) {
+                authStatus = await aRes.json();
+                if (authStatus && typeof authStatus.status === 'string') {
+                  status = authStatus.status;
+                }
+                code = (authStatus && authStatus.code) ? authStatus.code : null;
+                error = (authStatus && authStatus.error) ? authStatus.error : null;
+
+                if (status === 'READY_CONNECTED') {
                   ytmConnected = true;
-                  ytmAccount = sData.activeAccount;
-                  // If backend has verified active account, clear stale logout flag
-                  try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
+                  try {
+                    const sRes = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/accounts`, { signal: AbortSignal.timeout(3000) });
+                    if (sRes.ok) {
+                      const sData = await sRes.json();
+                      if (sData && sData.activeAccount && sData.activeAccount.id && sData.activeAccount.id !== 'unknown') {
+                        ytmAccount = sData.activeAccount;
+                        // If backend has verified active account, clear stale logout flag
+                        try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
+                      }
+                    }
+                  } catch (_) {}
+                } else if (
+                  status === 'LOADING' ||
+                  status === 'SECURE_STORAGE_UNAVAILABLE' ||
+                  status === 'MASTER_KEY_RECOVERY_REQUIRED' ||
+                  status === 'CORRUPTED_OR_RECOVERY_REQUIRED'
+                ) {
+                  ytmConnected = false;
+                  ytmAccount = null;
                 }
               }
             } catch (_) {
-              // If backend check threw network error, respect logout flag if present
+              // If backend check threw network error, respect logout flag if present; otherwise LOADING so renderer retries
               if (fs.existsSync(YT_LOGOUT_FLAG)) {
                 ytmConnected = false;
                 ytmAccount = null;
+                status = 'READY_SIGNED_OUT';
+              } else {
+                status = 'LOADING';
               }
             }
+          } else if (!fs.existsSync(YT_LOGOUT_FLAG)) {
+            status = 'LOADING';
           }
 
           // loggedIn is an alias of ytmConnected for backward compatibility
@@ -2604,6 +2654,11 @@ ipcMain.on('window-minimize', () => {
             loggedIn: ytmConnected,
             ytmConnected,
             ytmAccount,
+            account: ytmAccount,
+            status,
+            code,
+            error,
+            authStatus,
             googleDataOAuth
           };
         } catch (e) {
@@ -2611,6 +2666,11 @@ ipcMain.on('window-minimize', () => {
             loggedIn: false,
             ytmConnected: false,
             ytmAccount: null,
+            account: null,
+            status: 'READY_SIGNED_OUT',
+            code: null,
+            error: null,
+            authStatus: null,
             googleDataOAuth: { hasRefreshToken: false }
           };
         }

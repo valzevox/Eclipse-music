@@ -437,3 +437,25 @@ test('P0-F: google-auth-status surfaces LOADING and recovery states without fals
   assert.equal(recoveryStatus.status, 'MASTER_KEY_RECOVERY_REQUIRED');
   assert.equal(recoveryStatus.connected, false);
 });
+
+
+test('P0-D: google-auth-status IPC and import.js startup auto-sync invariants', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.js'), 'utf8');
+  assert.match(mainSrc, /\/api\/ytm\/auth-status/);
+  assert.match(mainSrc, /SECURE_STORAGE_UNAVAILABLE/);
+  assert.match(mainSrc, /MASTER_KEY_RECOVERY_REQUIRED/);
+  assert.match(mainSrc, /CORRUPTED_OR_RECOVERY_REQUIRED/);
+
+  const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'server.js'), 'utf8');
+  const startServerIdx = serverSrc.indexOf('function startServer(');
+  assert.ok(startServerIdx >= 0);
+  const startServerSlice = serverSrc.slice(startServerIdx, startServerIdx + 600);
+  assert.match(startServerSlice, /if\s*\(server\.listening\)[\s\S]*ytmAuth\.init\(\)/);
+
+  const importSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'import.js'), 'utf8');
+  assert.match(importSrc, /__eclipseAutoSyncedYtmAccounts/);
+  assert.doesNotMatch(importSrc, /getSavedAlbums\(\)\.length === 0 && !window\.__eclipseAutoSyncedAlbums/);
+  assert.match(importSrc, /DOMContentLoaded[\s\S]*checkGoogleAuthStatus\(\)/);
+});

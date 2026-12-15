@@ -364,7 +364,10 @@ class YtmAuthManager {
         }
       }
     } catch (e) {
-      logger.log('warn', `ytm-auth: Failed to load accounts: ${e.message}`);
+      const wrappedErr = e instanceof Error ? e : new Error(String(e || 'Failed to load accounts'));
+      if (!wrappedErr.code) wrappedErr.code = 'CORRUPTED_OR_RECOVERY_REQUIRED';
+      this._lastLoadError = wrappedErr;
+      logger.log('warn', `ytm-auth: Failed to load accounts: ${wrappedErr.message}`);
       this.accounts = [];
     }
     return this.accounts;

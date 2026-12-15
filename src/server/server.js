@@ -13401,7 +13401,15 @@ function startServer(port = PORT, options = {}) {
   }
   if (server.listening) {
     const address = server.address();
-    return Promise.resolve(address && typeof address === 'object' ? address.port : port);
+    const listeningPort = address && typeof address === 'object' ? address.port : port;
+    return (async () => {
+      try {
+        if (typeof ytmAuth.init === 'function') {
+          await ytmAuth.init();
+        }
+      } catch (_) {}
+      return listeningPort;
+    })();
   }
   return new Promise((resolve, reject) => {
     const finalizeStart = async (p, isFallback) => {

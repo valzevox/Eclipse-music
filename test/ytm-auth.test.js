@@ -572,3 +572,20 @@ test('P0-F: restart restore, LOADING while loadAccounts delayed -> READY_CONNECT
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('P0-D: loadAccounts outer error handling retains CORRUPTED_OR_RECOVERY_REQUIRED state', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytm-p0d-outer-'));
+  try {
+    // Write invalid JSON to legacy storagePath to trigger outer catch in loadAccounts()
+    fs.writeFileSync(path.join(dir, 'ytm-accounts.json'), '{not-valid-json', 'utf8');
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: false });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'CORRUPTED_OR_RECOVERY_REQUIRED');
+    assert.equal(st.connected, false);
+    assert.ok(st.error);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
