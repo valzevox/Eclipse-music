@@ -13542,3 +13542,188 @@ body:not(.perf) #view-album.active :is(.album-side, #album-tracks-list .track-ro
   flex-direction: column;
   gap: 2px;
 }
+
+
+/* ===== Christmas / Holiday Theme ===== */
+#holiday-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+#holiday-bg .holiday-sky {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 80% at 50% 0%, rgba(56, 108, 178, 0.24), rgba(14, 24, 44, 0.14) 55%, transparent 100%);
+}
+
+body.theme-light #holiday-bg .holiday-sky {
+  background: radial-gradient(120% 80% at 50% 0%, rgba(125, 175, 235, 0.22), rgba(205, 224, 248, 0.12) 60%, transparent 100%);
+}
+
+#holiday-bg .holiday-hills {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 36vh;
+  min-height: 180px;
+  max-height: 360px;
+}
+
+#holiday-bg .holiday-hills .far {
+  fill: rgba(24, 46, 74, 0.42);
+}
+
+#holiday-bg .holiday-hills .near {
+  fill: rgba(226, 238, 252, 0.18);
+}
+
+body.theme-light #holiday-bg .holiday-hills .far {
+  fill: rgba(154, 186, 224, 0.36);
+}
+
+body.theme-light #holiday-bg .holiday-hills .near {
+  fill: rgba(255, 255, 255, 0.52);
+}
+
+#holiday-bg .holiday-snow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+#holiday-bg .holiday-lights {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 32px;
+  opacity: 0.9;
+}
+
+#holiday-bg .holiday-bulb {
+  animation: holidayTwinkle 2.8s ease-in-out infinite;
+}
+
+#holiday-bg .holiday-bulb.b1 { animation-delay: 0.9s; }
+#holiday-bg .holiday-bulb.b2 { animation-delay: 1.8s; }
+
+#holiday-bg.still .holiday-bulb {
+  animation: none;
+}
+
+@keyframes holidayTwinkle {
+  0%, 100% { opacity: 0.95; }
+  50% { opacity: 0.48; }
+}
+
+.holiday-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.holiday-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.holiday-card.active {
+  border-color: var(--md-sys-color-primary, #b69df8);
+  background: rgba(182, 157, 248, 0.12);
+}
+
+.holiday-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.holiday-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.holiday-card-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.holiday-card-desc {
+  font-size: 12px;
+  opacity: 0.72;
+}
+
+.holiday-card-pill {
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 0.18s ease;
+}
+
+.holiday-card-pill::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.18s ease;
+}
+
+.holiday-card.active .holiday-card-pill {
+  background: var(--md-sys-color-primary, #b69df8);
+}
+
+.holiday-card.active .holiday-card-pill::after {
+  transform: translateX(16px);
+}
+
+.holiday-toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.holiday-toast-settings,
+.holiday-toast-off {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.holiday-toast-settings:hover,
+.holiday-toast-off:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
