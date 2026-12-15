@@ -8,7 +8,9 @@
   ],
   "optional_host_permissions": [
     "http://127.0.0.1/*",
-    "https://open.spotify.com/*"
+    "https://open.spotify.com/*",
+    "https://accounts.spotify.com/*",
+    "https://spotify.com/*"
   ],
   "host_permissions": [
     "*://*.youtube.com/*",

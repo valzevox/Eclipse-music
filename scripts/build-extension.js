@@ -53,10 +53,15 @@ function buildExtensionZip() {
   if (!Array.isArray(manifest.optional_permissions) || !manifest.optional_permissions.includes('cookies')) {
     throw new Error('Required optional_permission "cookies" missing from manifest');
   }
+  const requiredOptionalHosts = [
+    'http://127.0.0.1/*',
+    'https://open.spotify.com/*',
+    'https://accounts.spotify.com/*',
+    'https://spotify.com/*'
+  ];
   if (!Array.isArray(manifest.optional_host_permissions) ||
-      !manifest.optional_host_permissions.includes('http://127.0.0.1/*') ||
-      !manifest.optional_host_permissions.includes('https://open.spotify.com/*')) {
-    throw new Error('optional_host_permissions must include http://127.0.0.1/* and https://open.spotify.com/*');
+      requiredOptionalHosts.some(origin => !manifest.optional_host_permissions.includes(origin))) {
+    throw new Error('optional_host_permissions must include ' + requiredOptionalHosts.join(', '));
   }
   if (manifest.optional_host_permissions.some(p => p.includes('*.spotify.com')) ||
       (Array.isArray(manifest.host_permissions) && manifest.host_permissions.some(p => p.includes('*.spotify.com')))) {

@@ -2,9 +2,19 @@
 
 // Network/cookie boundary constants for External Web Session bridge
 const EXTERNAL_WEB_ORIGIN = 'https://open.spotify.com/';
-const EXTERNAL_WEB_ORIGIN_PATTERN = 'https://open.spotify.com/*';
+const EXTERNAL_WEB_COOKIE_URLS = [
+  'https://open.spotify.com/',
+  'https://accounts.spotify.com/',
+  'https://spotify.com/'
+];
 const EXTERNAL_WEB_COOKIE_NAME = 'sp_dc';
 const LOOPBACK_ORIGIN_PATTERN = 'http://127.0.0.1/*';
+const EXTERNAL_WEB_PERMISSION_ORIGINS = [
+  LOOPBACK_ORIGIN_PATTERN,
+  'https://open.spotify.com/*',
+  'https://accounts.spotify.com/*',
+  'https://spotify.com/*'
+];
 
 // Feature-detection compatibility helpers (no UA sniffing)
 function getExtensionApi() {
@@ -35,7 +45,7 @@ function openExternalTab(api, url) {
 
 function isStrictExternalWebDomain(rawDomain) {
   const clean = String(rawDomain || '').trim().toLowerCase().replace(/^\./, '');
-  return clean === 'open.spotify.com' || clean === 'spotify.com';
+  return clean === 'open.spotify.com' || clean === 'accounts.spotify.com' || clean === 'spotify.com';
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -98,7 +108,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Call chrome.permissions.request synchronously inside click handler BEFORE any await
     const permissionRequest = service === 'external_web'
-      ? { permissions: ['cookies'], origins: [LOOPBACK_ORIGIN_PATTERN, EXTERNAL_WEB_ORIGIN_PATTERN] }
+      ? { permissions: ['cookies'], origins: EXTERNAL_WEB_PERMISSION_ORIGINS }
       : { permissions: ['cookies'], origins: [LOOPBACK_ORIGIN_PATTERN] };
 
     const permissionPromise = api.permissions.request(permissionRequest);
@@ -130,40 +140,83 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  async function queryExternalWebCookies(extApi, usePartitionKey) {
+    const collected = [];
+    for (const url of EXTERNAL_WEB_COOKIE_URLS) {
+      const query = { url, name: EXTERNAL_WEB_COOKIE_NAME };
+      if (usePartitionKey) {
+        query.partitionKey = { topLevelSite: 'https://spotify.com' };
+      }
+      try {
+        const list = await extApi.cookies.getAll(query);
+        if (Array.isArray(list)) {
+          collected.push(...list);
+        }
+      } catch (_) {
+        // Ignore unsupported partitionKey or individual origin query errors
+      }
+    }
+    return collected;
+  }
+
+  function selectBestExternalWebCookie(rawCookies, nowSec) {
+    if (!Array.isArray(rawCookies) || rawCookies.length === 0) return null;
+
+    const seen = new Set();
+    let matchedCookie = null;
+    const priority = (cleanDomain) => {
+      if (cleanDomain === 'open.spotify.com') return 3;
+      if (cleanDomain === 'accounts.spotify.com') return 2;
+      if (cleanDomain === 'spotify.com') return 1;
+      return 0;
+    };
+
+    for (const c of rawCookies) {
+      if (!c || c.name !== EXTERNAL_WEB_COOKIE_NAME || typeof c.value !== 'string' || !c.value) continue;
+      if (!c.secure) continue;
+      if (c.expirationDate && c.expirationDate <= nowSec) continue;
+      if (!isStrictExternalWebDomain(c.domain)) continue;
+
+      const normPath = (c.path && c.path.startsWith('/')) ? c.path : '/';
+      const dedupeKey = `${c.name}|${c.domain}|${normPath}|${Boolean(c.hostOnly)}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const candidate = {
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: normPath,
+        secure: Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+        expirationDate: c.expirationDate || null,
+        hostOnly: Boolean(c.hostOnly)
+      };
+
+      if (!matchedCookie) {
+        matchedCookie = candidate;
+      } else {
+        const existingClean = String(matchedCookie.domain || '').replace(/^\./, '').toLowerCase();
+        const currentClean = String(candidate.domain || '').replace(/^\./, '').toLowerCase();
+        if (priority(currentClean) > priority(existingClean)) {
+          matchedCookie = candidate;
+        }
+      }
+    }
+
+    return matchedCookie;
+  }
+
   async function handleExternalWebPairing(extApi, port, nonce) {
     showStatus('Checking Spotify session...', 'loading');
 
-    const rawCookies = await extApi.cookies.getAll({ domain: 'spotify.com' });
     const now = Math.floor(Date.now() / 1000);
-    let matchedCookie = null;
+    const unpartitioned = await queryExternalWebCookies(extApi, false);
+    let matchedCookie = selectBestExternalWebCookie(unpartitioned, now);
 
-    if (Array.isArray(rawCookies)) {
-      for (const c of rawCookies) {
-        if (!c || c.name !== EXTERNAL_WEB_COOKIE_NAME || typeof c.value !== 'string' || !c.value) continue;
-        if (c.expirationDate && c.expirationDate <= now) continue;
-        if (!isStrictExternalWebDomain(c.domain)) continue;
-
-        const candidate = {
-          name: c.name,
-          value: c.value,
-          domain: c.domain,
-          path: (c.path && c.path.startsWith('/')) ? c.path : '/',
-          secure: Boolean(c.secure),
-          httpOnly: Boolean(c.httpOnly),
-          expirationDate: c.expirationDate || null,
-          hostOnly: Boolean(c.hostOnly)
-        };
-
-        if (!matchedCookie) {
-          matchedCookie = candidate;
-        } else {
-          const existingClean = String(matchedCookie.domain || '').replace(/^\./, '').toLowerCase();
-          const currentClean = String(candidate.domain || '').replace(/^\./, '').toLowerCase();
-          if (currentClean === 'open.spotify.com' && existingClean !== 'open.spotify.com') {
-            matchedCookie = candidate;
-          }
-        }
-      }
+    if (!matchedCookie) {
+      const partitioned = await queryExternalWebCookies(extApi, true);
+      matchedCookie = selectBestExternalWebCookie(partitioned, now);
     }
 
     if (!matchedCookie) {
