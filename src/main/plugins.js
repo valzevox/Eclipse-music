@@ -4,9 +4,11 @@ const path = require('path');
 const { DATA_DIR } = require('../shared/platform');
 
 const PLUGINS_DIR = path.join(DATA_DIR, 'plugins');
+const BUILTIN_DIR = path.join(__dirname, 'builtin-plugins');
 const STATE_PATH = path.join(PLUGINS_DIR, 'plugins.json');
 const MAX_BYTES = 1024 * 1024;
 const safeName = (n) => /^[\w.\- ]+\.js$/.test(String(n)) && !String(n).includes('..');
+const isBuiltin = (file) => safeName(file) && fs.existsSync(path.join(BUILTIN_DIR, file));
 
 const EXAMPLE = '/**\n * @name Hello plugin\n * @author Eclipse\n * @version 1.0.0\n * @description Shows a message when the track changes. Edit or delete this file.\n */\nconst off = Riff.on(\'trackchange\', (track) => Riff.toast(\'Now playing: \' + track.title));\nreturn { stop() { off(); } };\n';
 
@@ -41,14 +43,27 @@ function parseMeta(code, fallbackName) {
 function listAll() {
   ensureDir();
   const enabled = readState();
-  return fs.readdirSync(PLUGINS_DIR).filter((f) => f.toLowerCase().endsWith('.js') && safeName(f)).map((f) => {
+  const seen = new Set();
+  const builtins = fs.existsSync(BUILTIN_DIR)
+    ? fs.readdirSync(BUILTIN_DIR).filter((f) => f.toLowerCase().endsWith('.js') && safeName(f)).map((f) => {
+        try {
+          const full = path.join(BUILTIN_DIR, f);
+          if (fs.statSync(full).size > MAX_BYTES) return null;
+          const code = fs.readFileSync(full, 'utf8');
+          seen.add(f);
+          return { file: f, ...parseMeta(code, f.replace(/\.js$/i, '')), enabled: !!enabled[f], builtin: true, code };
+        } catch (e) { return null; }
+      }).filter(Boolean)
+    : [];
+  const userPlugins = fs.readdirSync(PLUGINS_DIR).filter((f) => f.toLowerCase().endsWith('.js') && safeName(f) && !seen.has(f)).map((f) => {
     try {
       const full = path.join(PLUGINS_DIR, f);
       if (fs.statSync(full).size > MAX_BYTES) return null;
       const code = fs.readFileSync(full, 'utf8');
-      return { file: f, ...parseMeta(code, f.replace(/\.js$/i, '')), enabled: !!enabled[f], code };
+      return { file: f, ...parseMeta(code, f.replace(/\.js$/i, '')), enabled: !!enabled[f], builtin: false, code };
     } catch (e) { return null; }
   }).filter(Boolean);
+  return [...builtins, ...userPlugins];
 }
 
 function register(getWindow) {
@@ -62,7 +77,7 @@ function register(getWindow) {
   ipcMain.on('plugins-disable-all', () => writeState({}));
   ipcMain.on('plugins-open-folder', () => { ensureDir(); shell.openPath(PLUGINS_DIR); });
   ipcMain.on('plugins-remove', (e, file) => {
-    if (!safeName(file)) return;
+    if (!safeName(file) || isBuiltin(file)) return;
     try { fs.unlinkSync(path.join(PLUGINS_DIR, file)); } catch (err) {}
     const s = readState();
     delete s[file];
@@ -85,4 +100,4 @@ function register(getWindow) {
   });
 }
 
-module.exports = { register };
+module.exports = { register, listAll, isBuiltin };

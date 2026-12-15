@@ -747,8 +747,16 @@ function renderPluginCards() {
   pluginsCache.forEach((p) => {
     const card = document.createElement('div');
     card.className = 'ct-card plugin-card';
-    card.innerHTML = '<div class="ct-info"><div class="ct-name"></div><div class="ct-meta"></div></div><button class="btn-icon-pill ct-remove" title="Delete file"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button><button class="effect-switch-btn"><span class="thumb"></span></button>';
-    card.querySelector('.ct-name').textContent = `${p.name}${p.version ? ' v' + p.version : ''}`;
+    card.innerHTML = `<div class="ct-info"><div class="ct-name"></div><div class="ct-meta"></div></div>${p.builtin ? '' : '<button class="btn-icon-pill ct-remove" title="Delete file"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>'}<button class="effect-switch-btn"><span class="thumb"></span></button>`;
+    const nameEl = card.querySelector('.ct-name');
+    nameEl.textContent = `${p.name}${p.version ? ' v' + p.version : ''}`;
+    if (p.builtin) {
+      const badge = document.createElement('span');
+      badge.className = 'plugin-builtin-badge';
+      badge.textContent = 'Built-in';
+      badge.style.cssText = 'margin-left:8px;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(139,92,246,0.22);color:#c4b5fd;border:1px solid rgba(139,92,246,0.4);vertical-align:middle;';
+      nameEl.appendChild(badge);
+    }
     card.querySelector('.ct-meta').textContent = [p.author && `by ${p.author}`, p.description, p.file].filter(Boolean).join(' · ');
     const toggle = card.querySelector('.effect-switch-btn');
     toggle.classList.toggle('active', !!p.enabled);
@@ -758,13 +766,16 @@ function renderPluginCards() {
       window.electronAPI.setPluginEnabled(p.file, p.enabled);
       if (p.enabled) runPlugin(p); else stopPlugin(p, false);
     });
-    card.querySelector('.ct-remove').addEventListener('click', () => {
-      stopPlugin(p, true);
-      window.electronAPI.removePlugin(p.file);
-      pluginsCache = pluginsCache.filter((x) => x.file !== p.file);
-      renderPluginCards();
-      showToast('Plugin file deleted', 'info');
-    });
+    const removeBtn = card.querySelector('.ct-remove');
+    if (removeBtn) {
+      removeBtn.addEventListener('click', () => {
+        stopPlugin(p, true);
+        window.electronAPI.removePlugin(p.file);
+        pluginsCache = pluginsCache.filter((x) => x.file !== p.file);
+        renderPluginCards();
+        showToast('Plugin file deleted', 'info');
+      });
+    }
     list.appendChild(card);
   });
 }
