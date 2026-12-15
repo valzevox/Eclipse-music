@@ -309,13 +309,14 @@ function setSavedAlbums(list) {
   }
   updateAlbumsCount();
   const dbApi = window.electronAPI && window.electronAPI.libraryDb;
-  const replaceFn = dbApi && (dbApi.replaceAlbums || dbApi.saveAlbums);
-  if (typeof replaceFn === 'function') {
+  const replaceAllFn = dbApi && dbApi.replaceAllAlbums;
+  const fallbackFn = dbApi && (dbApi.replaceAlbums || dbApi.saveAlbums);
+  if (typeof replaceAllFn === 'function' || typeof fallbackFn === 'function') {
     const snapshot = cachedSavedAlbums.slice();
     const runWrite = async () => {
-      const res = await replaceFn(snapshot, 'default');
+      const res = typeof replaceAllFn === 'function' ? await replaceAllFn(snapshot) : await fallbackFn(snapshot, 'default');
       if (res && res.success === false) {
-        console.error('[artist] replaceAlbums failed:', res.error);
+        console.error('[artist] replaceAllAlbums failed:', res.error);
       }
       return res;
     };
@@ -413,13 +414,15 @@ function renderSavedAlbums() {
   }
   const btnDel = document.getElementById('btn-albums-delete-selected');
   if (btnDel) {
-    btnDel.onclick = () => {
+    btnDel.onclick = async () => {
       if (__selectedAlbumKeys.size === 0) return;
+      const prevAlbums = getSavedAlbums().slice();
+      const prevTomb = localStorage.getItem('eclipse_deleted_album_keys');
       const deleted = albums.filter((a, i) => __selectedAlbumKeys.has(getAlbKey(a, i)));
       const remaining = albums.filter((a, i) => !__selectedAlbumKeys.has(getAlbKey(a, i)));
       try {
         const tombKey = 'eclipse_deleted_album_keys';
-        const prev = JSON.parse(localStorage.getItem(tombKey) || '[]');
+        const prev = JSON.parse(prevTomb || '[]');
         const set = new Set(Array.isArray(prev) ? prev : []);
         for (const a of deleted) {
           const rawId = String((a && (a.upstreamId || a.ytId || a.id)) || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
@@ -428,7 +431,19 @@ function renderSavedAlbums() {
         }
         localStorage.setItem(tombKey, JSON.stringify([...set].slice(-500)));
       } catch (_) {}
-      setSavedAlbums(remaining);
+      const dbRes = await setSavedAlbums(remaining);
+      if (dbRes && dbRes.success === false) {
+        cachedSavedAlbums = prevAlbums;
+        try {
+          localStorage.setItem('eclipse_saved_albums', JSON.stringify(prevAlbums));
+          if (prevTomb === null) localStorage.removeItem('eclipse_deleted_album_keys');
+          else localStorage.setItem('eclipse_deleted_album_keys', prevTomb);
+        } catch (_) {}
+        updateAlbumsCount();
+        renderSavedAlbums();
+        if (typeof showToast === 'function') showToast('Không thể xóa album trong cơ sở dữ liệu', 'error');
+        return;
+      }
       __selectedAlbumKeys.clear();
       __albumSelectMode = false;
       updateAlbumsCount();
@@ -576,9 +591,10 @@ async function openAlbum(album) {
         btnSaveAlbum.title = isSaved ? 'Remove from saved albums' : 'Save album';
       };
       updateBtnState();
-      btnSaveAlbum.onclick = (e) => {
+      btnSaveAlbum.onclick = async (e) => {
         e.stopPropagation();
-        let list = getSavedAlbums();
+        const prevAlbums = getSavedAlbums().slice();
+        let list = getSavedAlbums().slice();
         const idx = list.findIndex(a => (album.id && a.id === album.id) || (album.title && a.title === album.title && a.artist === album.artist));
         if (idx >= 0) {
           list.splice(idx, 1);
@@ -608,7 +624,16 @@ async function openAlbum(album) {
             }
           }
         }
-        setSavedAlbums(list);
+        const dbRes = await setSavedAlbums(list);
+        if (dbRes && dbRes.success === false) {
+          cachedSavedAlbums = prevAlbums;
+          try { localStorage.setItem('eclipse_saved_albums', JSON.stringify(prevAlbums)); } catch (_) {}
+          updateAlbumsCount();
+          updateBtnState();
+          if (state.currentView === 'albums') renderSavedAlbums();
+          if (typeof showToast === 'function') showToast('Không thể lưu thay đổi album vào cơ sở dữ liệu', 'error');
+          return;
+        }
         updateBtnState();
         if (state.currentView === 'albums') {
           renderSavedAlbums();

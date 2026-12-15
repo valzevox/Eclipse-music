@@ -2735,12 +2735,13 @@ function persistPlaylistsSnapshot(playlists) {
     console.error('[library] localStorage.setItem(devsize_playlists) failed:', err);
   }
   const dbApi = window.electronAPI && window.electronAPI.libraryDb;
-  const replaceFn = dbApi && (dbApi.replacePlaylists || dbApi.savePlaylists);
-  if (typeof replaceFn === 'function') {
+  const replaceAllFn = dbApi && dbApi.replaceAllPlaylists;
+  const fallbackFn = dbApi && (dbApi.replacePlaylists || dbApi.savePlaylists);
+  if (typeof replaceAllFn === 'function' || typeof fallbackFn === 'function') {
     const runWrite = async () => {
-      const res = await replaceFn(snapshot, 'default');
+      const res = typeof replaceAllFn === 'function' ? await replaceAllFn(snapshot) : await fallbackFn(snapshot, 'default');
       if (res && res.success === false) {
-        console.error('[library] replacePlaylists failed:', res.error);
+        console.error('[library] replaceAllPlaylists failed:', res.error);
       }
       return res;
     };

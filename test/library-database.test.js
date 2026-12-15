@@ -233,4 +233,116 @@ describe('LibraryDatabase - SQLite Operations', () => {
     assert.deepStrictEqual(loaded.playlists, []);
     db.close();
   });
+
+  it('P0-D (1-4): replaceAllSavedAlbums upserts multi-account, reconciles deletes, clears on empty, and rolls back on error', () => {
+    const db = new LibraryDatabase(':memory:');
+    db.replaceAllSavedAlbums([
+      { id: 'alb_1', accountId: 'default', entityType: 'Album', title: 'Local 1', artist: 'A1' },
+      { id: 'alb_2', accountId: 'ytm_a', entityType: 'Album', title: 'YTM A1', artist: 'A2' },
+      { id: 'alb_3', accountId: 'ytm_b', entityType: 'Album', title: 'YTM B1', artist: 'A3' }
+    ]);
+    assert.strictEqual(db.getSavedAlbums(null).length, 3);
+    assert.strictEqual(db.getSavedAlbums('ytm_a').length, 1);
+
+    // 2. Reconcile deleted records across entire aggregate snapshot
+    db.replaceAllSavedAlbums([
+      { id: 'alb_1', accountId: 'default', entityType: 'Album', title: 'Local 1', artist: 'A1' },
+      { id: 'alb_3', accountId: 'ytm_b', entityType: 'Album', title: 'YTM B1 Updated', artist: 'A3' }
+    ]);
+    const afterDelete = db.getSavedAlbums(null);
+    assert.strictEqual(afterDelete.length, 2);
+    assert.strictEqual(db.getSavedAlbums('ytm_a').length, 0);
+    assert.strictEqual(db.getSavedAlbums('ytm_b')[0].title, 'YTM B1 Updated');
+
+    // 4. Rollback on failure
+    const origRun = db.stmtUpsertAlbum.run;
+    let callCount = 0;
+    db.stmtUpsertAlbum.run = (...args) => {
+      callCount++;
+      if (callCount === 2) throw new Error('Simulated album upsert failure');
+      return origRun.apply(db.stmtUpsertAlbum, args);
+    };
+    assert.throws(() => {
+      db.replaceAllSavedAlbums([
+        { id: 'alb_new', accountId: 'default', entityType: 'Album', title: 'New', artist: 'A' },
+        { id: 'alb_fail', accountId: 'ytm_a', entityType: 'Album', title: 'Fail', artist: 'B' }
+      ]);
+    }, /Simulated album upsert failure/);
+    db.stmtUpsertAlbum.run = origRun;
+    assert.strictEqual(db.getSavedAlbums(null).length, 2);
+
+    // 3. Empty snapshot clears all accounts
+    db.replaceAllSavedAlbums([]);
+    assert.strictEqual(db.getSavedAlbums(null).length, 0);
+    db.close();
+  });
+
+  it('P0-D (5-8): replaceAllPlaylists upserts multi-account, reconciles deletes + playlist_songs, clears on empty, and rolls back on error', () => {
+    const db = new LibraryDatabase(':memory:');
+    db.replaceAllPlaylists([
+      { id: 'pl_def', accountId: 'default', name: 'Local PL', tracks: [{ id: 's1', title: 'S1', artist: 'A1' }] },
+      { id: 'pl_a', accountId: 'ytm_a', name: 'YTM A PL', tracks: [{ id: 's2', title: 'S2', artist: 'A2' }] },
+      { id: 'pl_b', accountId: 'ytm_b', name: 'YTM B PL', tracks: [{ id: 's3', title: 'S3', artist: 'A3' }] }
+    ]);
+    assert.strictEqual(db.getPlaylists(null).length, 3);
+
+    // 6. Reconcile deleted playlists and clear playlist_songs explicitly
+    db.replaceAllPlaylists([
+      { id: 'pl_def', accountId: 'default', name: 'Local PL', tracks: [{ id: 's1', title: 'S1', artist: 'A1' }] },
+      { id: 'pl_b', accountId: 'ytm_b', name: 'YTM B PL Updated', tracks: [{ id: 's3', title: 'S3', artist: 'A3' }] }
+    ]);
+    assert.strictEqual(db.getPlaylists(null).length, 2);
+    assert.strictEqual(db.getPlaylists('ytm_a').length, 0);
+    assert.strictEqual(db.db.prepare('SELECT COUNT(*) AS cnt FROM playlist_songs WHERE playlist_id = ?').get('pl_a').cnt, 0);
+
+    // 8. Rollback on failure
+    const origRun = db.stmtUpsertPlaylist.run;
+    let callCount = 0;
+    db.stmtUpsertPlaylist.run = (...args) => {
+      callCount++;
+      if (callCount === 2) throw new Error('Simulated playlist upsert failure');
+      return origRun.apply(db.stmtUpsertPlaylist, args);
+    };
+    assert.throws(() => {
+      db.replaceAllPlaylists([
+        { id: 'pl_new', accountId: 'default', name: 'New', tracks: [] },
+        { id: 'pl_fail', accountId: 'ytm_a', name: 'Fail', tracks: [] }
+      ]);
+    }, /Simulated playlist upsert failure/);
+    db.stmtUpsertPlaylist.run = origRun;
+    assert.strictEqual(db.getPlaylists(null).length, 2);
+
+    // 7. Empty snapshot clears all playlists and playlist_songs
+    db.replaceAllPlaylists([]);
+    assert.strictEqual(db.getPlaylists(null).length, 0);
+    assert.strictEqual(db.db.prepare('SELECT COUNT(*) AS cnt FROM playlist_songs').get().cnt, 0);
+    db.close();
+  });
+
+  it('P0-D (9-10): loadAllLibrary hydrates albums & playlists across all accounts while preserving favorites account scope', () => {
+    const db = new LibraryDatabase(':memory:');
+    db.replaceAllSavedAlbums([
+      { id: 'alb_1', accountId: 'default', entityType: 'Album', title: 'Local', artist: 'A1' },
+      { id: 'alb_2', accountId: 'ytm_a', entityType: 'Album', title: 'YTM A', artist: 'A2' }
+    ]);
+    db.replaceAllPlaylists([
+      { id: 'pl_1', accountId: 'default', name: 'Local PL', tracks: [] },
+      { id: 'pl_2', accountId: 'ytm_a', name: 'YTM A PL', tracks: [] }
+    ]);
+    db.setFavorites([{ id: 'fav_def', title: 'Fav Default', artist: 'A1' }], 'default');
+    db.setFavorites([{ id: 'fav_a', title: 'Fav YTM A', artist: 'A2' }], 'ytm_a');
+
+    // 9. Default account loadAllLibrary sees all albums/playlists, only default favorites
+    const defLoad = db.loadAllLibrary('default');
+    assert.strictEqual(defLoad.albums.length, 2);
+    assert.strictEqual(defLoad.playlists.length, 2);
+    assert.deepStrictEqual(defLoad.favorites.map(f => f.id), ['fav_def']);
+
+    // 10. ytm_a account loadAllLibrary sees all albums/playlists, only ytm_a favorites
+    const ytmLoad = db.loadAllLibrary('ytm_a');
+    assert.strictEqual(ytmLoad.albums.length, 2);
+    assert.strictEqual(ytmLoad.playlists.length, 2);
+    assert.deepStrictEqual(ytmLoad.favorites.map(f => f.id), ['fav_a']);
+    db.close();
+  });
 });

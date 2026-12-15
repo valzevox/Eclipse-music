@@ -427,7 +427,56 @@ class LibraryDatabase {
     }
   }
 
-  // --- PLAYLISTS ---
+  replaceAllSavedAlbums(albums = []) {
+    if (!Array.isArray(albums)) return false;
+    const now = Date.now();
+    const keepKeys = new Set();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const a of albums) {
+        if (!a || !a.id) continue;
+        const id = String(a.id);
+        const accId = String(a.accountId || 'default');
+        const entityType = String(a.entityType || 'Album');
+        keepKeys.add(`${id}::${accId}::${entityType}`);
+        const title = String(a.title || 'Untitled');
+        const artist = String(a.artist || '');
+        const cover = String(a.cover || a.thumbnail || '');
+        const year = String(a.year || '');
+        const platform = String(a.platform || 'ytmusic');
+        const trackCount = typeof a.trackCount === 'number' ? a.trackCount : (Array.isArray(a.tracks) ? a.tracks.length : 0);
+        const duration = typeof a.duration === 'number' ? a.duration : 0;
+        const fetchMeta = a.fetchMeta ? JSON.stringify(a.fetchMeta) : (a.fetch_meta ? JSON.stringify(a.fetch_meta) : null);
+        const addedAt = typeof a.addedAt === 'number' ? a.addedAt : (typeof a.added_at === 'number' ? a.added_at : now);
+
+        this.stmtUpsertAlbum.run(
+          id,
+          accId,
+          entityType,
+          title,
+          artist,
+          cover,
+          year,
+          platform,
+          trackCount,
+          duration,
+          fetchMeta,
+          addedAt
+        );
+      }
+      const existingRows = this.db.prepare('SELECT id, account_id, entity_type FROM albums').all();
+      for (const row of existingRows) {
+        if (!keepKeys.has(`${row.id}::${row.account_id}::${row.entity_type}`)) {
+          this.stmtDeleteAlbum.run(row.id, row.account_id, row.entity_type);
+        }
+      }
+      this.db.exec('COMMIT');
+      return true;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
   getPlaylists(accountId = null) {
     const rows = accountId ? this.stmtGetPlaylists.all(String(accountId)) : this.stmtGetAllPlaylists.all();
     return rows.map(pl => {
@@ -530,6 +579,64 @@ class LibraryDatabase {
 
   replacePlaylists(accountId = 'default', playlists = []) {
     return this.setPlaylists(playlists, accountId);
+  }
+
+  replaceAllPlaylists(playlists = []) {
+    if (!Array.isArray(playlists)) return false;
+    const now = Date.now();
+    const keepIds = new Set();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const pl of playlists) {
+        if (!pl || !pl.id) continue;
+        const id = String(pl.id);
+        keepIds.add(id);
+        const accId = String(pl.accountId || 'default');
+        const name = String(pl.name || 'Untitled Playlist');
+        const cover = String(pl.cover || pl.thumbnail || '');
+        const ytId = pl.ytId ? String(pl.ytId) : (pl.yt_id ? String(pl.yt_id) : null);
+        const isFav = pl.isFavoriteCollection ? 1 : 0;
+        const addedAt = typeof pl.addedAt === 'number' ? pl.addedAt : now;
+        const updatedAt = typeof pl.updatedAt === 'number' ? pl.updatedAt : now;
+
+        this.stmtUpsertPlaylist.run(id, accId, name, cover, ytId, isFav, addedAt, updatedAt);
+
+        if (Array.isArray(pl.tracks)) {
+          this.stmtClearPlaylistSongs.run(id);
+          let pos = 0;
+          for (const track of pl.tracks) {
+            const s = this._sanitizeTrack(track);
+            if (!s) continue;
+            this.stmtUpsertSong.run(
+              s.id,
+              s.title,
+              s.artist,
+              s.duration,
+              s.cover,
+              s.platform,
+              s.album_id,
+              s.album_title,
+              s.raw_json,
+              s.updated_at
+            );
+            const trackAddedAt = typeof track.addedAt === 'number' ? track.addedAt : now;
+            this.stmtInsertPlaylistSong.run(id, s.id, pos++, trackAddedAt);
+          }
+        }
+      }
+      const existingRows = this.db.prepare('SELECT id FROM playlists').all();
+      for (const row of existingRows) {
+        if (!keepIds.has(row.id)) {
+          this.stmtClearPlaylistSongs.run(row.id);
+          this.stmtDeletePlaylist.run(row.id);
+        }
+      }
+      this.db.exec('COMMIT');
+      return true;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
   }
 
   // --- FAVORITES ---
@@ -698,8 +805,8 @@ class LibraryDatabase {
   // --- COMPREHENSIVE LOAD ALL ---
   loadAllLibrary(accountId = 'default') {
     return {
-      albums: this.getSavedAlbums(accountId),
-      playlists: this.getPlaylists(accountId),
+      albums: this.getSavedAlbums(null),
+      playlists: this.getPlaylists(null),
       favorites: this.getFavorites(accountId),
       history: this.getHistory(100),
       migrated: this.hasLegacyMigration(accountId)
