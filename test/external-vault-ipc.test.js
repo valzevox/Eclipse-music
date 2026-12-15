@@ -969,3 +969,128 @@ test('ExternalSessionService: invalid or expired cookie does not show Connected 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ExternalSessionService: web_session preserves vault on transient failures, restores CONNECTED without re-pairing, and clears on confirmed 401/403', async () => {
+  const tmpDir = makeTempDir();
+  const vaultPath = path.join(tmpDir, 'external-session.vault.json');
+  const { api: safeStorage } = createMockSafeStorage({ available: true });
+  const secretSpDc = 'sp_dc_secret_transient_test_value_12345';
+
+  let mode = 'valid';
+  const webClient = {
+    getProfile: async () => {
+      if (mode === 'valid') {
+        return { id: 'u-transient', displayName: 'Transient Tester', avatarUrl: 'https://i.scdn.co/image/ok' };
+      }
+      if (mode === 'network') {
+        const err = new Error('Network unavailable');
+        err.code = 'NETWORK_UNAVAILABLE';
+        throw err;
+      }
+      if (mode === '429') {
+        const err = new Error('Rate limited');
+        err.code = 'TEMP_REFUSAL';
+        err.status = 429;
+        throw err;
+      }
+      if (mode === '503') {
+        const err = new Error('Service unavailable');
+        err.code = 'UPSTREAM_ERROR';
+        err.status = 503;
+        throw err;
+      }
+      if (mode === '401') {
+        const err = new Error('Unauthorized');
+        err.code = 'EXPIRED';
+        err.status = 401;
+        throw err;
+      }
+      if (mode === '403') {
+        const err = new Error('Forbidden');
+        err.code = 'PERMISSION_DENIED';
+        err.status = 403;
+        throw err;
+      }
+      throw new Error('Unexpected test mode');
+    },
+    clearCache: () => {}
+  };
+
+  try {
+    const svc = new ExternalSessionService({
+      vaultPath,
+      safeStorage,
+      webClient
+    });
+
+    const initial = await svc.importFromCookies(
+      [{ name: 'sp_dc', value: secretSpDc, domain: '.spotify.com', path: '/', secure: true }],
+      { source: 'extension_pairing' }
+    );
+    assert.equal(initial.connected, true);
+    assert.equal(initial.sessionStatus, ExternalSessionStatus.VALID);
+    assert.equal(fs.existsSync(vaultPath), true);
+    assert.equal(JSON.stringify(initial).includes(secretSpDc), false);
+
+    // 1. NETWORK_UNAVAILABLE preserves vault & credentials
+    mode = 'network';
+    const netRes = await svc.verifyCurrentSession();
+    assert.equal(netRes.sessionStatus, ExternalSessionStatus.NETWORK_UNAVAILABLE);
+    assert.equal(fs.existsSync(vaultPath), true);
+    assert.ok(svc._credentials);
+    assert.equal(JSON.stringify(netRes).includes(secretSpDc), false);
+
+    // 2. HTTP 429 / TEMP_REFUSAL preserves vault & credentials
+    mode = '429';
+    const rateRes = await svc.verifyCurrentSession();
+    assert.equal(rateRes.sessionStatus, ExternalSessionStatus.TEMP_REFUSAL);
+    assert.equal(fs.existsSync(vaultPath), true);
+    assert.ok(svc._credentials);
+    assert.equal(JSON.stringify(rateRes).includes(secretSpDc), false);
+
+    // 3. HTTP 503 / UPSTREAM_ERROR preserves vault & credentials
+    mode = '503';
+    const upstreamRes = await svc.verifyCurrentSession();
+    assert.equal(upstreamRes.sessionStatus, ExternalSessionStatus.TEMP_REFUSAL);
+    assert.equal(fs.existsSync(vaultPath), true);
+    assert.ok(svc._credentials);
+    assert.equal(JSON.stringify(upstreamRes).includes(secretSpDc), false);
+
+    // 4. Subsequent valid check restores CONNECTED without re-pairing
+    mode = 'valid';
+    const restored = await svc.verifyCurrentSession();
+    assert.equal(restored.connected, true);
+    assert.equal(restored.sessionStatus, ExternalSessionStatus.VALID);
+    assert.equal(restored.displayName, 'Transient Tester');
+    assert.equal(fs.existsSync(vaultPath), true);
+    assert.equal(JSON.stringify(restored).includes(secretSpDc), false);
+
+    // 5. Confirmed 401 expiry clears vault & credentials
+    mode = '401';
+    const expiredRes = await svc.verifyCurrentSession();
+    assert.equal(expiredRes.connected, false);
+    assert.equal(expiredRes.sessionStatus, ExternalSessionStatus.EXPIRED);
+    assert.equal(fs.existsSync(vaultPath), false);
+    assert.equal(svc._credentials, null);
+    assert.equal(JSON.stringify(expiredRes).includes(secretSpDc), false);
+
+    // Re-pair and test confirmed 403 revocation
+    mode = 'valid';
+    const repaired = await svc.importFromCookies(
+      [{ name: 'sp_dc', value: secretSpDc, domain: '.spotify.com', path: '/', secure: true }],
+      { source: 'extension_pairing' }
+    );
+    assert.equal(repaired.connected, true);
+    assert.equal(fs.existsSync(vaultPath), true);
+
+    mode = '403';
+    const forbiddenRes = await svc.verifyCurrentSession();
+    assert.equal(forbiddenRes.connected, false);
+    assert.equal(forbiddenRes.sessionStatus, ExternalSessionStatus.PERMISSION_DENIED);
+    assert.equal(fs.existsSync(vaultPath), false);
+    assert.equal(svc._credentials, null);
+    assert.equal(JSON.stringify(forbiddenRes).includes(secretSpDc), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -448,16 +448,35 @@ class ExternalSessionService {
         };
       } catch (err) {
         const code = err && err.code ? err.code : 'UPSTREAM_ERROR';
+        const httpStatus = err && typeof err.status === 'number' ? err.status : null;
         if (code === 'NETWORK_UNAVAILABLE') {
-          return { status: ExternalSessionStatus.NETWORK_UNAVAILABLE, connected: false };
+          return { status: ExternalSessionStatus.NETWORK_UNAVAILABLE, connected: false, errorCode: code };
         }
-        if (code === 'RATE_LIMITED' || code === 'TEMP_REFUSAL') {
+        if (
+          code === 'RATE_LIMITED' ||
+          code === 'TEMP_REFUSAL' ||
+          httpStatus === 429 ||
+          (httpStatus !== null && httpStatus >= 500) ||
+          code === 'UPSTREAM_ERROR' ||
+          code === 'UNEXPECTED_SCHEMA'
+        ) {
           return { status: ExternalSessionStatus.TEMP_REFUSAL, connected: false, errorCode: code };
         }
-        if (code === 'EXPIRED' || code === 'SIGNED_OUT') {
+        if (
+          code === 'EXPIRED' ||
+          code === 'SIGNED_OUT' ||
+          code === 'UNAUTHORIZED' ||
+          httpStatus === 401
+        ) {
           return { status: ExternalSessionStatus.EXPIRED, connected: false, errorCode: code };
         }
-        return { status: ExternalSessionStatus.INVALID_COOKIE, connected: false, errorCode: code };
+        if (code === 'PERMISSION_DENIED' || code === 'FORBIDDEN' || httpStatus === 403) {
+          return { status: ExternalSessionStatus.PERMISSION_DENIED, connected: false, errorCode: code };
+        }
+        if (code === 'INVALID_COOKIE') {
+          return { status: ExternalSessionStatus.INVALID_COOKIE, connected: false, errorCode: code };
+        }
+        return { status: ExternalSessionStatus.TEMP_REFUSAL, connected: false, errorCode: code };
       }
     }
     return await this.verifier.verify(credentials);
@@ -561,13 +580,17 @@ class ExternalSessionService {
       }
     }
 
-    if (verification.status === ExternalSessionStatus.NETWORK_UNAVAILABLE) {
+    if (
+      verification.status === ExternalSessionStatus.NETWORK_UNAVAILABLE ||
+      verification.status === ExternalSessionStatus.TEMP_REFUSAL
+    ) {
       return this._setState({
         ...this._state,
         connected: Boolean(this._state.connected || this._credentials),
         connectionMethod: connectionMethod || this._state.connectionMethod,
         authType: credentials.authType || this._state.authType,
-        sessionStatus: ExternalSessionStatus.NETWORK_UNAVAILABLE,
+        sessionStatus: verification.status,
+        errorCode: verification.errorCode || null,
         persisted: Boolean(persisted),
         storageWarning: storageWarning || null
       });
