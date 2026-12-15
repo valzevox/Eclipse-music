@@ -91,8 +91,8 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    if (!hasPermissionsApi(api) || !hasCookiesApi(api)) {
-      showStatus('This browser does not support required extension permissions or cookie APIs.', 'error');
+    if (!hasPermissionsApi(api)) {
+      showStatus('This browser does not support required extension permission APIs.', 'error');
       return;
     }
 
@@ -113,6 +113,11 @@ document.addEventListener('DOMContentLoaded', () => {
         btnPair.disabled = false;
         return;
       }
+      if (!hasCookiesApi(api)) {
+        showStatus('Cookie API is unavailable in this browser.', 'error');
+        btnPair.disabled = false;
+        return;
+      }
 
       if (service === 'external_web') {
         await handleExternalWebPairing(api, port, nonce);
@@ -126,7 +131,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   async function handleExternalWebPairing(extApi, port, nonce) {
-    showStatus('Checking External Web Session...', 'loading');
+    showStatus('Checking Spotify session...', 'loading');
 
     const rawCookies = await extApi.cookies.getAll({ url: EXTERNAL_WEB_ORIGIN });
     const now = Math.floor(Date.now() / 1000);
@@ -162,7 +167,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (!matchedCookie) {
-      showStatus('No active External Web Session found. Open the login page, sign in, then click Scan Again.', 'error');
+      showStatus('No active Spotify session found. Open open.spotify.com, sign in, then click Scan Again.', 'error');
       missingActions.style.display = 'block';
       btnPair.disabled = false;
       return;
