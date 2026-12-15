@@ -52,21 +52,57 @@ if (migrated) {
 window.electronAPI.storageSaveSync(diskMap);
 }
 
+const __libraryDbWriteQueues = Object.create(null);
+function enqueueLibraryDbWrite(kind, taskFn) {
+  const prev = __libraryDbWriteQueues[kind] || Promise.resolve();
+  const next = prev.then(() => taskFn()).catch((err) => {
+    console.error(`[LibraryDB] ${kind} write failed:`, err);
+    return { success: false, error: err && err.message ? err.message : String(err) };
+  });
+  __libraryDbWriteQueues[kind] = next;
+  return next;
+}
+if (typeof window !== 'undefined') {
+  window.__eclipseEnqueueLibraryDbWrite = enqueueLibraryDbWrite;
+}
+
 function flushAsync(key, val) {
 window.electronAPI.storageSaveBatch(diskMap);
 if (window.electronAPI && window.electronAPI.libraryDb) {
   try {
-    if (key === 'devsize_playlists' && typeof window.electronAPI.libraryDb.savePlaylists === 'function') {
+    if (key === 'devsize_playlists') {
       const parsed = JSON.parse(val);
-      if (Array.isArray(parsed)) window.electronAPI.libraryDb.savePlaylists(parsed, 'default').catch(() => {});
+      const fn = window.electronAPI.libraryDb.replacePlaylists || window.electronAPI.libraryDb.savePlaylists;
+      if (Array.isArray(parsed) && typeof fn === 'function') {
+        enqueueLibraryDbWrite('playlists', async () => {
+          const res = await fn(parsed, 'default');
+          if (res && res.success === false) console.error('[LibraryDB] replacePlaylists error:', res.error);
+          return res;
+        });
+      }
     } else if (key === 'devsize_favorites' && typeof window.electronAPI.libraryDb.saveFavorites === 'function') {
       const parsed = JSON.parse(val);
-      if (Array.isArray(parsed)) window.electronAPI.libraryDb.saveFavorites(parsed, 'default').catch(() => {});
-    } else if (key === 'eclipse_saved_albums' && typeof window.electronAPI.libraryDb.saveAlbums === 'function') {
+      if (Array.isArray(parsed)) {
+        enqueueLibraryDbWrite('favorites', async () => {
+          const res = await window.electronAPI.libraryDb.saveFavorites(parsed, 'default');
+          if (res && res.success === false) console.error('[LibraryDB] saveFavorites error:', res.error);
+          return res;
+        });
+      }
+    } else if (key === 'eclipse_saved_albums') {
       const parsed = JSON.parse(val);
-      if (Array.isArray(parsed)) window.electronAPI.libraryDb.saveAlbums(parsed, 'default').catch(() => {});
+      const fn = window.electronAPI.libraryDb.replaceAlbums || window.electronAPI.libraryDb.saveAlbums;
+      if (Array.isArray(parsed) && typeof fn === 'function') {
+        enqueueLibraryDbWrite('albums', async () => {
+          const res = await fn(parsed, 'default');
+          if (res && res.success === false) console.error('[LibraryDB] replaceAlbums error:', res.error);
+          return res;
+        });
+      }
     }
-  } catch (_) {}
+  } catch (err) {
+    console.error('[LibraryDB] flushAsync parse error:', err);
+  }
 }
 }
 
@@ -16802,26 +16838,26 @@ function bindCoverHoldZoom(wrapEl) {
     try {
       const res = await window.electronAPI.libraryDb.loadAll('default');
       if (res && res.success && res.data) {
-        const { albums, playlists, favorites, history } = res.data;
+        const { albums, playlists, favorites, history, migrated } = res.data;
         const dbHasData = (Array.isArray(albums) && albums.length > 0) ||
                           (Array.isArray(playlists) && playlists.length > 0) ||
                           (Array.isArray(favorites) && favorites.length > 0);
 
-        if (dbHasData) {
-          // Hydrate memory state directly from SQLite
-          if (Array.isArray(albums) && albums.length > 0) {
+        if (migrated || dbHasData) {
+          // Hydrate memory state directly from SQLite (including empty arrays once migrated)
+          if (Array.isArray(albums)) {
             cachedSavedAlbums = albums;
             try { localStorage.setItem('eclipse_saved_albums', JSON.stringify(albums)); } catch (_) {}
             updateAlbumsCount();
             if (state.currentView === 'albums') renderSavedAlbums();
           }
-          if (Array.isArray(playlists) && playlists.length > 0) {
+          if (Array.isArray(playlists)) {
             state.playlists = playlists;
             try { localStorage.setItem('devsize_playlists', JSON.stringify(playlists)); } catch (_) {}
             if (typeof deduplicateLibraryData === 'function') deduplicateLibraryData({ silent: true });
             if (typeof renderPlaylistsList === 'function') renderPlaylistsList();
           }
-          if (Array.isArray(favorites) && favorites.length > 0) {
+          if (Array.isArray(favorites)) {
             state.favorites = favorites;
             try { localStorage.setItem('devsize_favorites', JSON.stringify(favorites.map(sanitizeTrackForStorage))); } catch (_) {}
             updateFavCount();

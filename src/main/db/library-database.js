@@ -105,6 +105,12 @@ class LibraryDatabase {
         FOREIGN KEY (song_id) REFERENCES songs(id) ON DELETE CASCADE
       );
       CREATE INDEX IF NOT EXISTS idx_history_played ON playback_history(played_at DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS library_metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `);
   }
 
@@ -149,6 +155,22 @@ class LibraryDatabase {
 
     this.stmtGetAllAlbums = this.db.prepare(`
       SELECT * FROM albums ORDER BY added_at DESC
+    `);
+
+    this.stmtGetAccountAlbumKeys = this.db.prepare(`
+      SELECT id, entity_type FROM albums WHERE account_id = ?
+    `);
+
+    this.stmtGetMetadata = this.db.prepare(`
+      SELECT value FROM library_metadata WHERE key = ?
+    `);
+
+    this.stmtUpsertMetadata = this.db.prepare(`
+      INSERT INTO library_metadata (key, value, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_at = excluded.updated_at
     `);
 
     this.stmtUpsertPlaylist = this.db.prepare(`
@@ -351,6 +373,60 @@ class LibraryDatabase {
     return true;
   }
 
+  replaceSavedAlbums(accountId = 'default', albums = []) {
+    if (!Array.isArray(albums)) return false;
+    const now = Date.now();
+    const targetAccountId = String(accountId || 'default');
+    const keepKeys = new Set();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const a of albums) {
+        if (!a || !a.id) continue;
+        const id = String(a.id);
+        const accId = String(a.accountId || targetAccountId);
+        const entityType = String(a.entityType || 'Album');
+        if (accId === targetAccountId) {
+          keepKeys.add(`${id}::${entityType}`);
+        }
+        const title = String(a.title || 'Untitled');
+        const artist = String(a.artist || '');
+        const cover = String(a.cover || a.thumbnail || '');
+        const year = String(a.year || '');
+        const platform = String(a.platform || 'ytmusic');
+        const trackCount = typeof a.trackCount === 'number' ? a.trackCount : (Array.isArray(a.tracks) ? a.tracks.length : 0);
+        const duration = typeof a.duration === 'number' ? a.duration : 0;
+        const fetchMeta = a.fetchMeta ? JSON.stringify(a.fetchMeta) : (a.fetch_meta ? JSON.stringify(a.fetch_meta) : null);
+        const addedAt = typeof a.addedAt === 'number' ? a.addedAt : (typeof a.added_at === 'number' ? a.added_at : now);
+
+        this.stmtUpsertAlbum.run(
+          id,
+          accId,
+          entityType,
+          title,
+          artist,
+          cover,
+          year,
+          platform,
+          trackCount,
+          duration,
+          fetchMeta,
+          addedAt
+        );
+      }
+      const existingRows = this.stmtGetAccountAlbumKeys.all(targetAccountId);
+      for (const row of existingRows) {
+        if (!keepKeys.has(`${row.id}::${row.entity_type}`)) {
+          this.stmtDeleteAlbum.run(row.id, targetAccountId, row.entity_type);
+        }
+      }
+      this.db.exec('COMMIT');
+      return true;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
   // --- PLAYLISTS ---
   getPlaylists(accountId = null) {
     const rows = accountId ? this.stmtGetPlaylists.all(String(accountId)) : this.stmtGetAllPlaylists.all();
@@ -447,8 +523,13 @@ class LibraryDatabase {
   }
 
   deletePlaylist(id) {
+    this.stmtClearPlaylistSongs.run(String(id));
     this.stmtDeletePlaylist.run(String(id));
     return true;
+  }
+
+  replacePlaylists(accountId = 'default', playlists = []) {
+    return this.setPlaylists(playlists, accountId);
   }
 
   // --- FAVORITES ---
@@ -593,13 +674,35 @@ class LibraryDatabase {
     }
   }
 
+  // --- METADATA & MIGRATION MARKER ---
+  getMetadata(key) {
+    const row = this.stmtGetMetadata.get(String(key));
+    return row ? row.value : null;
+  }
+
+  setMetadata(key, value) {
+    this.stmtUpsertMetadata.run(String(key), String(value), Date.now());
+    return true;
+  }
+
+  hasLegacyMigration(accountId = 'default') {
+    const accId = String(accountId || 'default');
+    return this.getMetadata(`legacy_migrated:${accId}`) === '1';
+  }
+
+  markLegacyMigrated(accountId = 'default') {
+    const accId = String(accountId || 'default');
+    return this.setMetadata(`legacy_migrated:${accId}`, '1');
+  }
+
   // --- COMPREHENSIVE LOAD ALL ---
   loadAllLibrary(accountId = 'default') {
     return {
       albums: this.getSavedAlbums(accountId),
       playlists: this.getPlaylists(accountId),
       favorites: this.getFavorites(accountId),
-      history: this.getHistory(100)
+      history: this.getHistory(100),
+      migrated: this.hasLegacyMigration(accountId)
     };
   }
 
@@ -631,6 +734,8 @@ class LibraryDatabase {
         }
       }
     }
+
+    this.markLegacyMigrated(accountId);
 
     return {
       success: true,

@@ -2111,7 +2111,7 @@ function renderPlaylistsList() {
     btnDeleteSel.style.cssText = 'font-size:12px;padding:4px 10px;border-radius:8px;background:rgba(239,68,68,0.18);color:#f87171;cursor:pointer;font-weight:600;';
     btnDeleteSel.textContent = `Xóa (${__selectedPlaylistIds.size})`;
     btnDeleteSel.disabled = __selectedPlaylistIds.size === 0;
-    btnDeleteSel.onclick = () => {
+    btnDeleteSel.onclick = async () => {
       if (__selectedPlaylistIds.size === 0) return;
       const toDelete = state.playlists.filter(p => __selectedPlaylistIds.has(p.id));
       try {
@@ -2123,7 +2123,7 @@ function renderPlaylistsList() {
         localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify([...set]));
       } catch (_) {}
       state.playlists = state.playlists.filter(p => !__selectedPlaylistIds.has(p.id));
-      localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
+      await persistPlaylistsSnapshot(state.playlists);
       if (state.currentView === 'playlist-detail' && __selectedPlaylistIds.has(state.currentPlaylistId)) {
         switchView('home');
       }
@@ -2727,7 +2727,35 @@ function removeTrackFromCurrentPlaylist(trackId) {
   openPlaylistDetail(state.currentPlaylistId);
 }
 
-function deleteCurrentPlaylist() {
+function persistPlaylistsSnapshot(playlists) {
+  const snapshot = Array.isArray(playlists) ? playlists.slice() : [];
+  try {
+    localStorage.setItem('devsize_playlists', JSON.stringify(snapshot));
+  } catch (err) {
+    console.error('[library] localStorage.setItem(devsize_playlists) failed:', err);
+  }
+  const dbApi = window.electronAPI && window.electronAPI.libraryDb;
+  const replaceFn = dbApi && (dbApi.replacePlaylists || dbApi.savePlaylists);
+  if (typeof replaceFn === 'function') {
+    const runWrite = async () => {
+      const res = await replaceFn(snapshot, 'default');
+      if (res && res.success === false) {
+        console.error('[library] replacePlaylists failed:', res.error);
+      }
+      return res;
+    };
+    if (typeof window.__eclipseEnqueueLibraryDbWrite === 'function') {
+      return window.__eclipseEnqueueLibraryDbWrite('playlists', runWrite);
+    }
+    return runWrite().catch((err) => {
+      console.error('[library] replacePlaylists error:', err);
+      return { success: false, error: err && err.message ? err.message : String(err) };
+    });
+  }
+  return Promise.resolve({ success: true });
+}
+
+async function deleteCurrentPlaylist() {
   if (!state.currentPlaylistId) return;
   const victim = state.playlists.find(p => p.id === state.currentPlaylistId);
   if (victim && victim.ytId) {
@@ -2739,7 +2767,7 @@ function deleteCurrentPlaylist() {
     } catch (_) {}
   }
   state.playlists = state.playlists.filter(p => p.id !== state.currentPlaylistId);
-  localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
+  await persistPlaylistsSnapshot(state.playlists);
   state.currentPlaylistId = null;
   renderPlaylistsList();
   switchView('discover');

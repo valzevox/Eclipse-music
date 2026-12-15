@@ -175,8 +175,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   libraryDb: {
     loadAll: (accountId) => ipcRenderer.invoke('library-db:load-all', accountId),
     saveAlbums: (albums, accountId) => ipcRenderer.invoke('library-db:save-albums', { albums, accountId }),
+    replaceAlbums: (albums, accountId) => ipcRenderer.invoke('library-db:replace-albums', { albums, accountId }),
     deleteAlbum: (id, accountId, entityType) => ipcRenderer.invoke('library-db:delete-album', { id, accountId, entityType }),
     savePlaylists: (playlists, accountId) => ipcRenderer.invoke('library-db:save-playlists', { playlists, accountId }),
+    replacePlaylists: (playlists, accountId) => ipcRenderer.invoke('library-db:replace-playlists', { playlists, accountId }),
     deletePlaylist: (id) => ipcRenderer.invoke('library-db:delete-playlist', { id }),
     saveFavorites: (tracks, accountId) => ipcRenderer.invoke('library-db:save-favorites', { tracks, accountId }),
     addFavorite: (track, accountId) => ipcRenderer.invoke('library-db:add-favorite', { track, accountId }),

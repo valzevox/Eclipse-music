@@ -304,11 +304,30 @@ function setSavedAlbums(list) {
   cachedSavedAlbums = Array.isArray(list) ? list : [];
   try {
     localStorage.setItem('eclipse_saved_albums', JSON.stringify(cachedSavedAlbums));
-  } catch (_) {}
-  if (window.electronAPI && window.electronAPI.libraryDb && typeof window.electronAPI.libraryDb.saveAlbums === 'function') {
-    window.electronAPI.libraryDb.saveAlbums(cachedSavedAlbums, 'default').catch(() => {});
+  } catch (err) {
+    console.error('[artist] localStorage.setItem(eclipse_saved_albums) failed:', err);
   }
   updateAlbumsCount();
+  const dbApi = window.electronAPI && window.electronAPI.libraryDb;
+  const replaceFn = dbApi && (dbApi.replaceAlbums || dbApi.saveAlbums);
+  if (typeof replaceFn === 'function') {
+    const snapshot = cachedSavedAlbums.slice();
+    const runWrite = async () => {
+      const res = await replaceFn(snapshot, 'default');
+      if (res && res.success === false) {
+        console.error('[artist] replaceAlbums failed:', res.error);
+      }
+      return res;
+    };
+    if (typeof window.__eclipseEnqueueLibraryDbWrite === 'function') {
+      return window.__eclipseEnqueueLibraryDbWrite('albums', runWrite);
+    }
+    return runWrite().catch((err) => {
+      console.error('[artist] replaceAlbums error:', err);
+      return { success: false, error: err && err.message ? err.message : String(err) };
+    });
+  }
+  return Promise.resolve({ success: true });
 }
 
 function updateAlbumsCount() {

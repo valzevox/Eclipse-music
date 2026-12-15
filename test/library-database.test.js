@@ -155,4 +155,82 @@ describe('LibraryDatabase - SQLite Operations', () => {
     assert.strictEqual(orphans, 0);
     db.close();
   });
+
+  it('replaceSavedAlbums supports single/multi album delete and empty snapshot while preserving other accounts', () => {
+    const db = new LibraryDatabase(':memory:');
+    db.replaceSavedAlbums('default', [
+      { id: 'alb_1', title: 'Album One', artist: 'Artist 1', entityType: 'Album' },
+      { id: 'alb_2', title: 'Album Two', artist: 'Artist 2', entityType: 'Album' },
+      { id: 'alb_3', title: 'Single Three', artist: 'Artist 3', entityType: 'Single' }
+    ]);
+    db.replaceSavedAlbums('acc_other', [
+      { id: 'alb_other', title: 'Other Account Album', artist: 'Artist X', entityType: 'Album' }
+    ]);
+
+    // Single album delete
+    db.replaceSavedAlbums('default', [
+      { id: 'alb_1', title: 'Album One', artist: 'Artist 1', entityType: 'Album' },
+      { id: 'alb_3', title: 'Single Three', artist: 'Artist 3', entityType: 'Single' }
+    ]);
+    assert.deepStrictEqual(
+      db.getSavedAlbums('default').map(a => a.id).sort(),
+      ['alb_1', 'alb_3']
+    );
+    assert.strictEqual(db.getSavedAlbums('acc_other').length, 1);
+
+    // Multi-album / empty snapshot clears default account only
+    db.replaceSavedAlbums('default', []);
+    assert.strictEqual(db.getSavedAlbums('default').length, 0);
+    assert.strictEqual(db.getSavedAlbums('acc_other').length, 1);
+    db.close();
+  });
+
+  it('replacePlaylists deletes non-default YTM playlists and clears playlist_songs explicitly', () => {
+    const db = new LibraryDatabase(':memory:');
+    db.replacePlaylists('ytm_user_1', [
+      { id: 'yt_pl_1', name: 'YTM Mix 1', ytId: 'PL111', tracks: [{ id: 's1', title: 'T1', artist: 'A1' }] },
+      { id: 'yt_pl_2', name: 'YTM Mix 2', ytId: 'PL222', tracks: [{ id: 's2', title: 'T2', artist: 'A2' }] }
+    ]);
+    db.replacePlaylists('default', [
+      { id: 'def_pl_1', name: 'Default Mix', tracks: [{ id: 's3', title: 'T3', artist: 'A3' }] }
+    ]);
+
+    db.replacePlaylists('ytm_user_1', [
+      { id: 'yt_pl_1', name: 'YTM Mix 1', ytId: 'PL111', tracks: [{ id: 's1', title: 'T1', artist: 'A1' }] }
+    ]);
+
+    assert.deepStrictEqual(db.getPlaylists('ytm_user_1').map(p => p.id), ['yt_pl_1']);
+    assert.strictEqual(db.getPlaylists('default').length, 1);
+    const deletedSongsCount = db.db.prepare('SELECT COUNT(*) AS cnt FROM playlist_songs WHERE playlist_id = ?').get('yt_pl_2').cnt;
+    assert.strictEqual(deletedSongsCount, 0);
+
+    // Empty snapshot clears ytm_user_1 only
+    db.replacePlaylists('ytm_user_1', []);
+    assert.strictEqual(db.getPlaylists('ytm_user_1').length, 0);
+    assert.strictEqual(db.getPlaylists('default').length, 1);
+    db.close();
+  });
+
+  it('persists durable legacy migration marker in SQLite metadata even when DB becomes empty', () => {
+    const db = new LibraryDatabase(':memory:');
+    assert.strictEqual(db.hasLegacyMigration('default'), false);
+    assert.strictEqual(db.loadAllLibrary('default').migrated, false);
+
+    const migRes = db.migrateFromLegacy({
+      albums: [{ id: 'alb_m1', title: 'Migrated Album', artist: 'A1' }],
+      playlists: [{ id: 'pl_m1', name: 'Migrated Playlist', tracks: [] }]
+    }, 'default');
+    assert.strictEqual(migRes.success, true);
+    assert.strictEqual(db.hasLegacyMigration('default'), true);
+    assert.strictEqual(db.loadAllLibrary('default').migrated, true);
+
+    // User deletes all albums and playlists; migrated marker remains true so stale localStorage is cleared
+    db.replaceSavedAlbums('default', []);
+    db.replacePlaylists('default', []);
+    const loaded = db.loadAllLibrary('default');
+    assert.strictEqual(loaded.migrated, true);
+    assert.deepStrictEqual(loaded.albums, []);
+    assert.deepStrictEqual(loaded.playlists, []);
+    db.close();
+  });
 });

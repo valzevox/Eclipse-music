@@ -348,7 +348,16 @@ function runGUI() {
 
   ipcMain.handle('library-db:save-albums', async (event, { albums, accountId = 'default' } = {}) => {
     try {
-      getLibraryDb().setSavedAlbums(albums, accountId);
+      getLibraryDb().replaceSavedAlbums(accountId, albums);
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('library-db:replace-albums', async (event, { albums, accountId = 'default' } = {}) => {
+    try {
+      getLibraryDb().replaceSavedAlbums(accountId, albums);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
@@ -366,7 +375,16 @@ function runGUI() {
 
   ipcMain.handle('library-db:save-playlists', async (event, { playlists, accountId = 'default' } = {}) => {
     try {
-      getLibraryDb().setPlaylists(playlists, accountId);
+      getLibraryDb().replacePlaylists(accountId, playlists);
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('library-db:replace-playlists', async (event, { playlists, accountId = 'default' } = {}) => {
+    try {
+      getLibraryDb().replacePlaylists(accountId, playlists);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
