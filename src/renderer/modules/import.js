@@ -2843,11 +2843,13 @@ function openLinkImportModal(platform = '') {
     else if (platform === 'ytmusic') titleEl.textContent = 'Import from YouTube Music';
     else if (platform === 'soundcloud') titleEl.textContent = 'Import from SoundCloud';
     else if (platform === 'yandex') titleEl.textContent = 'Import from Yandex Music';
+    else if (platform === 'tiktok') titleEl.textContent = 'Import from TikTok';
+    else if (platform === 'facebook') titleEl.textContent = 'Import from Facebook';
     else titleEl.textContent = 'Import from link';
   }
 
   if (linkModesContainer) {
-    if (platform === 'soundcloud' || platform === 'yandex') {
+    if (platform === 'soundcloud' || platform === 'yandex' || platform === 'tiktok' || platform === 'facebook') {
       linkModesContainer.classList.add('hidden');
     } else {
       linkModesContainer.classList.remove('hidden');
@@ -2867,6 +2869,10 @@ function openLinkImportModal(platform = '') {
       linkImportUrl.placeholder = 'Paste a SoundCloud playlist or track link';
     } else if (platform === 'yandex') {
       linkImportUrl.placeholder = 'Paste a Yandex Music playlist link';
+    } else if (platform === 'tiktok') {
+      linkImportUrl.placeholder = 'Paste a TikTok video link';
+    } else if (platform === 'facebook') {
+      linkImportUrl.placeholder = 'Paste a Facebook video or Reel link';
     } else {
       linkImportUrl.placeholder = 'Paste a YouTube, YouTube Music, SoundCloud or Yandex Music link';
     }
@@ -2929,6 +2935,71 @@ async function handleLinkImportAction() {
 
   closeLinkImportModal();
   showImportSpinnerToast('Importing playlist...');
+
+  if (currentLinkImportPlatform === 'tiktok' || currentLinkImportPlatform === 'facebook' || url.includes('tiktok.com') || url.includes('facebook.com') || url.includes('fb.watch')) {
+    const isFb = currentLinkImportPlatform === 'facebook' || url.includes('facebook.com') || url.includes('fb.watch');
+    const hasBusy = typeof beginBusy === 'function';
+    if (hasBusy) beginBusy('import');
+
+    try {
+      const res = isFb
+        ? await fetch(`http://127.0.0.1:${state.serverPort}/api/facebook-import?url=${encodeURIComponent(url)}`)
+        : await fetch(`http://127.0.0.1:${state.serverPort}/api/tiktok-import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url }),
+          });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.track) {
+        dismissImportSpinnerToast();
+        showToast(data.error || `Failed to import from ${isFb ? 'Facebook' : 'TikTok'}`, 'error');
+        return;
+      }
+
+      const track = data.track;
+      const targetSel = document.getElementById('link-import-target');
+      const targetPlId = targetSel ? targetSel.value : '__new__';
+      if (targetPlId === '__favorites__') {
+        const existingMap = new Set(state.favorites.map(f => getTrackCanonicalId(f) || f.id));
+        if (!existingMap.has(getTrackCanonicalId(track) || track.id)) {
+          state.favorites.push(stampAddedAt(track));
+          localStorage.setItem('devsize_favorites', JSON.stringify(state.favorites.map(sanitizeTrackForStorage)));
+          if (typeof updateFavoritesBadge === 'function') updateFavoritesBadge();
+          if (typeof updateFavoriteIcon === 'function') updateFavoriteIcon();
+          if (state.currentView === 'favorites' && typeof renderFavoritesView === 'function') renderFavoritesView();
+        }
+      } else if (targetPlId !== '__new__' && targetPlId !== 'new') {
+        const targetPl = state.playlists.find(p => p.id === targetPlId);
+        if (targetPl) {
+          targetPl.tracks = targetPl.tracks || [];
+          targetPl.tracks.push(stampAddedAt(track));
+          savePlaylists();
+          if (typeof renderPlaylistsGrid === 'function') renderPlaylistsGrid();
+        }
+      } else {
+        const newPl = {
+          id: 'pl_' + Date.now(),
+          name: track.title || (isFb ? 'Facebook Audio' : 'TikTok Audio'),
+          tracks: [stampAddedAt(track)],
+          cover: track.thumbnail || '',
+          createdAt: Date.now(),
+        };
+        state.playlists.push(newPl);
+        savePlaylists();
+        if (typeof renderPlaylistsGrid === 'function') renderPlaylistsGrid();
+      }
+
+      dismissImportSpinnerToast();
+      showToast(`Imported "${track.title || 'audio'}"`, 'success');
+      return;
+    } catch (err) {
+      dismissImportSpinnerToast();
+      showToast(err.message || 'Import failed', 'error');
+      return;
+    } finally {
+      if (hasBusy && typeof endBusy === 'function') endBusy('import');
+    }
+  }
 
   if (currentLinkImportPlatform === 'yandex' || url.includes('music.yandex.') || url.includes('yandex.')) {
     const hasBusy = typeof beginBusy === 'function';
@@ -3740,4 +3811,29 @@ if (typeof document !== 'undefined') {
   } else {
     setTimeout(() => checkGoogleAuthStatus(), 0);
   }
+}
+
+
+async function refreshImportedVideoTrackStream(track) {
+  if (!track || !track.sourceUrl) return null;
+  if (track.platform !== 'facebook' && track.platform !== 'tiktok') return null;
+  try {
+    const res = track.platform === 'facebook'
+      ? await fetch(`http://127.0.0.1:${state.serverPort}/api/facebook-import?url=${encodeURIComponent(track.sourceUrl)}`)
+      : await fetch(`http://127.0.0.1:${state.serverPort}/api/tiktok-import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: track.sourceUrl }),
+        });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success && data.track && data.track.streamUrl) {
+      track.streamUrl = data.track.streamUrl;
+      return track.streamUrl;
+    }
+  } catch (_) {}
+  return null;
+}
+
+if (typeof window !== 'undefined') {
+  window.refreshImportedVideoTrackStream = refreshImportedVideoTrackStream;
 }

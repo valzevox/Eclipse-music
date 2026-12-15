@@ -8304,6 +8304,8 @@ const TOKEN_PROTECTED_ROUTES = new Set([
   '/api/save-custom-lyrics',
   '/api/encode',
   '/api/yandex-import',
+  '/api/facebook-import',
+  '/api/tiktok-import',
   '/api/ytm/mv',
   '/api/ytm/mv-stream',
   '/api/ytm/mv-storyboard',
@@ -11483,6 +11485,52 @@ const server = http.createServer(async (req, res) => {
   if (parsedUrl.pathname === '/api/yandex-import') {
     const yandexUrl = parsedUrl.query.url || '';
     return handleYandexImport(req, res, yandexUrl);
+  }
+
+  if (parsedUrl.pathname === '/api/facebook-import' && req.method === 'GET') {
+    const fbUrl = (parsedUrl.query && parsedUrl.query.url) || '';
+    try {
+      const { extractFacebookAudio } = require('./facebook-video');
+      const track = await extractFacebookAudio(fbUrl);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: true, track }));
+    } catch (err) {
+      const status = err && (err.code === 'invalid_facebook_url' || err.code === 'facebook_video_id_not_found') ? 400 : 502;
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: false, error: (err && err.code) || (err && err.message) || 'facebook_import_failed' }));
+    }
+  }
+
+  if (parsedUrl.pathname === '/api/tiktok-import' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => {
+      if (res.writableEnded) return;
+      body += chunk;
+      if (body.length > MAX_BODY_BYTES) {
+        body = '';
+        req.removeAllListeners('data');
+        req.removeAllListeners('end');
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'payload too large' }));
+        req.resume();
+      }
+    });
+    req.on('end', async () => {
+      if (res.writableEnded) return;
+      const payload = safeJsonParse(body, {});
+      const ttUrl = String((payload && payload.url) || '').trim();
+      try {
+        const { extractTikTokAudio } = require('./tiktok-video');
+        const track = await extractTikTokAudio(ttUrl);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, track }));
+      } catch (err) {
+        const status = err && (err.code === 'invalid_tiktok_url' || err.code === 'unsafe_tiktok_redirect') ? 400 : 502;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: (err && err.code) || (err && err.message) || 'tiktok_import_failed' }));
+      }
+    });
+    return;
   }
 
   if (parsedUrl.pathname === '/api/match-track') {
