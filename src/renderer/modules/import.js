@@ -323,28 +323,57 @@ function getSpotifyHeaders() {
 }
 const spotifyHeaders = getSpotifyHeaders();
 
+function applyExternalSessionStatusToImport(res) {
+  const statusObj = (res && res.status) || res || {};
+  const stateVal = (res && res.state) || '';
+  spotifyConnected = statusObj.connected === true;
+  if (spLoginStatus) {
+    if (spotifyConnected) {
+      spLoginStatus.textContent = 'Connected';
+      spLoginStatus.style.color = 'var(--md-sys-color-primary, #6750A4)';
+    } else if (stateVal === 'pairing' || statusObj.sessionStatus === 'PAIRING') {
+      spLoginStatus.textContent = 'Pairing';
+      spLoginStatus.style.color = 'var(--md-sys-color-on-surface-variant)';
+    } else if (statusObj.errorCode === 'EXPIRED' || statusObj.sessionStatus === 'EXPIRED' || stateVal === 'expired') {
+      spLoginStatus.textContent = 'Expired / Invalid session';
+      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
+    } else if (statusObj.errorCode === 'NETWORK_UNAVAILABLE') {
+      spLoginStatus.textContent = 'Network unavailable';
+      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
+    } else if (statusObj.errorCode === 'SECURE_STORAGE_UNAVAILABLE') {
+      spLoginStatus.textContent = 'Secure storage unavailable';
+      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
+    } else if (statusObj.error || (res && res.error)) {
+      spLoginStatus.textContent = statusObj.error || res.error;
+      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
+    } else {
+      spLoginStatus.textContent = 'Not connected';
+      spLoginStatus.style.color = 'var(--md-sys-color-outline)';
+    }
+  }
+  if (currentSpotifyImportMode === 'login' && btnConfirmSpotifyImport && btnConfirmSpotifyImport.dataset.action !== 'done') {
+    btnConfirmSpotifyImport.disabled = !spotifyConnected;
+  }
+}
+
 async function checkSpotifyAuthStatus() {
   try {
-    const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/spotify-status`, { headers: getSpotifyHeaders() });
-    const data = await res.json();
-    spotifyConnected = !!data.connected;
-    if (spLoginStatus) {
-      if (spotifyConnected) {
-        spLoginStatus.textContent = data.error ? `Connected · ${data.error}` : 'Connected';
-        spLoginStatus.style.color = 'var(--md-sys-color-primary, #6750A4)';
-      } else if (data.error) {
-        spLoginStatus.textContent = data.error;
-        spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-      } else {
-        spLoginStatus.textContent = 'Not connected';
-        spLoginStatus.style.color = 'var(--md-sys-color-outline)';
-      }
+    const api = window.electronAPI;
+    if (!api || typeof api.externalSessionGetStatus !== 'function') {
+      applyExternalSessionStatusToImport({ connected: false });
+      return;
     }
-    if (currentSpotifyImportMode === 'login' && btnConfirmSpotifyImport && btnConfirmSpotifyImport.dataset.action !== 'done') {
-      btnConfirmSpotifyImport.disabled = !spotifyConnected;
-    }
+    const res = await api.externalSessionGetStatus();
+    applyExternalSessionStatusToImport(res);
   } catch (e) {}
 }
+
+if (window.electronAPI && typeof window.electronAPI.onExternalSessionResult === 'function') {
+  window.electronAPI.onExternalSessionResult((payload) => {
+    applyExternalSessionStatusToImport(payload);
+  });
+}
+checkSpotifyAuthStatus();
 
 function classifyImportError(provider, statusOrError, body) {
   let status = typeof statusOrError === 'number' ? statusOrError : 0;
@@ -524,26 +553,19 @@ if (btnSpLogin) {
           return;
         }
         try {
-          const sRes = await fetch(`http://127.0.0.1:${state.serverPort}/api/spotify-status`, { headers: getSpotifyHeaders() });
-          const sData = await sRes.json();
-          if (sData.connected) {
+          const api = window.electronAPI;
+          const sData = (api && typeof api.externalSessionGetStatus === 'function')
+            ? await api.externalSessionGetStatus()
+            : { connected: false };
+          const statusObj = (sData && sData.status) || sData || {};
+          if (statusObj.connected === true) {
             clearInterval(spLoginPollTimer);
             spLoginPollTimer = null;
-            spotifyConnected = true;
-            if (spLoginStatus) {
-              spLoginStatus.textContent = sData.error ? `Connected · ${sData.error}` : 'Connected';
-              spLoginStatus.style.color = 'var(--md-sys-color-primary, #6750A4)';
-            }
-            if (currentSpotifyImportMode === 'login' && btnConfirmSpotifyImport) {
-              btnConfirmSpotifyImport.disabled = false;
-            }
-          } else if (sData.error) {
+            applyExternalSessionStatusToImport(sData);
+          } else if (statusObj.error || (sData && sData.error)) {
             clearInterval(spLoginPollTimer);
             spLoginPollTimer = null;
-            if (spLoginStatus) {
-              spLoginStatus.textContent = sData.error;
-              spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-            }
+            applyExternalSessionStatusToImport(sData);
             return;
           }
         } catch (e) {}

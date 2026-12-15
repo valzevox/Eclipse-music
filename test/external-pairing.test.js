@@ -745,7 +745,7 @@ test('BrowserPairingServer: returns UNVERIFIED_WEB_SESSION payload when onCookie
         cookies: [{ name: 'sp_dc', value: 'unverified-cookie-val', domain: 'open.spotify.com', secure: true }]
       })
     });
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 200, JSON.stringify(res.json));
     assert.equal(res.json.success, true);
     assert.equal(res.json.transferAccepted, true);
     assert.equal(res.json.authenticated, false);
@@ -883,4 +883,111 @@ test('Extension popup.js: handles authenticated === false transferAccepted respo
   assert.equal(els.status.textContent, 'Session transferred to Eclipse!');
   assert.equal(els.status.textContent.includes('Connected successfully.'), false);
   assert.equal(els.status.className, 'status success');
+});
+
+test('external-cookie-validator: accepts valid accounts.spotify.com and .spotify.com sp_dc cookies', () => {
+  const futureEpoch = Math.floor(Date.now() / 1000) + 3600;
+  const accountsRes = validateExternalSessionCookies([
+    {
+      name: EXTERNAL_COOKIE_NAME,
+      value: 'sp-dc-accounts-domain-123',
+      domain: 'accounts.spotify.com',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      hostOnly: true,
+      expirationDate: futureEpoch
+    }
+  ]);
+  assert.equal(accountsRes.name, EXTERNAL_COOKIE_NAME);
+  assert.equal(accountsRes.domain, 'accounts.spotify.com');
+
+  const dotDomainRes = validateExternalSessionCookies([
+    {
+      name: EXTERNAL_COOKIE_NAME,
+      value: 'sp-dc-dot-domain-456',
+      domain: '.spotify.com',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      expirationDate: futureEpoch
+    }
+  ]);
+  assert.equal(dotDomainRes.name, EXTERNAL_COOKIE_NAME);
+  assert.equal(dotDomainRes.domain, '.spotify.com');
+});
+
+test('BrowserPairingServer: valid extension pairing reaches ExternalSessionService.importFromCookies()', async () => {
+  const os = require('node:os');
+  const { ExternalSessionService } = require('../src/main/browser-login/external-session-service');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-pair-svc-'));
+  const vaultPath = path.join(tmpDir, 'external-session.vault.json');
+  const prefix = Buffer.from('ENCv1:');
+  const safeStorage = {
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptString: (s) => Buffer.concat([prefix, Buffer.from(s, 'utf8')]),
+    decryptString: (b) => Buffer.from(b).subarray(prefix.length).toString('utf8')
+  };
+
+  let importCalled = false;
+  const service = new ExternalSessionService({
+    vaultPath,
+    safeStorage,
+    webClient: {
+      getProfile: async () => ({ id: 'pair-user-1', displayName: 'Paired User', avatarUrl: null }),
+      clearCache: () => {}
+    }
+  });
+
+  const server = new BrowserPairingServer({
+    target: BrowserLoginTarget.EXTERNAL_WEB,
+    isPackaged: false,
+    allowNullOriginInDev: true,
+    onCookiesReceived: async () => {
+      importCalled = true;
+      return service.importFromCookies(
+        [{ name: EXTERNAL_COOKIE_NAME, value: 'secret-paired-sp-dc-token', domain: '.spotify.com', path: '/', secure: true }],
+        { source: 'extension_pairing' }
+      );
+    }
+  });
+
+  const { port, nonce } = await server.start();
+  try {
+    const res = await sendRawHttpRequest({
+      port,
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        Origin: 'null',
+        'Content-Type': 'application/json',
+        'X-Eclipse-Nonce': nonce
+      },
+      body: JSON.stringify({
+        version: 1,
+        target: BrowserLoginTarget.EXTERNAL_WEB,
+        cookies: [
+          {
+            name: EXTERNAL_COOKIE_NAME,
+            value: 'secret-paired-sp-dc-token',
+            domain: '.spotify.com',
+            path: '/',
+            secure: true,
+            httpOnly: true
+          }
+        ]
+      })
+    });
+
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(res.json.success, true);
+    assert.equal(importCalled, true);
+    assert.equal(service.getStatus().connected, true, JSON.stringify(service.getStatus()));
+    assert.equal(service.getStatus().authType, 'web_session');
+    assert.equal(JSON.stringify(res.json).includes('secret-paired-sp-dc-token'), false);
+    assert.equal(JSON.stringify(service.getStatus()).includes('secret-paired-sp-dc-token'), false);
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

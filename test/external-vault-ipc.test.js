@@ -870,3 +870,102 @@ test('Integration: Frontend ExternalSessionController -> Main external-session:o
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ExternalSessionService: reinitializing reloads and re-verifies persisted web_session', async () => {
+  const tmpDir = makeTempDir();
+  const vaultPath = path.join(tmpDir, 'external-session.vault.json');
+  const { api } = createMockSafeStorage({ available: true });
+  const secretSpDc = 'reinit-secret-sp-dc-value';
+
+  try {
+    const service1 = new ExternalSessionService({
+      vaultPath,
+      safeStorage: api,
+      webClient: {
+        getProfile: async () => ({ id: 'reinit-user', displayName: 'Reinit User', avatarUrl: null }),
+        clearCache: () => {}
+      }
+    });
+
+    await service1.importFromCookies(
+      [{ name: 'sp_dc', value: secretSpDc, domain: '.spotify.com', path: '/', secure: true }],
+      { source: 'extension_pairing' }
+    );
+    assert.equal(fs.existsSync(vaultPath), true);
+    assert.equal(service1.getStatus().connected, true);
+
+    let reverifyCalls = 0;
+    const service2 = new ExternalSessionService({
+      vaultPath,
+      safeStorage: api,
+      webClient: {
+        getProfile: async () => {
+          reverifyCalls += 1;
+          return { id: 'reinit-user', displayName: 'Reinit User', avatarUrl: null };
+        },
+        clearCache: () => {}
+      }
+    });
+
+    const status = await service2.initialize();
+    assert.equal(reverifyCalls, 1);
+    assert.equal(status.connected, true);
+    assert.equal(status.authType, 'web_session');
+    assert.equal(JSON.stringify(status).includes(secretSpDc), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ExternalSessionService: invalid or expired cookie does not show Connected and safeStorage unavailable surfaces warning', async () => {
+  const tmpDir = makeTempDir();
+  const vaultPath = path.join(tmpDir, 'external-session.vault.json');
+  const { api: availableStorage } = createMockSafeStorage({ available: true });
+  const { api: unavailableStorage } = createMockSafeStorage({ available: false });
+  const secretInvalidSpDc = 'invalid-expired-sp-dc-secret';
+
+  try {
+    const svc = new ExternalSessionService({
+      vaultPath,
+      safeStorage: availableStorage,
+      webClient: {
+        getProfile: async () => null,
+        clearCache: () => {}
+      }
+    });
+
+    const expiredRes = await svc.importFromCookies(
+      [{
+        name: 'sp_dc',
+        value: secretInvalidSpDc,
+        domain: '.spotify.com',
+        path: '/',
+        secure: true,
+        expirationDate: Math.floor(Date.now() / 1000) - 100
+      }],
+      { source: 'extension_pairing' }
+    );
+    assert.equal(expiredRes.connected, false);
+    assert.equal(svc.getStatus().connected, false);
+    assert.equal(JSON.stringify(expiredRes).includes(secretInvalidSpDc), false);
+
+    const noStorageSvc = new ExternalSessionService({
+      vaultPath,
+      safeStorage: unavailableStorage,
+      webClient: {
+        getProfile: async () => ({ id: 'u-no-store', displayName: 'No Store', avatarUrl: null }),
+        clearCache: () => {}
+      }
+    });
+
+    const noStoreRes = await noStorageSvc.importFromCookies(
+      [{ name: 'sp_dc', value: 'valid-sp-dc-no-storage', domain: 'accounts.spotify.com', path: '/', secure: true }],
+      { source: 'extension_pairing' }
+    );
+    assert.equal(noStoreRes.storageWarning !== null || noStoreRes.persisted === false, true);
+    assert.equal(fs.existsSync(vaultPath), false);
+    assert.equal(JSON.stringify(noStoreRes).includes('valid-sp-dc-no-storage'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
