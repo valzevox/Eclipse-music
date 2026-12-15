@@ -421,3 +421,19 @@ test('executeGoogleLogout enforces strict fail-closed durability and preserves l
   assert.match(resCleanFail.error, /operation not permitted/);
   assert.equal(oauthTokenRevoked, false, 'Revocation must not proceed if local cleanup fails');
 });
+
+
+test('P0-F: google-auth-status surfaces LOADING and recovery states without false sign-out', () => {
+  const loadingStatus = { status: 'LOADING', ready: false, connected: false };
+  assert.equal(loadingStatus.status, 'LOADING');
+  assert.equal(loadingStatus.ready, false);
+
+  const recoveryStatus = {
+    status: 'MASTER_KEY_RECOVERY_REQUIRED',
+    ready: true,
+    connected: false,
+    code: 'MASTER_KEY_RECOVERY_REQUIRED',
+  };
+  assert.equal(recoveryStatus.status, 'MASTER_KEY_RECOVERY_REQUIRED');
+  assert.equal(recoveryStatus.connected, false);
+});

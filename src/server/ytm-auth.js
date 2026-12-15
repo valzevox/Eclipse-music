@@ -33,7 +33,60 @@ class YtmAuthManager {
     this._rotationTimer = null;
     this._clock = typeof options.clock === 'function' ? options.clock : () => Date.now();
     this._sleep = typeof options.sleep === 'function' ? options.sleep : (ms) => new Promise(r => setTimeout(r, ms));
-    this._initPromise = this.loadAccounts();
+    this._initSettled = false;
+    this._initPromise = Promise.resolve()
+      .then(() => this.loadAccounts())
+      .finally(() => { this._initSettled = true; });
+  }
+
+  getAuthStatus() {
+    if (!this._initSettled) {
+      return {
+        status: 'LOADING',
+        ready: false,
+        connected: false,
+        accountCount: 0,
+        error: null,
+        code: null,
+      };
+    }
+    if (this._lastLoadError) {
+      const code = this._lastLoadError.code || 'CORRUPTED_OR_RECOVERY_REQUIRED';
+      let status = 'CORRUPTED_OR_RECOVERY_REQUIRED';
+      if (code === 'SECURE_STORAGE_UNAVAILABLE') {
+        status = 'SECURE_STORAGE_UNAVAILABLE';
+      } else if (code === 'MASTER_KEY_RECOVERY_REQUIRED') {
+        status = 'MASTER_KEY_RECOVERY_REQUIRED';
+      }
+      return {
+        status,
+        ready: true,
+        connected: false,
+        accountCount: Array.isArray(this.accounts) ? this.accounts.length : 0,
+        error: this._lastLoadError.message || String(this._lastLoadError),
+        code,
+      };
+    }
+    const count = Array.isArray(this.accounts) ? this.accounts.length : 0;
+    const defaultAcc = this.getDefaultAccount();
+    if (count > 0 && defaultAcc) {
+      return {
+        status: 'READY_CONNECTED',
+        ready: true,
+        connected: true,
+        accountCount: count,
+        error: null,
+        code: null,
+      };
+    }
+    return {
+      status: 'READY_SIGNED_OUT',
+      ready: true,
+      connected: false,
+      accountCount: count,
+      error: null,
+      code: null,
+    };
   }
 
   getEpoch() {
@@ -277,13 +330,21 @@ class YtmAuthManager {
               return this.accounts;
             }
           }
+          const corruptErr = new Error('Encrypted accounts payload is corrupted or unreadable');
+          corruptErr.code = 'CORRUPTED_OR_RECOVERY_REQUIRED';
+          this._lastLoadError = corruptErr;
+          return this.accounts;
         } catch (encErr) {
           if (encErr && (encErr.code === 'MASTER_KEY_RECOVERY_REQUIRED' || encErr.code === 'SECURE_STORAGE_UNAVAILABLE')) {
             this._lastLoadError = encErr;
             logger.log('warn', `ytm-auth: Recovery/security guard triggered during loadAccounts: ${encErr.message}`);
             return this.accounts;
           }
-          logger.log('warn', `ytm-auth: Failed to decrypt accounts with master key: ${encErr.message}`);
+          const wrappedErr = encErr instanceof Error ? encErr : new Error(String(encErr || 'Decryption failed'));
+          if (!wrappedErr.code) wrappedErr.code = 'CORRUPTED_OR_RECOVERY_REQUIRED';
+          this._lastLoadError = wrappedErr;
+          logger.log('warn', `ytm-auth: Failed to decrypt accounts with master key: ${wrappedErr.message}`);
+          return this.accounts;
         }
       }
 

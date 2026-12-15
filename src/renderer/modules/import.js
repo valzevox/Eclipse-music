@@ -1438,10 +1438,15 @@ const linkImportProgressLabel = document.getElementById('link-import-progress-la
 const linkImportWavyContainer = document.getElementById('link-import-wavy-container');
 const linkImportBtnText = document.getElementById('link-import-btn-text');
 
-async function checkGoogleAuthStatus() {
+async function checkGoogleAuthStatus(attempt = 0) {
   try {
     if (window.electronAPI && window.electronAPI.googleAuthStatus) {
       const res = await window.electronAPI.googleAuthStatus();
+      if (res && res.status === 'LOADING' && attempt < 10) {
+        const delayMs = Math.min(250 * Math.pow(1.5, attempt), 2000);
+        setTimeout(() => checkGoogleAuthStatus(attempt + 1), delayMs);
+        return;
+      }
       googleConnected = !!(res && res.loggedIn);
     } else {
       googleConnected = false;

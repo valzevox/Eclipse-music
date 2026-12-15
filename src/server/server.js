@@ -12133,11 +12133,19 @@ if (parsedUrl.pathname === '/api/ytm/login-url') {
     return res.end(JSON.stringify({ success: true, loginUrl: ytmAuth.getLoginUrl() }));
   }
 
+  if (parsedUrl.pathname === '/api/ytm/auth-status') {
+    const authStatus = typeof ytmAuth.getAuthStatus === 'function' ? ytmAuth.getAuthStatus() : { status: 'READY_SIGNED_OUT', ready: true, connected: false, accountCount: 0, error: null, code: null };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ success: true, ...authStatus }));
+  }
+
   if (parsedUrl.pathname === '/api/ytm/accounts') {
+    if (typeof ytmAuth.init === 'function') await ytmAuth.init();
     const accounts = ytmAuth.listAccounts();
     const active = ytmAuth.getActiveAccount();
+    const authStatus = typeof ytmAuth.getAuthStatus === 'function' ? ytmAuth.getAuthStatus() : null;
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ success: true, accounts, activeAccount: active }));
+    return res.end(JSON.stringify({ success: true, accounts, activeAccount: active, authStatus }));
   }
 
 if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST') {
@@ -13396,11 +13404,20 @@ function startServer(port = PORT, options = {}) {
     return Promise.resolve(address && typeof address === 'object' ? address.port : port);
   }
   return new Promise((resolve, reject) => {
-    server.listen(port, '0.0.0.0', () => {
-      const p = server.address().port;
+    const finalizeStart = async (p, isFallback) => {
       currentActivePort = p;
-      console.log(`devsize internal server running on http://127.0.0.1:${p}`);
-      ytmAuth.init().then(() => ytmAuth.startRotationTimer()).catch(() => {});
+      console.log(`devsize internal server running on ${isFallback ? 'fallback port ' : ''}http://127.0.0.1:${p}`);
+      try {
+        if (typeof ytmAuth.init === 'function') {
+          await ytmAuth.init();
+        }
+        const authStatus = typeof ytmAuth.getAuthStatus === 'function' ? ytmAuth.getAuthStatus() : null;
+        if (!authStatus || authStatus.status === 'READY_CONNECTED' || authStatus.status === 'READY_SIGNED_OUT') {
+          if (typeof ytmAuth.startRotationTimer === 'function') {
+            ytmAuth.startRotationTimer();
+          }
+        }
+      } catch (_) {}
       try {
         const tools = require('./tools');
         if (!resolveBinary('yt-dlp') || !resolveBinary('ffmpeg')) {
@@ -13410,21 +13427,14 @@ function startServer(port = PORT, options = {}) {
         }
       } catch (_) {}
       resolve(p);
+    };
+
+    server.listen(port, '0.0.0.0', () => {
+      finalizeStart(server.address().port, false);
     }).on('error', (err) => {
       if (err.code === 'EADDRINUSE') {
         server.listen(0, '0.0.0.0', () => {
-          const p = server.address().port;
-          currentActivePort = p;
-          console.log(`devsize internal server running on fallback port http://127.0.0.1:${p}`);
-          try {
-            const tools = require('./tools');
-            if (!resolveBinary('yt-dlp') || !resolveBinary('ffmpeg')) {
-              tools.ensureTools().catch(() => {});
-            } else {
-              tools.updateYtDlpIfManaged().catch(() => {});
-            }
-          } catch (_) {}
-          resolve(p);
+          finalizeStart(server.address().port, true);
         });
       } else {
         reject(err);

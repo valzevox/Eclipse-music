@@ -480,3 +480,95 @@ test('E. P0.2: /api/ytm/intercept-cookie returns HTTP 503 and code: MASTER_KEY_R
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('P0-F: restart restore, LOADING while loadAccounts delayed -> READY_CONNECTED, MASTER_KEY_RECOVERY_REQUIRED preserves files, SECURE_STORAGE_UNAVAILABLE surfaces error, cookie rotation persistence', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytm-p0f-'));
+  try {
+    // 1. Restart restore & cookie rotation persistence
+    const ss = {
+      isEncryptionAvailable: () => true,
+      encryptString: (str) => Buffer.from(`enc:${str}`, 'utf8'),
+      decryptString: (buf) => {
+        const s = buf.toString('utf8');
+        if (!s.startsWith('enc:')) throw new Error('bad cipher');
+        return s.slice(4);
+      },
+    };
+    const mgr1 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgr1.init();
+    assert.equal(mgr1.getAuthStatus().status, 'READY_SIGNED_OUT');
+    mgr1.accounts = [{
+      id: 'ch_1',
+      name: 'Test User',
+      handle: '@test',
+      cookie: 'SAPISID=old_sap; SID=old_sid; SSID=old_ssid',
+      isDefault: true,
+      lastSync: Date.now(),
+    }];
+    await mgr1.saveAccounts();
+
+    // Simulate cookie rotation persistence
+    const originalFetch = global.fetch;
+    global.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: {
+        getSetCookie: () => ['SAPISID=rotated_sap; Path=/; Secure'],
+        get: () => null,
+      },
+      text: async () => '',
+    });
+    try {
+      const rotRes = await mgr1.rotateSession('ch_1');
+      assert.equal(rotRes.ok, true);
+    } finally {
+      global.fetch = originalFetch;
+    }
+
+    // Restart: new manager on same dir
+    const mgr2 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgr2.init();
+    assert.equal(mgr2.getAuthStatus().status, 'READY_CONNECTED');
+    assert.equal(mgr2.getDefaultAccount().id, 'ch_1');
+    assert.ok(mgr2.getDefaultAccount().cookie.includes('SAPISID='));
+
+    // 2. LOADING while loadAccounts delayed -> READY_CONNECTED
+    let releaseLoad;
+    class DelayedYtmAuthManager extends YtmAuthManager {
+      async loadAccounts() {
+        await new Promise((r) => { releaseLoad = r; });
+        return super.loadAccounts();
+      }
+    }
+    const mgrDelayed = new DelayedYtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    assert.equal(mgrDelayed.getAuthStatus().status, 'LOADING');
+    assert.equal(mgrDelayed.getAuthStatus().ready, false);
+    await Promise.resolve();
+    releaseLoad();
+    await mgrDelayed.init();
+    assert.equal(mgrDelayed.getAuthStatus().status, 'READY_CONNECTED');
+    assert.equal(mgrDelayed.getAuthStatus().ready, true);
+
+    // 3. MASTER_KEY_RECOVERY_REQUIRED preserves files
+    const encBefore = fs.readFileSync(path.join(dir, 'ytm-accounts.enc'));
+    fs.unlinkSync(path.join(dir, '.ytm-master-key.bin'));
+    const mgrRecovery = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgrRecovery.init();
+    assert.equal(mgrRecovery.getAuthStatus().status, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(fs.existsSync(path.join(dir, '.ytm-master-key.bin')), false);
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'ytm-accounts.enc')), encBefore);
+
+    // 4. SECURE_STORAGE_UNAVAILABLE surfaces error
+    const mgrNoSs = new YtmAuthManager(dir, null, {
+      isPackaged: true,
+      safeStorage: { isEncryptionAvailable: () => false },
+    });
+    await mgrNoSs.init();
+    assert.equal(mgrNoSs.getAuthStatus().status, 'SECURE_STORAGE_UNAVAILABLE');
+    assert.equal(mgrNoSs.getAuthStatus().connected, false);
+    assert.ok(mgrNoSs.getAuthStatus().error);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
