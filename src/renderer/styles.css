@@ -13680,6 +13680,19 @@ body.holiday-on #nav-discover .nav-home-app-icon {
   box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.28), 0 4px 14px rgba(120, 190, 255, 0.28);
 }
 
+/* Subtle winter frost-rim / snow-cap highlights along panel top edges */
+body.holiday-on .sidebar,
+body.holiday-on .playbar,
+body.holiday-on .setting-item,
+body.holiday-on .m3-group,
+body.holiday-on .glass-card,
+body.holiday-on .holiday-card {
+  border-top-color: rgba(226, 244, 255, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 6px 14px -8px rgba(190, 232, 255, 0.24);
+}
+
 .holiday-card {
   width: 100%;
   display: flex;
