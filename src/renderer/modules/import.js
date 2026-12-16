@@ -2433,7 +2433,10 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
           addedAlbumsCount = merged.added;
           updatedAlbumsCount = merged.updated;
           if (merged.added > 0 || merged.updated > 0) {
-            setSavedAlbums(merged.list);
+            const persistRes = await setSavedAlbums(merged.list);
+            if (persistRes && persistRes.success === false) {
+              throw new Error(persistRes.error || 'Failed to persist saved albums');
+            }
             if (state.currentView === 'albums' && typeof renderSavedAlbums === 'function') renderSavedAlbums();
             if (typeof updateAlbumsCount === 'function') updateAlbumsCount();
           }

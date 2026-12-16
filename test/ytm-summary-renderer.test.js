@@ -767,3 +767,48 @@ test('P0-D/P0-E: autoSyncYtmLibraryOnLogin surfaces partial failure, empty resul
   );
   assert.ok(!toasts.some(t => t.type === 'success'), 'must not show success toast on persistence failure');
 });
+
+test('P0-D/P0-E async persistence: rejects and { success: false } both surface error without claiming sync success', async () => {
+  for (const mode of ['reject', 'false']) {
+    const toasts = [];
+    const sandbox = {
+      state: { playlists: [], savedAlbums: [], currentView: 'albums' },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      window: {
+        electronAPI: {
+          googleImportLibrary: async () => ({
+            success: true,
+            accountId: 'acc1',
+            likes: [],
+            playlists: [],
+            albums: [{ id: 'MPREb_async', title: 'Async Album', artist: 'Artist', cover: 'https://lh3.googleusercontent.com/a' }],
+            playlistsMeta: { complete: true, failed: false },
+            albumsMeta: { complete: true, failed: false }
+          })
+        }
+      },
+      EclipseAlbumSyncEngine: {
+        mergeSavedAlbumEntities: (cur, inc) => ({ list: [...cur, ...inc], added: inc.length, updated: 0 })
+      },
+      getSavedAlbums: () => [],
+      setSavedAlbums: async () => {
+        if (mode === 'reject') throw new Error('async sqlite reject');
+        return { success: false, error: 'sqlite write failed' };
+      },
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      renderSavedAlbums: () => {},
+      updateAlbumsCount: () => {}
+    };
+    const vm = require('vm');
+    const fs = require('fs');
+    const path = require('path');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'import.js'), 'utf8');
+    const start = src.indexOf('async function _autoSyncYtmLibraryOnLoginImpl(');
+    const end = src.indexOf('\nfunction ', start + 10);
+    const fnSrc = src.slice(start, end > start ? end : undefined);
+    vm.runInNewContext(`${fnSrc}\nthis._run = _autoSyncYtmLibraryOnLoginImpl;`, sandbox);
+    await sandbox._run(null, { trigger: 'manual' });
+    assert.ok(toasts.some(t => t.type === 'error'), `expected error toast for mode=${mode}`);
+    assert.ok(!toasts.some(t => t.type === 'success'), `must not show success toast for mode=${mode}`);
+  }
+});

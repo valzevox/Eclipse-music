@@ -296,3 +296,100 @@ test('P0-B & P0-C: fetchFullLibrary reports partialSuccess, failedSources, and s
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('P0-C Parser: extractPlaylistsFromPage & extractAlbumsFromPage parse real InnerTube musicTwoRowItemRenderer + continuation', async () => {
+  const { auth, tmpDir } = createTempAuthManager();
+  try {
+    await auth.init();
+    auth.accounts = [{ id: 'acc-1', name: 'User', cookie: 'SAPISID=secret_ok', authUser: 0, pageId: null, isDefault: true }];
+    let plCalls = 0;
+    let albCalls = 0;
+    const lib = new YtmLibraryService(auth, {
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        if (body.browseId === 'FEmusic_liked_playlists' || body.continuation === 'PL_CONT_1') {
+          plCalls++;
+          if (plCalls === 1) {
+            return {
+              ok: true, status: 200, headers: new Map(),
+              json: async () => ({
+                contents: {
+                  singleColumnBrowseResultsRenderer: {
+                    tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{
+                      gridRenderer: {
+                        items: [{
+                          musicTwoRowItemRenderer: {
+                            title: { runs: [{ text: 'My Mix' }] },
+                            navigationEndpoint: { browseEndpoint: { browseId: 'VLPLreal123' } },
+                            thumbnailRenderer: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/pl1' }] } } }
+                          }
+                        }],
+                        continuations: [{ nextContinuationData: { continuation: 'PL_CONT_1' } }]
+                      }
+                    }] } } } }]
+                  }
+                }
+              })
+            };
+          }
+          return {
+            ok: true, status: 200, headers: new Map(),
+            json: async () => ({
+              continuationContents: {
+                gridContinuation: {
+                  items: [{
+                    musicTwoRowItemRenderer: {
+                      title: { runs: [{ text: 'My Mix 2' }] },
+                      navigationEndpoint: { browseEndpoint: { browseId: 'VLPLreal456' } },
+                      thumbnailRenderer: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/pl2' }] } } }
+                    }
+                  }]
+                }
+              }
+            })
+          };
+        }
+        if (body.browseId === 'FEmusic_liked_albums') {
+          albCalls++;
+          return {
+            ok: true, status: 200, headers: new Map(),
+            json: async () => ({
+              contents: {
+                singleColumnBrowseResultsRenderer: {
+                  tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{
+                    gridRenderer: {
+                      items: [{
+                        musicTwoRowItemRenderer: {
+                          title: { runs: [{ text: 'Starboy' }] },
+                          subtitle: { runs: [{ text: 'Album' }, { text: ' • ' }, { text: 'The Weeknd' }] },
+                          navigationEndpoint: { browseEndpoint: { browseId: 'MPREb_real789' } },
+                          thumbnailRenderer: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/alb1' }] } } }
+                        }
+                      }]
+                    }
+                  }] } } } }]
+                }
+              }
+            })
+          };
+        }
+        return { ok: true, status: 200, headers: new Map(), json: async () => ({}) };
+      }
+    });
+    const plRes = await lib.fetchLikedPlaylists();
+    assert.strictEqual(plRes.failed, false);
+    assert.strictEqual(plRes.pagesFetched, 2);
+    assert.strictEqual(plRes.playlists.length, 2);
+    assert.strictEqual(plRes.playlists[0].id, 'VLPLreal123');
+    assert.strictEqual(plRes.playlists[1].id, 'VLPLreal456');
+
+    const albRes = await lib.fetchLikedAlbums();
+    assert.strictEqual(albRes.failed, false);
+    assert.strictEqual(albRes.pagesFetched, 1);
+    assert.strictEqual(albRes.albums.length, 1);
+    assert.strictEqual(albRes.albums[0].id, 'MPREb_real789');
+    assert.strictEqual(albRes.albums[0].title, 'Starboy');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
