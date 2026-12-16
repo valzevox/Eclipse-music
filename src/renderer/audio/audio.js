@@ -958,10 +958,13 @@
   _startSpatial8d() {
     this._stopSpatial8d();
     if (!this.spatialPanner || !this.ctx) return;
-    this._spatial8dStartTime = Date.now();
+    this._spatial8dStartTime = performance.now();
     const updatePos = () => {
-      if (!this.spatial8dSettings.enabled || !this.spatialPanner || !this.ctx) return;
-      const elapsedSec = (Date.now() - this._spatial8dStartTime) / 1000;
+      if (!this.spatial8dSettings.enabled || !this.spatialPanner || !this.ctx) {
+        this._stopSpatial8d();
+        return;
+      }
+      const elapsedSec = (performance.now() - this._spatial8dStartTime) / 1000;
       const cycle = Math.max(4, this.spatial8dSettings.cycleSec || 14);
       const dirSign = this.spatial8dSettings.direction === 'ccw' ? -1 : 1;
       const theta = (2 * Math.PI * (elapsedSec % cycle) / cycle) * dirSign;
@@ -978,14 +981,14 @@
       } else if (typeof this.spatialPanner.setPosition === 'function') {
         this.spatialPanner.setPosition(x, y, z);
       }
-      this._spatial8dTimer = requestAnimationFrame(updatePos);
     };
-    this._spatial8dTimer = requestAnimationFrame(updatePos);
+    updatePos();
+    this._spatial8dTimer = setInterval(updatePos, 33);
   }
 
   _stopSpatial8d() {
     if (this._spatial8dTimer) {
-      cancelAnimationFrame(this._spatial8dTimer);
+      clearInterval(this._spatial8dTimer);
       this._spatial8dTimer = null;
     }
     if (this.spatialPanner && this.ctx) {

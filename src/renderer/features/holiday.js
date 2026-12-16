@@ -43,11 +43,11 @@
     return {
       x: rnd() * w,
       y: anywhere ? rnd() * h : -8,
-      r: 1 + depth * 2.4,
+      r: 1.4 + depth * 2.6,
       v: 14 + depth * 30,
       sway: 6 + rnd() * 14,
       phase: rnd() * 6.28,
-      a: 0.35 + depth * 0.5
+      a: 0.5 + depth * 0.45
     };
   }
 

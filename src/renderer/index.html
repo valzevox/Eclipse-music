@@ -1457,7 +1457,7 @@
             <div class="setting-item glass-control-card" id="card-prefer-official-audio">
               <div class="setting-item-top" style="align-items: center;">
                 <div style="display: flex; flex-direction: column; gap: 2px;">
-                  <span class="setting-name">Prefer official audio for music videos <span class="badge-new">NEW</span></span>
+                  <span class="setting-name">Prefer official audio for music videos</span>
                   <span class="setting-hint">Automatically match official audio tracks when playing music videos</span>
                 </div>
                 <button type="button" class="effect-switch-btn active" id="toggle-prefer-official-audio"><span class="thumb"></span></button>
@@ -1467,7 +1467,7 @@
             <div class="setting-item glass-control-card" id="card-automix-dj">
               <div class="setting-item-top" style="align-items: center;">
                 <div style="display: flex; flex-direction: column; gap: 2px;">
-                  <span class="setting-name">AutoMix DJ <span class="badge-new">NEW</span></span>
+                  <span class="setting-name">AutoMix DJ</span>
                   <span class="setting-hint">Seamless DJ-style transitions between tracks with beat-aware blending</span>
                 </div>
                 <button type="button" class="effect-switch-btn" id="toggle-automix-dj"><span class="thumb"></span></button>
@@ -1706,9 +1706,16 @@
 
             <div class="setting-item glass-control-card" id="card-listenbrainz">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between; gap: 10px;">
-                <div style="display: flex; flex-direction: column; min-width: 0;">
-                  <span class="setting-name">ListenBrainz Scrobbling <span class="badge-new">NEW</span></span>
-                  <span id="listenbrainz-status-label" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Enter user token</span>
+                <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+                  <span style="width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: #eb743b;">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M12 2L3.5 6.9v10.2L12 22l8.5-4.9V6.9L12 2zm0 2.3l6.5 3.75v7.5L12 19.3l-6.5-3.75v-7.5L12 4.3zm-2.2 3.2v9l2.2 1.25 2.2-1.25v-9L12 6.25 9.8 7.5z"/>
+                    </svg>
+                  </span>
+                  <div style="display: flex; flex-direction: column; min-width: 0;">
+                    <span class="setting-name">ListenBrainz Scrobbling <span class="badge-new">NEW</span></span>
+                    <span id="listenbrainz-status-label" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Enter user token</span>
+                  </div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                   <input type="password" id="listenbrainz-token-input" class="pill-text-input" placeholder="ListenBrainz Token" autocomplete="off" style="width: 170px; height: 32px; font-size: 12px;">
@@ -2834,13 +2841,49 @@
                 <span class="setting-name">Sleep timer</span>
                 <span class="setting-value" id="sleep-timer-status">Off</span>
               </div>
-              <div class="sleep-timer-options">
-                <button class="btn-outline-pill" type="button" data-sleep-minutes="15">15 min</button>
-                <button class="btn-outline-pill" type="button" data-sleep-minutes="30">30 min</button>
-                <button class="btn-outline-pill" type="button" data-sleep-minutes="45">45 min</button>
-                <button class="btn-outline-pill" type="button" data-sleep-minutes="60">60 min</button>
-                <button class="btn-outline-pill" type="button" data-sleep-minutes="end">End of track</button>
-                <button class="btn-outline-pill" type="button" data-sleep-minutes="off">Turn off</button>
+              <div class="sleep-running-actions">
+                <button class="btn-outline-pill" type="button" id="sleep-add-5min" style="display: none;">+5 min</button>
+                <button class="btn-outline-pill" type="button" id="sleep-turn-off" style="display: none;">Turn off</button>
+              </div>
+              <div class="sleep-timer-group">
+                <span class="sleep-timer-group-label">Stop after a time</span>
+                <div class="sleep-timer-options">
+                  <button class="btn-outline-pill" type="button" data-sleep-minutes="15">15 min</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-minutes="30">30 min</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-minutes="45">45 min</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-minutes="60">60 min</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-minutes="90">90 min</button>
+                </div>
+                <div class="sleep-custom-row">
+                  <input class="sleep-input" type="number" id="sleep-custom-minutes" min="1" max="720" placeholder="Custom (1-720 min)" aria-label="Custom minutes" />
+                  <button class="btn-outline-pill" type="button" id="sleep-custom-minutes-btn">Set</button>
+                  <input class="sleep-input" type="time" id="sleep-clock-time" aria-label="Stop at local time" />
+                  <button class="btn-outline-pill" type="button" id="sleep-clock-btn">At time</button>
+                </div>
+              </div>
+              <div class="sleep-timer-group">
+                <span class="sleep-timer-group-label">Stop after songs</span>
+                <div class="sleep-timer-options">
+                  <button class="btn-outline-pill" type="button" data-sleep-songs="end">End of track</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-songs="2">2 songs</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-songs="3">3 songs</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-songs="5">5 songs</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-songs="10">10 songs</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-songs="end_of_queue">End of queue</button>
+                </div>
+                <div class="sleep-custom-row">
+                  <input class="sleep-input" type="number" id="sleep-custom-songs" min="1" max="99" placeholder="Custom (1-99 songs)" aria-label="Custom songs" />
+                  <button class="btn-outline-pill" type="button" id="sleep-custom-songs-btn">Set</button>
+                </div>
+              </div>
+              <div class="sleep-timer-group">
+                <span class="sleep-timer-group-label">Fade out</span>
+                <div class="sleep-timer-options">
+                  <button class="btn-outline-pill" type="button" data-sleep-fade="0">Off</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-fade="5">5s</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-fade="15">15s</button>
+                  <button class="btn-outline-pill" type="button" data-sleep-fade="30">30s</button>
+                </div>
               </div>
               <span class="sleep-timer-hint">Fades out and pauses when the timer runs out.</span>
             </div>
@@ -3703,7 +3746,7 @@
         </div>
       </div>
 
-      <div class="dl-mode-tabs" id="dl-mode-tabs"><button type="button" class="dl-mode-tab active" data-dl-tab="download" data-i18n>Download file</button><button type="button" class="dl-mode-tab" data-dl-tab="trim"><span data-i18n>Trim best part</span><span class="eclipse-beta-badge" style="margin-left:6px;">NEW</span></button></div>
+      <div class="dl-mode-tabs" id="dl-mode-tabs"><button type="button" class="dl-mode-tab active" data-dl-tab="download" data-i18n>Download file</button><button type="button" class="dl-mode-tab" data-dl-tab="trim"><span data-i18n>Trim best part</span></button></div>
 
       <div id="dl-pane-download">
         <div class="download-section">
