@@ -1667,6 +1667,44 @@ ipcMain.on('window-minimize', () => {
         trayOnClose = !!v;
       });
 
+      ipcMain.handle('app:set-holiday-icon', (_e, enabled) => {
+        try {
+          const assetsDir = path.join(__dirname, '../../assets');
+          const winTarget = enabled
+            ? path.join(assetsDir, 'icon-christmas.ico')
+            : path.join(assetsDir, 'icon.ico');
+          const winFallback = enabled
+            ? path.join(assetsDir, 'icon-christmas.png')
+            : path.join(assetsDir, 'icon.png');
+          const resolvedWin = fs.existsSync(winTarget)
+            ? winTarget
+            : (fs.existsSync(winFallback) ? winFallback : null);
+
+          if (resolvedWin && mainWindow && !mainWindow.isDestroyed()) {
+            const img = nativeImage.createFromPath(resolvedWin);
+            if (!img.isEmpty()) mainWindow.setIcon(img);
+          }
+
+          const trayTarget = enabled
+            ? path.join(assetsDir, process.platform === 'win32' ? 'icon-christmas.ico' : 'icon-christmas.png')
+            : path.join(assetsDir, process.platform === 'win32' ? 'tray-icon.ico' : 'icon.png');
+          const trayFallback = enabled
+            ? path.join(assetsDir, 'icon-christmas.png')
+            : path.join(assetsDir, 'icon.ico');
+          const resolvedTray = fs.existsSync(trayTarget)
+            ? trayTarget
+            : (fs.existsSync(trayFallback) ? trayFallback : null);
+
+          if (resolvedTray && tray && !tray.isDestroyed()) {
+            const img = nativeImage.createFromPath(resolvedTray);
+            if (!img.isEmpty()) tray.setImage(img);
+          }
+          return { ok: true, enabled: !!enabled };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'Failed to update holiday icon' };
+        }
+      });
+
       ipcMain.handle('get-multi-instance', () => !!readStartupConfig().multiInstance);
       ipcMain.on('set-multi-instance', (e, value) => { writeStartupConfig({ multiInstance: !!value }); });
 

@@ -172,6 +172,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   storageSaveSync: (data) => ipcRenderer.sendSync('storage-save-sync', data),
   getI18nDictSync: (lang) => ipcRenderer.sendSync('get-i18n-dict-sync', lang),
   getI18nDict: (lang) => ipcRenderer.invoke('get-i18n-dict', lang),
+  setHolidayIcon: (enabled) => ipcRenderer.invoke('app:set-holiday-icon', !!enabled),
   libraryDb: {
     loadAll: (accountId) => ipcRenderer.invoke('library-db:load-all', accountId),
     saveAlbums: (albums, accountId) => ipcRenderer.invoke('library-db:save-albums', { albums, accountId }),
