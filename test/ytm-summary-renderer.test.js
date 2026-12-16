@@ -674,3 +674,96 @@ test('P1-B: autoSyncYtmLibraryOnLogin recoverDeletedPlaylists preserves tombston
   assert.equal(afterSuccess.acc_1, undefined, 'recovered tombstone must be removed for acc_1 after success');
   assert.deepEqual(afterSuccess.acc_2, ['PL_KEEP'], 'acc_2 tombstones must remain isolated');
 });
+
+test('P0-D/P0-E: autoSyncYtmLibraryOnLogin surfaces partial failure, empty result, and persistence failure', async () => {
+  let nextResponse = null;
+  const toasts = [];
+  const { sandbox } = createImportHarness({
+    googleImportLibrary: async () => nextResponse
+  });
+  sandbox.showToast = (msg, type) => toasts.push({ msg, type });
+  sandbox.getSavedAlbums = () => [];
+  sandbox.setSavedAlbums = () => {};
+  sandbox.window.EclipseAlbumSyncEngine = {
+    getTrackDedupKey: (t) => t.id || t.title,
+    normalizeUpstreamId: (id) => String(id || '').replace(/^VL/, ''),
+    deduplicateTracks: (t) => t,
+    mergeSavedAlbumEntities: (cur, inc) => ({ list: [...cur, ...inc], added: inc.length, updated: 0 })
+  };
+
+  // 1. Partial failure: playlists ok, albums failed
+  toasts.length = 0;
+  nextResponse = {
+    success: true,
+    likes: [],
+    playlists: [{ id: 'VLPL_1', name: 'PL 1', tracks: [], tracksHydrated: false }],
+    albums: [],
+    playlistsMeta: { failed: false, count: 1 },
+    albumsMeta: { failed: true, error: 'Albums timeout' },
+    partialSuccess: true,
+    failedSources: ['albums']
+  };
+  await sandbox.autoSyncYtmLibraryOnLogin({ id: 'acc_1' }, { trigger: 'manual' });
+  assert.ok(
+    toasts.some(t => t.msg === 'Playlist đồng bộ thành công, nhưng Albums không tải được. Hãy thử lại.' && t.type === 'warning'),
+    'must surface partial success warning when albums fail'
+  );
+  assert.ok(!toasts.some(t => t.msg.includes('Thư viện đã được cập nhật mới nhất')), 'must never claim up-to-date on partial failure');
+
+  // 2. Partial failure: albums ok, playlists failed
+  toasts.length = 0;
+  nextResponse = {
+    success: true,
+    likes: [],
+    playlists: [],
+    albums: [{ id: 'MPREb_1', title: 'Alb 1', artist: 'Art' }],
+    playlistsMeta: { failed: true, error: 'Playlists timeout' },
+    albumsMeta: { failed: false, count: 1 },
+    partialSuccess: true,
+    failedSources: ['playlists']
+  };
+  await sandbox.autoSyncYtmLibraryOnLogin({ id: 'acc_1' }, { trigger: 'manual' });
+  assert.ok(
+    toasts.some(t => t.msg === 'Albums đồng bộ thành công, nhưng Playlists không tải được. Hãy thử lại.' && t.type === 'warning'),
+    'must surface partial success warning when playlists fail'
+  );
+  assert.ok(!toasts.some(t => t.msg.includes('Thư viện đã được cập nhật mới nhất')), 'must never claim up-to-date on partial failure');
+
+  // 3. Empty result: 0 playlists and 0 albums, no failures
+  toasts.length = 0;
+  nextResponse = {
+    success: true,
+    likes: [],
+    playlists: [],
+    albums: [],
+    playlistsMeta: { failed: false, count: 0 },
+    albumsMeta: { failed: false, count: 0 },
+    partialSuccess: false,
+    failedSources: []
+  };
+  await sandbox.autoSyncYtmLibraryOnLogin({ id: 'acc_1' }, { trigger: 'manual' });
+  assert.ok(
+    toasts.some(t => t.msg === 'YouTube Music trả về 0 playlists và 0 albums.' && t.type === 'info'),
+    'must surface empty result toast when 0 playlists and 0 albums returned'
+  );
+
+  // 4. Persistence failure: setSavedAlbums throws
+  toasts.length = 0;
+  sandbox.setSavedAlbums = () => { throw new Error('disk full'); };
+  nextResponse = {
+    success: true,
+    likes: [],
+    playlists: [],
+    albums: [{ id: 'MPREb_2', title: 'Alb 2', artist: 'Art' }],
+    playlistsMeta: { failed: false, count: 0 },
+    albumsMeta: { failed: false, count: 1 },
+    partialSuccess: false,
+    failedSources: []
+  };
+  await sandbox.autoSyncYtmLibraryOnLogin({ id: 'acc_1' }, { trigger: 'manual' });
+  assert.ok(
+    toasts.some(t => t.msg.includes('Lỗi lưu album/playlist: disk full') && t.type === 'error'),
+    'must surface persistence error toast instead of swallowing'
+  );
+  assert.ok(!toasts.some(t => t.type === 'success'), 'must not show success toast on persistence failure');
+});

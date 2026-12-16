@@ -1132,12 +1132,16 @@ class YtmLibraryService {
         };
       }
 
-      const requestedResults = [
-        doLikes ? likesRes : null,
-        doPlaylists ? playlistsRes : null,
-        doAlbums ? albumsRes : null
+      const requestedSources = [
+        doLikes ? { name: 'likes', res: likesRes } : null,
+        doPlaylists ? { name: 'playlists', res: playlistsRes } : null,
+        doAlbums ? { name: 'albums', res: albumsRes } : null
       ].filter(Boolean);
+      const requestedResults = requestedSources.map(s => s.res);
       const allFailed = requestedResults.length > 0 && requestedResults.every(r => r.failed);
+      const anyFailed = requestedResults.some(r => r.failed);
+      const partialSuccess = !allFailed && anyFailed;
+      const failedSources = requestedSources.filter(s => s.res.failed).map(s => s.name);
       if (allFailed) {
         const firstErr = requestedResults[0];
         return {
@@ -1162,10 +1166,16 @@ class YtmLibraryService {
         };
       }
 
+      const likes = likesRes.tracks || [];
+      const playlists = playlistsRes.playlists || [];
+      const albums = albumsRes.albums || [];
+
       return {
         success: true,
+        partialSuccess,
+        failedSources,
         accountId: account.id,
-        likes: likesRes.tracks || [],
+        likes,
         likesMeta: {
           complete: likesRes.complete,
           failed: likesRes.failed,
@@ -1173,7 +1183,7 @@ class YtmLibraryService {
           pagesFetched: likesRes.pagesFetched,
           continuationRemaining: likesRes.continuationRemaining
         },
-        playlists: playlistsRes.playlists || [],
+        playlists,
         playlistsMeta: {
           complete: playlistsRes.complete,
           failed: playlistsRes.failed,
@@ -1181,13 +1191,36 @@ class YtmLibraryService {
           pagesFetched: playlistsRes.pagesFetched,
           continuationRemaining: playlistsRes.continuationRemaining
         },
-        albums: albumsRes.albums || [],
+        albums,
         albumsMeta: {
           complete: albumsRes.complete,
           failed: albumsRes.failed,
           errorCode: albumsRes.errorCode,
           pagesFetched: albumsRes.pagesFetched,
           continuationRemaining: albumsRes.continuationRemaining
+        },
+        diagnostics: {
+          likes: {
+            count: likes.length,
+            pagesFetched: likesRes.pagesFetched || 0,
+            complete: Boolean(likesRes.complete),
+            failed: Boolean(likesRes.failed),
+            errorCode: likesRes.errorCode || null
+          },
+          playlists: {
+            count: playlists.length,
+            pagesFetched: playlistsRes.pagesFetched || 0,
+            complete: Boolean(playlistsRes.complete),
+            failed: Boolean(playlistsRes.failed),
+            errorCode: playlistsRes.errorCode || null
+          },
+          albums: {
+            count: albums.length,
+            pagesFetched: albumsRes.pagesFetched || 0,
+            complete: Boolean(albumsRes.complete),
+            failed: Boolean(albumsRes.failed),
+            errorCode: albumsRes.errorCode || null
+          }
         }
       };
     } catch (err) {

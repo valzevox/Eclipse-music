@@ -217,3 +217,82 @@ test('P1-4: HTTP 429 preserves Retry-After and cancelRequest aborts underlying f
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('P0-B & P0-C: fetchFullLibrary reports partialSuccess, failedSources, and safe diagnostics without secret leaks', async () => {
+  const { auth, tmpDir } = createTempAuthManager();
+  try {
+    await auth.init();
+    auth.accounts = [
+      {
+        id: 'acc-p0bc',
+        name: 'Test Account',
+        handle: '@test',
+        cookie: 'SAPISID=secret_sapisid_value; SID=secret_sid',
+        authUser: 0,
+        isDefault: true
+      }
+    ];
+    const lib = new YtmLibraryService(auth, {});
+
+    // 1. All 3 succeed
+    lib.fetchLikedTracks = async () => ({ success: true, tracks: [{ id: 't1' }], complete: true, failed: false, errorCode: null, pagesFetched: 1, continuationRemaining: false });
+    lib.fetchLikedPlaylists = async () => ({ success: true, playlists: [{ id: 'p1' }, { id: 'p2' }], complete: true, failed: false, errorCode: null, pagesFetched: 2, continuationRemaining: false });
+    lib.fetchLikedAlbums = async () => ({ success: true, albums: [{ id: 'a1' }], complete: true, failed: false, errorCode: null, pagesFetched: 1, continuationRemaining: false });
+    const allOk = await lib.fetchFullLibrary();
+    assert.strictEqual(allOk.success, true);
+    assert.strictEqual(allOk.partialSuccess, false);
+    assert.deepStrictEqual(allOk.failedSources, []);
+    assert.deepStrictEqual(allOk.diagnostics, {
+      likes: { count: 1, pagesFetched: 1, complete: true, failed: false, errorCode: null },
+      playlists: { count: 2, pagesFetched: 2, complete: true, failed: false, errorCode: null },
+      albums: { count: 1, pagesFetched: 1, complete: true, failed: false, errorCode: null }
+    });
+
+    // 2. Likes ok + playlists/albums fail
+    lib.fetchLikedTracks = async () => ({ success: true, tracks: [{ id: 't1' }], complete: true, failed: false, errorCode: null, pagesFetched: 1, continuationRemaining: false });
+    lib.fetchLikedPlaylists = async () => ({ success: false, playlists: [], complete: false, failed: true, errorCode: 'HTTP_500', pagesFetched: 0, continuationRemaining: false });
+    lib.fetchLikedAlbums = async () => ({ success: false, albums: [], complete: false, failed: true, errorCode: 'HTTP_503', pagesFetched: 0, continuationRemaining: false });
+    const likesOnly = await lib.fetchFullLibrary();
+    assert.strictEqual(likesOnly.success, true);
+    assert.strictEqual(likesOnly.partialSuccess, true);
+    assert.deepStrictEqual(likesOnly.failedSources, ['playlists', 'albums']);
+    assert.strictEqual(likesOnly.diagnostics.playlists.failed, true);
+    assert.strictEqual(likesOnly.diagnostics.playlists.errorCode, 'HTTP_500');
+    assert.strictEqual(likesOnly.diagnostics.albums.failed, true);
+    assert.strictEqual(likesOnly.diagnostics.albums.errorCode, 'HTTP_503');
+
+    // 3. Playlists ok + albums fail (doLikes: false)
+    lib.fetchLikedPlaylists = async () => ({ success: true, playlists: [{ id: 'p1' }], complete: true, failed: false, errorCode: null, pagesFetched: 1, continuationRemaining: false });
+    lib.fetchLikedAlbums = async () => ({ success: false, albums: [], complete: false, failed: true, errorCode: 'FETCH_ERROR', pagesFetched: 0, continuationRemaining: false });
+    const playlistsOkAlbumsFail = await lib.fetchFullLibrary({ doLikes: false, doPlaylists: true, doAlbums: true });
+    assert.strictEqual(playlistsOkAlbumsFail.success, true);
+    assert.strictEqual(playlistsOkAlbumsFail.partialSuccess, true);
+    assert.deepStrictEqual(playlistsOkAlbumsFail.failedSources, ['albums']);
+
+    // 4. Albums ok + playlists fail (doLikes: false)
+    lib.fetchLikedPlaylists = async () => ({ success: false, playlists: [], complete: false, failed: true, errorCode: 'FETCH_ERROR', pagesFetched: 0, continuationRemaining: false });
+    lib.fetchLikedAlbums = async () => ({ success: true, albums: [{ id: 'a1' }], complete: true, failed: false, errorCode: null, pagesFetched: 1, continuationRemaining: false });
+    const albumsOkPlaylistsFail = await lib.fetchFullLibrary({ doLikes: false, doPlaylists: true, doAlbums: true });
+    assert.strictEqual(albumsOkPlaylistsFail.success, true);
+    assert.strictEqual(albumsOkPlaylistsFail.partialSuccess, true);
+    assert.deepStrictEqual(albumsOkPlaylistsFail.failedSources, ['playlists']);
+
+    // 5. All empty
+    lib.fetchLikedTracks = async () => ({ success: true, tracks: [], complete: true, failed: false, errorCode: null, pagesFetched: 1, continuationRemaining: false });
+    lib.fetchLikedPlaylists = async () => ({ success: true, playlists: [], complete: true, failed: false, errorCode: null, pagesFetched: 1, continuationRemaining: false });
+    lib.fetchLikedAlbums = async () => ({ success: true, albums: [], complete: true, failed: false, errorCode: null, pagesFetched: 1, continuationRemaining: false });
+    const allEmpty = await lib.fetchFullLibrary();
+    assert.strictEqual(allEmpty.success, true);
+    assert.strictEqual(allEmpty.partialSuccess, false);
+    assert.deepStrictEqual(allEmpty.failedSources, []);
+    assert.strictEqual(allEmpty.diagnostics.likes.count, 0);
+    assert.strictEqual(allEmpty.diagnostics.playlists.count, 0);
+    assert.strictEqual(allEmpty.diagnostics.albums.count, 0);
+
+    // 6. Zero secret leaks in diagnostics
+    const diagText = JSON.stringify(allOk.diagnostics) + JSON.stringify(likesOnly.diagnostics);
+    assert.strictEqual(/SAPISID|Authorization|cookie/i.test(diagText), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

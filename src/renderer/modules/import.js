@@ -2368,6 +2368,8 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
       if (typeof renderPlaylistsList === 'function') renderPlaylistsList();
     }
 
+    let addedAlbumsCount = 0;
+    let updatedAlbumsCount = 0;
     if (typeof getSavedAlbums === 'function' && typeof setSavedAlbums === 'function') {
       try {
         const currentSaved = getSavedAlbums();
@@ -2412,8 +2414,6 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
             incomingEntities.push(entity);
           }
         }
-        let addedAlbumsCount = 0;
-        let updatedAlbumsCount = 0;
         let filteredIncomingEntities = incomingEntities;
         if (trigger !== 'manual') {
           try {
@@ -2438,15 +2438,34 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
             if (typeof updateAlbumsCount === 'function') updateAlbumsCount();
           }
         }
+      } catch (albumSyncErr) {
+        console.warn('[autoSyncYtmLibraryOnLogin] failed to persist saved albums:', albumSyncErr);
         if (trigger === 'manual' && typeof showToast === 'function') {
-          const totalChanges = addedTracks + addedPlaylists + addedAlbumsCount + updatedAlbumsCount;
-          if (totalChanges > 0) {
-            showToast(`Đã đồng bộ: +${addedTracks} bài hát, +${addedPlaylists} playlist, +${addedAlbumsCount} mới / ${updatedAlbumsCount} cập nhật`, 'success');
-          } else {
-            showToast('Thư viện đã được cập nhật mới nhất (không có thay đổi).', 'info');
-          }
+          showToast(`Lỗi lưu album/playlist: ${(albumSyncErr && albumSyncErr.message) || 'Unknown error'}`, 'error');
         }
-      } catch (_) {}
+        return;
+      }
+    }
+    if (trigger === 'manual' && typeof showToast === 'function') {
+      const playlistsMeta = res.playlistsMeta || {};
+      const albumsMeta = res.albumsMeta || {};
+      const failedSources = Array.isArray(res.failedSources) ? res.failedSources : [];
+      const playlistsFailed = Boolean(playlistsMeta.failed || failedSources.includes('playlists'));
+      const albumsFailed = Boolean(albumsMeta.failed || failedSources.includes('albums'));
+      const totalChanges = addedTracks + addedPlaylists + addedAlbumsCount + updatedAlbumsCount;
+      if (playlistsFailed && albumsFailed) {
+        showToast('Đồng bộ thất bại: Không tải được Playlists và Albums. Hãy thử lại.', 'error');
+      } else if (albumsFailed && !playlistsFailed) {
+        showToast('Playlist đồng bộ thành công, nhưng Albums không tải được. Hãy thử lại.', 'warning');
+      } else if (playlistsFailed && !albumsFailed) {
+        showToast('Albums đồng bộ thành công, nhưng Playlists không tải được. Hãy thử lại.', 'warning');
+      } else if (totalChanges > 0) {
+        showToast(`Đã đồng bộ: +${addedTracks} bài hát, +${addedPlaylists} playlist, +${addedAlbumsCount} mới / ${updatedAlbumsCount} cập nhật`, 'success');
+      } else if (playlists.length === 0 && rawAlbums.length === 0) {
+        showToast('YouTube Music trả về 0 playlists và 0 albums.', 'info');
+      } else {
+        showToast('Thư viện đã được cập nhật mới nhất (không có thay đổi).', 'info');
+      }
     }
   } catch (syncErr) {
     console.warn('[autoSyncYtmLibraryOnLogin] error during sync:', syncErr);
