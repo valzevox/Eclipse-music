@@ -380,21 +380,21 @@ function renderSavedAlbums() {
   })();
 
   const emptyStateHtml = `
-    <div class="albums-empty-state" style="width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:48px 24px;margin-top:8px;border-radius:20px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);backdrop-filter:blur(20px);">
-      <div style="width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;background:rgba(168,85,247,0.14);border:1px solid rgba(168,85,247,0.28);color:#c084fc;margin-bottom:16px;">
-        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <div class="albums-empty-state" style="width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:48px 24px;margin-top:8px;border-radius:16px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);backdrop-filter:blur(20px);">
+      <div style="width:48px;height:48px;border-radius:14px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:rgba(255,255,255,0.75);margin-bottom:14px;">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="10"></circle>
           <circle cx="12" cy="12" r="3"></circle>
         </svg>
       </div>
-      <div style="font-size:17px;font-weight:600;color:#fff;margin-bottom:6px;">Chưa có album nào</div>
-      <div style="font-size:13px;color:rgba(255,255,255,0.65);max-width:360px;line-height:1.5;margin-bottom:20px;">
+      <div style="font-size:16px;font-weight:600;color:#fff;margin-bottom:6px;">Chưa có album nào</div>
+      <div style="font-size:13px;color:rgba(255,255,255,0.6);max-width:360px;line-height:1.5;margin-bottom:18px;">
         ${isYtmConnected
           ? 'Các album bạn lưu hoặc đồng bộ từ thư viện sẽ hiển thị tại đây.'
           : 'Kết nối tài khoản YouTube Music trong Cài đặt tài khoản hoặc lưu album để hiển thị tại đây.'}
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;">
-        <button id="btn-albums-empty-sync" class="btn-primary-pill" style="font-size:13px;height:36px;padding:0 18px;border-radius:999px;border:none;background:linear-gradient(135deg,#9333ea,#7e22ce);color:#fff;font-weight:600;display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
+        <button id="btn-albums-empty-sync" class="btn-outline-pill" style="font-size:13px;height:36px;padding:0 18px;border-radius:999px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.16);color:#fff;font-weight:500;display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
           <span>Đồng bộ lại thư viện</span>
         </button>
