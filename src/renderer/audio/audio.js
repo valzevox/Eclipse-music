@@ -956,20 +956,52 @@
   }
 
   _startSpatial8d() {
-    if (this._spatial8dLfo) return;
+    if (this._spatial8dLfoX || this._spatial8dLfoZ) return;
     if (!this.spatialPanner || !this.ctx) return;
-    const lfo = this.ctx.createOscillator();
-    lfo.type = 'sine';
-    lfo.frequency.value = 0.15;
-    const lfoGain = this.ctx.createGain();
-    lfoGain.gain.value = 0.85;
-    lfo.connect(lfoGain);
-    if (this.spatialPanner.pan) {
-      lfoGain.connect(this.spatialPanner.pan);
+
+    const settings = this.spatial8dSettings || {};
+    const cycleSec = Math.max(0.5, Number(settings.cycleSec) || 14);
+    const freq = 1 / cycleSec;
+    const radius = Math.max(0, Number(settings.radius) || 2.0);
+    const dir = settings.direction === 'ccw' ? -1 : 1;
+
+    const lfoX = this.ctx.createOscillator();
+    lfoX.type = 'sine';
+    lfoX.frequency.value = freq;
+
+    const lfoZ = this.ctx.createOscillator();
+    if (typeof this.ctx.createPeriodicWave === 'function' && typeof lfoZ.setPeriodicWave === 'function') {
+      const real = new Float32Array([0, 1]);
+      const imag = new Float32Array([0, 0]);
+      lfoZ.setPeriodicWave(this.ctx.createPeriodicWave(real, imag));
+    } else {
+      lfoZ.type = 'sine';
     }
-    lfo.start();
-    this._spatial8dLfo = lfo;
-    this._spatial8dLfoGain = lfoGain;
+    lfoZ.frequency.value = freq;
+
+    const gainX = this.ctx.createGain();
+    gainX.gain.value = dir * radius;
+
+    const gainZ = this.ctx.createGain();
+    gainZ.gain.value = radius;
+
+    lfoX.connect(gainX);
+    lfoZ.connect(gainZ);
+
+    if (this.spatialPanner.positionX) {
+      gainX.connect(this.spatialPanner.positionX);
+    }
+    if (this.spatialPanner.positionZ) {
+      gainZ.connect(this.spatialPanner.positionZ);
+    }
+
+    lfoX.start();
+    lfoZ.start();
+
+    this._spatial8dLfoX = lfoX;
+    this._spatial8dLfoZ = lfoZ;
+    this._spatial8dGainX = gainX;
+    this._spatial8dGainZ = gainZ;
   }
 
   _stopSpatial8d() {
@@ -977,29 +1009,23 @@
       clearInterval(this._spatial8dTimer);
       this._spatial8dTimer = null;
     }
-    if (this._spatial8dLfo) {
-      try { this._spatial8dLfo.stop(); } catch (_) {}
-      try { this._spatial8dLfo.disconnect(); } catch (_) {}
-      this._spatial8dLfo = null;
+    for (const key of ['_spatial8dLfoX', '_spatial8dLfoZ']) {
+      if (this[key]) {
+        try { this[key].stop(); } catch (_) {}
+        try { this[key].disconnect(); } catch (_) {}
+        this[key] = null;
+      }
     }
-    if (this._spatial8dLfoGain) {
-      try { this._spatial8dLfoGain.disconnect(); } catch (_) {}
-      this._spatial8dLfoGain = null;
+    for (const key of ['_spatial8dGainX', '_spatial8dGainZ']) {
+      if (this[key]) {
+        try { this[key].disconnect(); } catch (_) {}
+        this[key] = null;
+      }
     }
     if (this.spatialPanner) {
-      if (this.spatialPanner.pan) {
-        this.spatialPanner.pan.value = 0;
-      }
-      if (this.ctx) {
-        const t = this.ctx.currentTime;
-        if (this.spatialPanner.positionX) {
-          this.spatialPanner.positionX.setValueAtTime(0, t);
-          this.spatialPanner.positionY.setValueAtTime(0, t);
-          this.spatialPanner.positionZ.setValueAtTime(1, t);
-        } else if (typeof this.spatialPanner.setPosition === 'function') {
-          this.spatialPanner.setPosition(0, 0, 1);
-        }
-      }
+      if (this.spatialPanner.positionX) this.spatialPanner.positionX.value = 0;
+      if (this.spatialPanner.positionY) this.spatialPanner.positionY.value = 0;
+      if (this.spatialPanner.positionZ) this.spatialPanner.positionZ.value = 0;
     }
   }
 
