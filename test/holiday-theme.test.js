@@ -52,13 +52,17 @@ test('snowing respects perf mode, reduced motion, hidden, and covered states', (
 });
 
 test('flakeCount, adapt, makeFlake, and moveFlake behave within bounds', () => {
-  assert.equal(holiday.flakeCount({ cores: 4, memory: 8 }), 24);
-  assert.equal(holiday.flakeCount({ cores: 8, memory: 16 }), 50);
-  assert.equal(holiday.adapt(50, 30), 50);
-  assert.equal(holiday.adapt(50, 80), 25);
-  assert.equal(holiday.adapt(12, 80), 18);
-  assert.equal(holiday.adapt(20, 80), 18);
-  assert.equal(holiday.adapt(10, 20), 18);
+  assert.equal(holiday.MIN_FLAKES, 45);
+  assert.equal(holiday.flakeCount({ cores: 4, memory: 8 }), 70);
+  assert.equal(holiday.flakeCount({ cores: 8, memory: 16 }), 120);
+  assert.ok(holiday.flakeCount({ cores: 8, memory: 16, width: 1280, height: 720 }) >= 100);
+  assert.ok(holiday.flakeCount({ cores: 8, memory: 16, width: 1280, height: 720 }) <= 150);
+  assert.ok(holiday.flakeCount({ cores: 2, memory: 2, width: 640, height: 480 }) >= 45);
+  assert.equal(holiday.adapt(120, 30), 120);
+  assert.equal(holiday.adapt(120, 80), 60);
+  assert.equal(holiday.adapt(60, 80), 45);
+  assert.equal(holiday.adapt(20, 80), 45);
+  assert.equal(holiday.adapt(10, 20), 45);
 
   const f = holiday.makeFlake(1000, 800, () => 0.5, false);
   assert.equal(f.y, -8);
@@ -88,10 +92,143 @@ test('CSS stacking makes app-layout and main-content transparent and removes San
   assert.equal(/body\.holiday-on\s+#nav-discover\s+\.nav-indicator::after/.test(css), false);
 });
 
-test('holiday.js swaps #nav-home-app-icon src and calls electronAPI.setHolidayIcon', () => {
+test('holiday.js does not mutate #nav-home-app-icon or call electronAPI.setHolidayIcon', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/renderer/features/holiday.js'), 'utf8');
-  assert.ok(src.includes("getElementById('nav-home-app-icon')"));
-  assert.ok(src.includes('../../assets/icon-christmas.png'));
-  assert.ok(src.includes('dataset.originalSrc'));
-  assert.ok(src.includes('window.electronAPI?.setHolidayIcon?.(on)'));
+  assert.equal(src.includes("getElementById('nav-home-app-icon')"), false);
+  assert.equal(src.includes('dataset.originalSrc'), false);
+  assert.equal(src.includes('setHolidayIcon'), false);
+});
+
+test('CSS defines #holiday-bg (z-index: 0) and #holiday-snow-overlay (z-index: 50, pointer-events: none)', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../src/renderer/styles.css'), 'utf8');
+  assert.match(css, /#holiday-bg\s*\{[^}]*z-index:\s*0;/s);
+  assert.match(css, /#holiday-snow-overlay\s*\{[^}]*z-index:\s*50;/s);
+  assert.match(css, /#holiday-snow-overlay\s*\{[^}]*pointer-events:\s*none;/s);
+});
+
+test('holiday.js mounts #holiday-bg + #holiday-snow-overlay with non-zero canvas, >= 45 flakes, and cleans up on disable', () => {
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      attributes: {},
+      className: '',
+      innerHTML: '',
+      width: 0,
+      height: 0,
+      children: [],
+      classList: {
+        _set: new Set(),
+        toggle(c, force) {
+          if (force === undefined) {
+            if (this._set.has(c)) this._set.delete(c);
+            else this._set.add(c);
+          } else if (force) this._set.add(c);
+          else this._set.delete(c);
+        },
+        add(c) { this._set.add(c); },
+        remove(c) { this._set.delete(c); },
+        contains(c) { return this._set.has(c); }
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      addEventListener() {},
+      removeEventListener() {},
+      appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
+      prepend(child) { this.children.unshift(child); child.parentNode = this; },
+      after() {},
+      remove() {
+        if (this.parentNode && Array.isArray(this.parentNode.children)) {
+          this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        }
+        this.parentNode = null;
+      },
+      getContext(type) {
+        if (type !== '2d') return null;
+        return {
+          clearRect() {},
+          beginPath() {},
+          arc() {},
+          fill() {},
+          fillStyle: '',
+          globalAlpha: 1
+        };
+      }
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const docEl = makeEl('html');
+  const storage = new Map([['eclipse_holiday', 'on']]);
+
+  const orig = {
+    window: global.window,
+    document: global.document,
+    localStorage: global.localStorage,
+    navigator: global.navigator,
+    MutationObserver: global.MutationObserver,
+    requestAnimationFrame: global.requestAnimationFrame,
+    cancelAnimationFrame: global.cancelAnimationFrame
+  };
+
+  try {
+    global.document = {
+      body,
+      documentElement: docEl,
+      hidden: false,
+      createElement: (tag) => makeEl(tag),
+      getElementById: () => null,
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    global.localStorage = {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)
+    };
+    global.navigator = { hardwareConcurrency: 8, deviceMemory: 16 };
+    global.MutationObserver = class { observe() {} disconnect() {} };
+    global.requestAnimationFrame = () => 1;
+    global.cancelAnimationFrame = () => {};
+    global.window = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      requestAnimationFrame: global.requestAnimationFrame,
+      cancelAnimationFrame: global.cancelAnimationFrame
+    };
+
+    const modPath = require.resolve('../src/renderer/features/holiday.js');
+    delete require.cache[modPath];
+    require(modPath);
+
+    const api = global.window.EclipseHoliday;
+    assert.ok(api, 'EclipseHoliday should attach to window');
+
+    const bg = body.children.find((c) => c.id === 'holiday-bg');
+    const overlay = body.children.find((c) => c.id === 'holiday-snow-overlay');
+    assert.ok(bg, '#holiday-bg should be mounted');
+    assert.ok(overlay, '#holiday-snow-overlay should be mounted');
+    assert.equal(overlay.getAttribute('aria-hidden'), 'true');
+    assert.ok(overlay.width > 0 && overlay.height > 0, 'snow overlay canvas should have non-zero dimensions');
+    assert.ok(overlay.getContext('2d'), 'snow overlay canvas should provide 2d context');
+    assert.ok(api.flakes() >= 45, `flake count should be >= 45, got ${api.flakes()}`);
+
+    api.set(false);
+    assert.equal(body.children.some((c) => c.id === 'holiday-bg'), false, '#holiday-bg should be removed on disable');
+    assert.equal(body.children.some((c) => c.id === 'holiday-snow-overlay'), false, '#holiday-snow-overlay should be removed on disable');
+    assert.equal(api.flakes(), 0, 'flakes should be 0 after disable');
+
+    api.destroy();
+  } finally {
+    global.window = orig.window;
+    global.document = orig.document;
+    global.localStorage = orig.localStorage;
+    global.navigator = orig.navigator;
+    global.MutationObserver = orig.MutationObserver;
+    global.requestAnimationFrame = orig.requestAnimationFrame;
+    global.cancelAnimationFrame = orig.cancelAnimationFrame;
+  }
 });

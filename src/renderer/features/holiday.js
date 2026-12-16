@@ -26,14 +26,20 @@
   const shouldAnnounce = (saved, seen, date) =>
     !!season(date) && isOn(saved, date) && String(seen || '') !== String(season(date));
 
+  const MIN_FLAKES = 45;
+
   function flakeCount(env) {
     const small = (env && env.cores && env.cores <= 4) || (env && env.memory && env.memory <= 3);
-    return small ? 24 : 50;
+    const base = small ? 70 : 120;
+    const areaRatio = env && env.width && env.height
+      ? Math.min(1.25, Math.max(0.5, (env.width * env.height) / (1280 * 720)))
+      : 1;
+    return Math.max(MIN_FLAKES, Math.min(150, Math.round(base * areaRatio)));
   }
 
   function adapt(count, averageMs) {
-    if (averageMs <= FRAME_MS * 1.8) return Math.max(18, count);
-    return Math.max(18, Math.floor(count / 2));
+    if (averageMs <= FRAME_MS * 1.8) return Math.max(MIN_FLAKES, count);
+    return Math.max(MIN_FLAKES, Math.floor(count / 2));
   }
 
   const snowing = (s) => !!s.on && !s.hidden && !s.covered && !s.perf && !s.reduced;
@@ -62,6 +68,7 @@
     SEEN,
     FRAME_MS,
     POPUP_MS,
+    MIN_FLAKES,
     season,
     isOn,
     savedFor,
@@ -163,11 +170,15 @@
     layer = document.createElement('div');
     layer.id = 'holiday-bg';
     layer.setAttribute('aria-hidden', 'true');
-    layer.innerHTML = `<div class="holiday-sky"></div>${hillsSvg()}<canvas class="holiday-snow"></canvas>${lightsSvg()}`;
+    layer.innerHTML = `<div class="holiday-sky"></div>${hillsSvg()}${lightsSvg()}`;
     const after = document.getElementById('cover-bg');
     if (after) after.after(layer);
     else document.body.prepend(layer);
-    canvas = layer.querySelector('canvas');
+
+    canvas = document.createElement('canvas');
+    canvas.id = 'holiday-snow-overlay';
+    canvas.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(canvas);
   }
 
   function stopSnow() {
@@ -240,23 +251,15 @@
     if (destroyed) return;
     const on = active();
     if (on && !layer) build();
-    if (!on && layer) {
+    if (!on && (layer || canvas)) {
       stopSnow();
-      layer.remove();
+      if (layer) layer.remove();
+      if (canvas) canvas.remove();
       layer = null;
       canvas = null;
       flakes = [];
     }
     document.body.classList.toggle('holiday-on', on);
-
-    const homeIcon = document.getElementById('nav-home-app-icon');
-    if (homeIcon) {
-      if (!homeIcon.dataset.originalSrc) {
-        homeIcon.dataset.originalSrc = homeIcon.getAttribute('src') || '';
-      }
-      homeIcon.setAttribute('src', on ? '../../assets/icon-christmas.png' : homeIcon.dataset.originalSrc);
-    }
-    window.electronAPI?.setHolidayIcon?.(on);
 
     const btn = document.getElementById('btn-holiday-theme');
     if (btn) {
@@ -289,7 +292,7 @@
 
   function set(on) {
     write(KEY, savedFor(on, new Date()));
-    if (on) count = count || 12;
+    if (on) count = Math.max(MIN_FLAKES, count || flakeCount({ cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory }));
     sync();
   }
 
@@ -392,6 +395,9 @@
     if (layer) {
       layer.remove();
       layer = null;
+    }
+    if (canvas) {
+      canvas.remove();
       canvas = null;
     }
     flakes = [];
