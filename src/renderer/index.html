@@ -2854,6 +2854,15 @@
                   <button class="btn-outline-pill" type="button" data-sleep-minutes="60">60 min</button>
                   <button class="btn-outline-pill" type="button" data-sleep-minutes="90">90 min</button>
                 </div>
+                <div class="sleep-timer-slider">
+                  <div class="sleep-timer-slider-header">
+                    <span class="sleep-timer-value" id="sleep-minutes-value">30 min</span>
+                  </div>
+                  <div class="sleep-timer-range-wrap">
+                    <input class="sleep-timer-range" type="range" id="sleep-minutes-range" min="1" max="720" step="1" value="30" aria-label="Sleep timer minutes" />
+                    <div class="sleep-timer-ticks" aria-hidden="true"></div>
+                  </div>
+                </div>
                 <div class="sleep-custom-row">
                   <input class="sleep-input" type="number" id="sleep-custom-minutes" min="1" max="720" placeholder="Custom (1-720 min)" aria-label="Custom minutes" />
                   <button class="btn-outline-pill" type="button" id="sleep-custom-minutes-btn">Set</button>
@@ -2870,6 +2879,15 @@
                   <button class="btn-outline-pill" type="button" data-sleep-songs="5">5 songs</button>
                   <button class="btn-outline-pill" type="button" data-sleep-songs="10">10 songs</button>
                   <button class="btn-outline-pill" type="button" data-sleep-songs="end_of_queue">End of queue</button>
+                </div>
+                <div class="sleep-timer-slider">
+                  <div class="sleep-timer-slider-header">
+                    <span class="sleep-timer-value" id="sleep-songs-value">5 songs</span>
+                  </div>
+                  <div class="sleep-timer-range-wrap">
+                    <input class="sleep-timer-range" type="range" id="sleep-songs-range" min="1" max="99" step="1" value="5" aria-label="Sleep timer songs" />
+                    <div class="sleep-timer-ticks" aria-hidden="true"></div>
+                  </div>
                 </div>
                 <div class="sleep-custom-row">
                   <input class="sleep-input" type="number" id="sleep-custom-songs" min="1" max="99" placeholder="Custom (1-99 songs)" aria-label="Custom songs" />

@@ -129,3 +129,34 @@ test('P3-E7: audio.js exposes cancelSleepFade restoring sleepFadeGain to 1.0 wit
   assert.match(audioSrc, /cancelSleepFade\s*\(/);
   assert.match(audioSrc, /sleepFadeGain/);
 });
+
+test('Sleep timer slider markup and formatting bounds', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/renderer/index.html'), 'utf8');
+  assert.match(html, /id="sleep-minutes-range"[^>]*min="1"[^>]*max="720"[^>]*step="1"/);
+  assert.match(html, /id="sleep-minutes-value"/);
+  assert.match(html, /id="sleep-songs-range"[^>]*min="1"[^>]*max="99"[^>]*step="1"/);
+  assert.match(html, /id="sleep-songs-value"/);
+
+  const appSrc = fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8');
+  const clampMatch = appSrc.match(/function clampSleepSliderValue\([\s\S]*?\n  \}/);
+  const minFmtMatch = appSrc.match(/function formatSleepMinutesLabel\([\s\S]*?\n  \}/);
+  const songsFmtMatch = appSrc.match(/function formatSleepSongsLabel\([\s\S]*?\n  \}/);
+  assert.ok(clampMatch && minFmtMatch && songsFmtMatch, 'slider helpers exist in app.js');
+
+  const factory = new Function(`${clampMatch[0]}\n${minFmtMatch[0]}\n${songsFmtMatch[0]}\nreturn { clampSleepSliderValue, formatSleepMinutesLabel, formatSleepSongsLabel };`);
+  const { clampSleepSliderValue, formatSleepMinutesLabel, formatSleepSongsLabel } = factory();
+
+  assert.equal(clampSleepSliderValue(0, 1, 720), 1);
+  assert.equal(clampSleepSliderValue(999, 1, 720), 720);
+  assert.equal(clampSleepSliderValue('NaN', 1, 99), 1);
+
+  assert.equal(formatSleepMinutesLabel(15), '15 min');
+  assert.equal(formatSleepMinutesLabel(60), '1h');
+  assert.equal(formatSleepMinutesLabel(90), '1h 30m');
+  assert.equal(formatSleepMinutesLabel(720), '12h');
+  assert.equal(formatSleepMinutesLabel(900), '12h');
+
+  assert.equal(formatSleepSongsLabel(1), '1 song');
+  assert.equal(formatSleepSongsLabel(5), '5 songs');
+  assert.equal(formatSleepSongsLabel(150), '99 songs');
+});

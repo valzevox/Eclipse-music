@@ -8862,6 +8862,35 @@ function bindCoverHoldZoom(wrapEl) {
 
   let sleepTimerInterval = null;
 
+  function clampSleepSliderValue(value, min, max) {
+    const num = Math.round(Number(value));
+    if (!Number.isFinite(num)) return min;
+    return Math.min(max, Math.max(min, num));
+  }
+
+  function formatSleepMinutesLabel(minutes) {
+    const m = clampSleepSliderValue(minutes, 1, 720);
+    if (m < 60) return `${m} min`;
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    return rem === 0 ? `${h}h` : `${h}h ${rem}m`;
+  }
+
+  function formatSleepSongsLabel(songs) {
+    const s = clampSleepSliderValue(songs, 1, 99);
+    return s === 1 ? '1 song' : `${s} songs`;
+  }
+
+  function syncSleepSliderUI(rangeEl, valueEl, numberInput, rawValue, min, max, formatter, syncNumberInput = true) {
+    if (!rangeEl) return;
+    const clamped = clampSleepSliderValue(rawValue, min, max);
+    const pct = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
+    rangeEl.value = String(clamped);
+    rangeEl.style.setProperty('--pct', `${pct.toFixed(2)}%`);
+    if (valueEl) valueEl.textContent = formatter(clamped);
+    if (syncNumberInput && numberInput) numberInput.value = String(clamped);
+  }
+
   function syncSleepTimerButtons() {
     if (!el.sleepTimerStatus) return;
     const panel = el.sleepTimerStatus.closest('.audio-panel');
@@ -8882,6 +8911,27 @@ function bindCoverHoldZoom(wrapEl) {
       );
       btn.classList.toggle('active', active);
     });
+    if (timer && timer.mode === 'minutes') {
+      syncSleepSliderUI(
+        document.getElementById('sleep-minutes-range'),
+        document.getElementById('sleep-minutes-value'),
+        document.getElementById('sleep-custom-minutes'),
+        timer.minutes,
+        1,
+        720,
+        formatSleepMinutesLabel
+      );
+    } else if (timer && timer.mode === 'songs') {
+      syncSleepSliderUI(
+        document.getElementById('sleep-songs-range'),
+        document.getElementById('sleep-songs-value'),
+        document.getElementById('sleep-custom-songs'),
+        timer.total,
+        1,
+        99,
+        formatSleepSongsLabel
+      );
+    }
     const fadeSec = window.EclipseSleepTimer ? window.EclipseSleepTimer.getPersistedFadeSeconds() : 5;
     panel.querySelectorAll('[data-sleep-fade]').forEach((btn) => {
       btn.classList.toggle('active', Number(btn.dataset.sleepFade) === fadeSec);
@@ -9038,8 +9088,23 @@ function bindCoverHoldZoom(wrapEl) {
       }
       const customMinBtn = document.getElementById('sleep-custom-minutes-btn');
       const customMinInput = document.getElementById('sleep-custom-minutes');
+      const minutesRange = document.getElementById('sleep-minutes-range');
+      const minutesValueEl = document.getElementById('sleep-minutes-value');
+      if (minutesRange) {
+        syncSleepSliderUI(minutesRange, minutesValueEl, null, minutesRange.value, 1, 720, formatSleepMinutesLabel, false);
+        minutesRange.addEventListener('input', () => {
+          syncSleepSliderUI(minutesRange, minutesValueEl, customMinInput, minutesRange.value, 1, 720, formatSleepMinutesLabel, true);
+        });
+        minutesRange.addEventListener('change', () => {
+          setSleepTimer(minutesRange.value, 'minutes');
+        });
+      }
       if (customMinBtn && customMinInput) {
         customMinBtn.addEventListener('click', () => setSleepTimer(customMinInput.value, 'minutes'));
+        customMinInput.addEventListener('input', () => {
+          if (customMinInput.value === '') return;
+          syncSleepSliderUI(minutesRange, minutesValueEl, null, customMinInput.value, 1, 720, formatSleepMinutesLabel, false);
+        });
       }
       const clockBtn = document.getElementById('sleep-clock-btn');
       const clockInput = document.getElementById('sleep-clock-time');
@@ -9048,8 +9113,23 @@ function bindCoverHoldZoom(wrapEl) {
       }
       const customSongsBtn = document.getElementById('sleep-custom-songs-btn');
       const customSongsInput = document.getElementById('sleep-custom-songs');
+      const songsRange = document.getElementById('sleep-songs-range');
+      const songsValueEl = document.getElementById('sleep-songs-value');
+      if (songsRange) {
+        syncSleepSliderUI(songsRange, songsValueEl, null, songsRange.value, 1, 99, formatSleepSongsLabel, false);
+        songsRange.addEventListener('input', () => {
+          syncSleepSliderUI(songsRange, songsValueEl, customSongsInput, songsRange.value, 1, 99, formatSleepSongsLabel, true);
+        });
+        songsRange.addEventListener('change', () => {
+          setSleepTimer(songsRange.value, 'songs');
+        });
+      }
       if (customSongsBtn && customSongsInput) {
         customSongsBtn.addEventListener('click', () => setSleepTimer(customSongsInput.value, 'songs'));
+        customSongsInput.addEventListener('input', () => {
+          if (customSongsInput.value === '') return;
+          syncSleepSliderUI(songsRange, songsValueEl, null, customSongsInput.value, 1, 99, formatSleepSongsLabel, false);
+        });
       }
       syncSleepTimerButtons();
     }
