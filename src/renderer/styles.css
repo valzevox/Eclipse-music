@@ -13680,17 +13680,104 @@ body.holiday-on #nav-discover .nav-home-app-icon {
   box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.28), 0 4px 14px rgba(120, 190, 255, 0.28);
 }
 
-/* Subtle winter frost-rim / snow-cap highlights along panel top edges */
-body.holiday-on .sidebar,
+/* === Christmas Season UI Upgrade: Frosted Borders & Snow Accumulation === */
+@keyframes holiday-frost-shimmer {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.78; }
+}
+
+/* Phase 1: Sidebar outer frame (strongest snow cap + frosted side edges) */
+body.holiday-on .sidebar {
+  position: relative;
+  border-color: rgba(205, 236, 255, 0.22);
+  border-top-color: rgba(242, 250, 255, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    inset 0 8px 18px -10px rgba(196, 235, 255, 0.28),
+    inset 1px 0 10px -6px rgba(180, 226, 255, 0.16),
+    inset -1px 0 10px -6px rgba(180, 226, 255, 0.16);
+}
+
+body.holiday-on .sidebar::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: -1px;
+  right: -1px;
+  height: 16px;
+  pointer-events: none;
+  z-index: 4;
+  border-radius: inherit;
+  background:
+    radial-gradient(28px 9px at 14% 25%, rgba(255, 255, 255, 0.92) 0%, rgba(232, 246, 255, 0.55) 55%, transparent 100%),
+    radial-gradient(22px 7px at 36% 20%, rgba(255, 255, 255, 0.82) 0%, rgba(220, 242, 255, 0.4) 60%, transparent 100%),
+    radial-gradient(30px 8px at 62% 22%, rgba(255, 255, 255, 0.86) 0%, rgba(225, 244, 255, 0.45) 60%, transparent 100%),
+    radial-gradient(26px 10px at 88% 26%, rgba(255, 255, 255, 0.94) 0%, rgba(232, 246, 255, 0.55) 55%, transparent 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.48) 0%, rgba(210, 238, 255, 0.12) 45%, transparent 100%);
+  filter: drop-shadow(0 2px 4px rgba(145, 210, 255, 0.24));
+}
+
+body.holiday-on .sidebar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44%;
+  pointer-events: none;
+  z-index: 3;
+  border-radius: inherit;
+  background:
+    radial-gradient(10px 28px at 0% 18%, rgba(220, 244, 255, 0.24), transparent 100%),
+    radial-gradient(10px 24px at 100% 22%, rgba(220, 244, 255, 0.22), transparent 100%),
+    linear-gradient(90deg, rgba(205, 238, 255, 0.12) 0%, transparent 6%, transparent 94%, rgba(205, 238, 255, 0.12) 100%);
+  animation: holiday-frost-shimmer 7s ease-in-out infinite;
+}
+
+/* Phase 1: Main content outer frame & Search bar / Top toolbar (medium) */
+body.holiday-on .main-content {
+  position: relative;
+  border-top: 1px solid rgba(232, 246, 255, 0.28);
+  box-shadow: inset 0 6px 16px -12px rgba(190, 232, 255, 0.22);
+}
+
+body.holiday-on .search-bar,
+body.holiday-on .top-bar {
+  position: relative;
+  border-color: rgba(210, 238, 255, 0.24);
+  border-top-color: rgba(242, 250, 255, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 5px 12px -8px rgba(185, 228, 255, 0.22);
+}
+
+/* Phase 2: Modals / Dialogs (medium) + MiniPlayer / Playbar / Karaoke (light) */
+body.holiday-on .modal-card,
+body.holiday-on .modal-dialog {
+  border-color: rgba(212, 240, 255, 0.26);
+  border-top-color: rgba(245, 252, 255, 0.5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 7px 16px -10px rgba(190, 232, 255, 0.24),
+    0 12px 36px rgba(10, 22, 42, 0.45);
+}
+
 body.holiday-on .playbar,
 body.holiday-on .setting-item,
 body.holiday-on .m3-group,
 body.holiday-on .glass-card,
 body.holiday-on .holiday-card {
-  border-top-color: rgba(226, 244, 255, 0.34);
+  border-top-color: rgba(226, 244, 255, 0.3);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.36),
-    inset 0 6px 14px -8px rgba(190, 232, 255, 0.24);
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 5px 12px -8px rgba(190, 232, 255, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.holiday-on .sidebar::after {
+    animation: none;
+    opacity: 0.55;
+  }
 }
 
 .holiday-card {
