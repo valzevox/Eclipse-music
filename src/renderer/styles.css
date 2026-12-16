@@ -13664,6 +13664,11 @@ body.theme-light #holiday-bg .holiday-hills .near {
   50% { opacity: 0.48; }
 }
 
+body.holiday-on .app-layout,
+body.holiday-on .main-content {
+  background: transparent;
+}
+
 body.holiday-on #nav-discover .nav-indicator {
   position: relative;
   overflow: visible;
@@ -13671,22 +13676,6 @@ body.holiday-on #nav-discover .nav-indicator {
 
 body.holiday-on #nav-discover .nav-home-app-icon {
   box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.28), 0 4px 14px rgba(120, 190, 255, 0.28);
-}
-
-body.holiday-on #nav-discover .nav-indicator::after {
-  content: '';
-  position: absolute;
-  top: -10px;
-  right: -8px;
-  width: 28px;
-  height: 24px;
-  pointer-events: none;
-  z-index: 2;
-  background-repeat: no-repeat;
-  background-size: contain;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 30'%3E%3Cpath d='M6 19 C8 8 18 3 27 7 C29 8 30 11 28 13 C23 12 18 14 14 19 Z' fill='%23e53935' stroke='%23b71c1c' stroke-width='1.2'/%3E%3Crect x='4' y='17' width='22' height='5.5' rx='2.75' fill='%23ffffff' stroke='%23dbeafe' stroke-width='1'/%3E%3Ccircle cx='29' cy='10.5' r='3.5' fill='%23ffffff' stroke='%23dbeafe' stroke-width='1'/%3E%3Ccircle cx='9' cy='25.5' r='1.4' fill='%23ffffff' opacity='.9'/%3E%3Ccircle cx='15' cy='27' r='1.1' fill='%23e0f2fe' opacity='.85'/%3E%3C/svg%3E");
-  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
-  transform: rotate(14deg);
 }
 
 .holiday-card {

@@ -56,7 +56,9 @@ test('flakeCount, adapt, makeFlake, and moveFlake behave within bounds', () => {
   assert.equal(holiday.flakeCount({ cores: 8, memory: 16 }), 50);
   assert.equal(holiday.adapt(50, 30), 50);
   assert.equal(holiday.adapt(50, 80), 25);
-  assert.equal(holiday.adapt(12, 80), 0);
+  assert.equal(holiday.adapt(12, 80), 18);
+  assert.equal(holiday.adapt(20, 80), 18);
+  assert.equal(holiday.adapt(10, 20), 18);
 
   const f = holiday.makeFlake(1000, 800, () => 0.5, false);
   assert.equal(f.y, -8);
@@ -77,4 +79,19 @@ test('Settings > Theme includes Seasonal Effects and holiday.js script', () => {
   assert.ok(html.includes('Seasonal Effects'));
   assert.ok(html.includes('Christmas Theme'));
   assert.ok(html.includes('src="features/holiday.js"'));
+});
+
+test('CSS stacking makes app-layout and main-content transparent and removes Santa hat ::after', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../src/renderer/styles.css'), 'utf8');
+  assert.match(css, /#holiday-bg\s*\{[^}]*pointer-events:\s*none;/s);
+  assert.match(css, /body\.holiday-on\s+\.app-layout,\s*body\.holiday-on\s+\.main-content\s*\{[^}]*background:\s*transparent;/s);
+  assert.equal(/body\.holiday-on\s+#nav-discover\s+\.nav-indicator::after/.test(css), false);
+});
+
+test('holiday.js swaps #nav-home-app-icon src and calls electronAPI.setHolidayIcon', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/renderer/features/holiday.js'), 'utf8');
+  assert.ok(src.includes("getElementById('nav-home-app-icon')"));
+  assert.ok(src.includes('../../assets/icon-christmas.png'));
+  assert.ok(src.includes('dataset.originalSrc'));
+  assert.ok(src.includes('window.electronAPI?.setHolidayIcon?.(on)'));
 });

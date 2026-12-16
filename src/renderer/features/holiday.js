@@ -32,8 +32,8 @@
   }
 
   function adapt(count, averageMs) {
-    if (averageMs <= FRAME_MS * 1.8) return count;
-    return count > 12 ? Math.floor(count / 2) : 0;
+    if (averageMs <= FRAME_MS * 1.8) return Math.max(18, count);
+    return Math.max(18, Math.floor(count / 2));
   }
 
   const snowing = (s) => !!s.on && !s.hidden && !s.covered && !s.perf && !s.reduced;
@@ -248,6 +248,15 @@
       flakes = [];
     }
     document.body.classList.toggle('holiday-on', on);
+
+    const homeIcon = document.getElementById('nav-home-app-icon');
+    if (homeIcon) {
+      if (!homeIcon.dataset.originalSrc) {
+        homeIcon.dataset.originalSrc = homeIcon.getAttribute('src') || '';
+      }
+      homeIcon.setAttribute('src', on ? '../../assets/icon-christmas.png' : homeIcon.dataset.originalSrc);
+    }
+    window.electronAPI?.setHolidayIcon?.(on);
 
     const btn = document.getElementById('btn-holiday-theme');
     if (btn) {
