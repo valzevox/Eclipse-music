@@ -2066,17 +2066,97 @@ function renderPlaylistCover(container, playlist, size = 64) {
 let __playlistSelectMode = false;
 const __selectedPlaylistIds = new Set();
 
+function _normDeletedYtmPlId(raw) {
+  return String(raw || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
+}
+
+function _getActiveYtmAccountIdForPlaylists() {
+  return typeof activeYtmAccountId !== 'undefined' && activeYtmAccountId ? String(activeYtmAccountId) : 'default';
+}
+
+function _readDeletedYtmPlaylistMap(migrateAccId) {
+  try {
+    const raw = JSON.parse(localStorage.getItem('eclipse_deleted_ytm_playlists') || '{}');
+    if (Array.isArray(raw)) {
+      const cleaned = [...new Set(raw.map(_normDeletedYtmPlId).filter(Boolean))];
+      const migrated = {};
+      if (cleaned.length > 0) {
+        migrated[migrateAccId || _getActiveYtmAccountIdForPlaylists()] = cleaned;
+      }
+      try { localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify(migrated)); } catch (_) {}
+      return migrated;
+    }
+    if (raw && typeof raw === 'object') return raw;
+  } catch (_) {}
+  return {};
+}
+
+function _getDeletedYtmPlaylistSet(accId) {
+  const targetAcc = accId || _getActiveYtmAccountIdForPlaylists();
+  const map = _readDeletedYtmPlaylistMap(targetAcc);
+  const list = Array.isArray(map[targetAcc]) ? map[targetAcc] : [];
+  return new Set(list.map(_normDeletedYtmPlId).filter(Boolean));
+}
+
+function _addDeletedYtmPlaylistIds(accId, ids) {
+  const targetAcc = accId || _getActiveYtmAccountIdForPlaylists();
+  const map = _readDeletedYtmPlaylistMap(targetAcc);
+  const set = new Set((Array.isArray(map[targetAcc]) ? map[targetAcc] : []).map(_normDeletedYtmPlId).filter(Boolean));
+  for (const id of ids) {
+    const norm = _normDeletedYtmPlId(id);
+    if (norm) set.add(norm);
+  }
+  if (set.size > 0) map[targetAcc] = [...set];
+  else delete map[targetAcc];
+  try { localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify(map)); } catch (_) {}
+}
+
+function _createPlaylistSyncActions(deletedSet) {
+  const actions = document.createElement('div');
+  actions.className = 'playlists-sync-actions';
+  actions.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;padding:6px 8px;';
+
+  const btnSync = document.createElement('button');
+  btnSync.className = 'btn-text playlists-sync-ytm-btn';
+  btnSync.style.cssText = 'font-size:12px;padding:6px 12px;border-radius:8px;cursor:pointer;';
+  btnSync.textContent = 'Đồng bộ YouTube Music';
+  btnSync.onclick = () => {
+    if (typeof autoSyncYtmLibraryOnLogin === 'function') {
+      autoSyncYtmLibraryOnLogin(null, { trigger: 'manual' });
+    }
+  };
+  actions.appendChild(btnSync);
+
+  if (deletedSet && deletedSet.size > 0) {
+    const btnRecover = document.createElement('button');
+    btnRecover.className = 'btn-text playlists-recover-ytm-btn';
+    btnRecover.style.cssText = 'font-size:12px;padding:6px 12px;border-radius:8px;cursor:pointer;';
+    btnRecover.textContent = 'Khôi phục playlist đã ẩn';
+    btnRecover.onclick = () => {
+      if (typeof autoSyncYtmLibraryOnLogin === 'function') {
+        autoSyncYtmLibraryOnLogin(null, { trigger: 'manual', recoverDeletedPlaylists: true });
+      }
+    };
+    actions.appendChild(btnRecover);
+  }
+
+  return actions;
+}
+
 function renderPlaylistsList() {
   if (!el.playlistsList) return;
   el.playlistsList.innerHTML = '';
+  const activeAccId = _getActiveYtmAccountIdForPlaylists();
+  const deletedSet = _getDeletedYtmPlaylistSet(activeAccId);
   if (!state.playlists || state.playlists.length === 0) {
     __playlistSelectMode = false;
     __selectedPlaylistIds.clear();
     const emptyMsg = document.createElement('div');
     emptyMsg.className = 'playlists-empty-note';
-    emptyMsg.style.cssText = 'padding: 24px 12px; text-align: center; color: var(--md-sys-color-on-surface-variant); font-size: calc(13px * var(--font-scale, 1));';
+    emptyMsg.style.cssText = 'padding: 24px 12px 10px; text-align: center; color: var(--md-sys-color-on-surface-variant); font-size: calc(13px * var(--font-scale, 1));';
     emptyMsg.textContent = 'No playlists yet';
     el.playlistsList.appendChild(emptyMsg);
+    el.playlistsList.appendChild(_createPlaylistSyncActions(deletedSet));
     return;
   }
 
@@ -2115,12 +2195,17 @@ function renderPlaylistsList() {
       if (__selectedPlaylistIds.size === 0) return;
       const toDelete = state.playlists.filter(p => __selectedPlaylistIds.has(p.id));
       try {
-        const prev = JSON.parse(localStorage.getItem('eclipse_deleted_ytm_playlists') || '[]');
-        const set = new Set(Array.isArray(prev) ? prev : []);
+        const byAcc = new Map();
         for (const p of toDelete) {
-          if (p && p.ytId) set.add(String(p.ytId).trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, ''));
+          if (p && p.ytId) {
+            const pAcc = p.accountId || activeAccId;
+            if (!byAcc.has(pAcc)) byAcc.set(pAcc, []);
+            byAcc.get(pAcc).push(p.ytId);
+          }
         }
-        localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify([...set]));
+        for (const [acc, ids] of byAcc.entries()) {
+          _addDeletedYtmPlaylistIds(acc, ids);
+        }
       } catch (_) {}
       state.playlists = state.playlists.filter(p => !__selectedPlaylistIds.has(p.id));
       await persistPlaylistsSnapshot(state.playlists);
@@ -2135,6 +2220,7 @@ function renderPlaylistsList() {
     toolbar.appendChild(btnDeleteSel);
   }
   el.playlistsList.appendChild(toolbar);
+  el.playlistsList.appendChild(_createPlaylistSyncActions(deletedSet));
 
   state.playlists.forEach(pl => {
     const item = document.createElement('div');
@@ -2761,10 +2847,7 @@ async function deleteCurrentPlaylist() {
   const victim = state.playlists.find(p => p.id === state.currentPlaylistId);
   if (victim && victim.ytId) {
     try {
-      const prev = JSON.parse(localStorage.getItem('eclipse_deleted_ytm_playlists') || '[]');
-      const set = new Set(Array.isArray(prev) ? prev : []);
-      set.add(String(victim.ytId).trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, ''));
-      localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify([...set]));
+      _addDeletedYtmPlaylistIds(victim.accountId || _getActiveYtmAccountIdForPlaylists(), [victim.ytId]);
     } catch (_) {}
   }
   state.playlists = state.playlists.filter(p => p.id !== state.currentPlaylistId);

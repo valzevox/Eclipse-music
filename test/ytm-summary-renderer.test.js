@@ -580,3 +580,97 @@ test('P1.3 HTTP fallback: artist.js uses /api/ytm/library-cancel and /api/ytm/pu
   assert.ok(artistSrc.includes('/api/ytm/public-album?albumId='), 'artist.js must use /api/ytm/public-album?albumId=');
   assert.ok(fetchCalls.some(c => c.url.includes('/api/ytm/public-album?albumId=MPREb_HTTP1')), 'openAlbum HTTP fallback must call ?albumId=');
 });
+
+test('P0-B/P0-C: renderPlaylistsList renders empty-state sync button and account-scoped recover button', () => {
+  const libSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'library.js'), 'utf8');
+  const startIdx = libSrc.indexOf('function _normDeletedYtmPlId(');
+  const endIdx = libSrc.indexOf('\n  state.playlists.forEach(', startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'renderPlaylistsList slice bounds');
+  const slice = libSrc.slice(startIdx, endIdx) + '\n}';
+
+  const store = new Map();
+  const playlistsList = makeElement('playlistsList');
+  const sandbox = {
+    activeYtmAccountId: 'acc_1',
+    __playlistSelectMode: false,
+    __selectedPlaylistIds: new Set(),
+    state: { playlists: [] },
+    el: { playlistsList },
+    document: { createElement: (tag) => makeElement(tag) },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v))
+    }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(slice, sandbox);
+
+  const collectText = (node) => {
+    const out = [];
+    if (node.textContent) out.push(node.textContent);
+    for (const c of node.children || []) out.push(...collectText(c));
+    return out;
+  };
+
+  // No tombstones -> Sync button present, Recover button absent
+  sandbox.localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify({ acc_other: ['PL_OTHER'] }));
+  sandbox.activeYtmAccountId = 'acc_1';
+  sandbox.renderPlaylistsList();
+  let texts = collectText(playlistsList);
+  assert.ok(texts.includes('Đồng bộ YouTube Music'), 'empty state must render Đồng bộ YouTube Music');
+  assert.ok(!texts.includes('Khôi phục playlist đã ẩn'), 'empty state must not render recover button for other account');
+
+  // Matching tombstone for active account -> Recover button present
+  sandbox.localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify({ acc_1: ['PL_HIDDEN'], acc_other: ['PL_OTHER'] }));
+  sandbox.renderPlaylistsList();
+  texts = collectText(playlistsList);
+  assert.ok(texts.includes('Đồng bộ YouTube Music'));
+  assert.ok(texts.includes('Khôi phục playlist đã ẩn'), 'empty state must render recover button when active account has tombstones');
+});
+
+test('P1-B: autoSyncYtmLibraryOnLogin recoverDeletedPlaylists preserves tombstones on failure and isolates by accountId', async () => {
+  let failNext = true;
+  const { sandbox } = createImportHarness({
+    googleImportLibrary: async () => {
+      if (failNext) return { success: false, error: 'HTTP 429' };
+      return {
+        success: true,
+        accountId: 'acc_1',
+        likes: [],
+        albums: [],
+        playlists: [
+          { id: 'VLPL_RECOVER', name: 'Recovered PL', tracks: [], tracksHydrated: false, trackCount: 3 }
+        ]
+      };
+    }
+  });
+  sandbox.state.playlists = [];
+  sandbox.createPlaylist = (name, tracks, cover) => {
+    const p = { id: 'pl_' + name, name, tracks: tracks || [], cover: cover || '' };
+    sandbox.state.playlists.push(p);
+    return p;
+  };
+  const store = new Map();
+  sandbox.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v))
+  };
+
+  // Legacy array tombstone should migrate safely to active account
+  sandbox.localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify(['PL_RECOVER']));
+  await sandbox.autoSyncYtmLibraryOnLogin({ id: 'acc_1' }, { trigger: 'manual', recoverDeletedPlaylists: true });
+  // On failure (429), tombstone must be preserved
+  const afterFail = JSON.parse(sandbox.localStorage.getItem('eclipse_deleted_ytm_playlists'));
+  assert.ok(Array.isArray(afterFail) ? afterFail.includes('PL_RECOVER') : (afterFail.acc_1 || []).includes('PL_RECOVER'), 'tombstone must be preserved on sync failure');
+
+  // Add another account tombstone to verify isolation
+  sandbox.localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify({ acc_1: ['PL_RECOVER'], acc_2: ['PL_KEEP'] }));
+  failNext = false;
+  await sandbox.autoSyncYtmLibraryOnLogin({ id: 'acc_1' }, { trigger: 'manual', recoverDeletedPlaylists: true });
+
+  assert.equal(sandbox.state.playlists.length, 1, 'recovered playlist must be merged into state.playlists');
+  assert.equal(sandbox.state.playlists[0].ytId, 'PL_RECOVER');
+  const afterSuccess = JSON.parse(sandbox.localStorage.getItem('eclipse_deleted_ytm_playlists'));
+  assert.equal(afterSuccess.acc_1, undefined, 'recovered tombstone must be removed for acc_1 after success');
+  assert.deepEqual(afterSuccess.acc_2, ['PL_KEEP'], 'acc_2 tombstones must remain isolated');
+});

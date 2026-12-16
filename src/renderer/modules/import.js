@@ -2194,6 +2194,7 @@ async function autoSyncYtmLibraryOnLogin(account, opts) {
 async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
   if (!window.electronAPI || typeof window.electronAPI.googleImportLibrary !== 'function') return;
   const trigger = (opts && opts.trigger) || 'manual';
+  const recoverDeletedPlaylists = Boolean(opts && opts.recoverDeletedPlaylists);
   if (account && (account.id || account.pageId || account.name)) {
     const nextAccId = String(account.id || account.pageId || account.name);
     if (nextAccId !== activeYtmAccountId) {
@@ -2273,18 +2274,32 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
       const normPlId = (raw) => (syncEngine && typeof syncEngine.normalizeUpstreamId === 'function')
         ? syncEngine.normalizeUpstreamId(raw)
         : String(raw || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
+      let deletedYtmMap = {};
       let deletedYtmSet = new Set();
       try {
-        const rawDel = JSON.parse(localStorage.getItem('eclipse_deleted_ytm_playlists') || '[]');
-        if (Array.isArray(rawDel)) deletedYtmSet = new Set(rawDel.map(normPlId).filter(Boolean));
+        const rawDel = JSON.parse(localStorage.getItem('eclipse_deleted_ytm_playlists') || '{}');
+        if (Array.isArray(rawDel)) {
+          const cleaned = [...new Set(rawDel.map(normPlId).filter(Boolean))];
+          if (cleaned.length > 0) deletedYtmMap[activeYtmAccountId] = cleaned;
+          localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify(deletedYtmMap));
+          deletedYtmSet = new Set(cleaned);
+        } else if (rawDel && typeof rawDel === 'object') {
+          deletedYtmMap = rawDel;
+          const accList = Array.isArray(deletedYtmMap[activeYtmAccountId]) ? deletedYtmMap[activeYtmAccountId] : [];
+          deletedYtmSet = new Set(accList.map(normPlId).filter(Boolean));
+        }
       } catch (_) {}
+      const recoveredYtIds = [];
       for (const pl of playlists) {
         const rawPlTracks = pl.tracks || [];
         const plTracks = (syncEngine && typeof syncEngine.deduplicateTracks === 'function')
           ? syncEngine.deduplicateTracks(rawPlTracks)
           : rawPlTracks;
         const plYtId = normPlId(pl.id);
-        if (plYtId && deletedYtmSet.has(plYtId)) continue;
+        if (plYtId && deletedYtmSet.has(plYtId)) {
+          if (!recoverDeletedPlaylists) continue;
+          recoveredYtIds.push(plYtId);
+        }
         const normName = (pl.name || '').trim().toLowerCase();
         // P1-2: Match by normalized upstream ID (migrating 'default' -> activeYtmAccountId) or fallback name
         const existingPl = state.playlists.find(p => {
@@ -2342,6 +2357,14 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
       }
       if (typeof deduplicateLibraryData === 'function') deduplicateLibraryData({ silent: true });
       localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
+      if (recoverDeletedPlaylists && recoveredYtIds.length > 0) {
+        try {
+          for (const id of recoveredYtIds) deletedYtmSet.delete(id);
+          if (deletedYtmSet.size > 0) deletedYtmMap[activeYtmAccountId] = [...deletedYtmSet];
+          else delete deletedYtmMap[activeYtmAccountId];
+          localStorage.setItem('eclipse_deleted_ytm_playlists', JSON.stringify(deletedYtmMap));
+        } catch (_) {}
+      }
       if (typeof renderPlaylistsList === 'function') renderPlaylistsList();
     }
 
