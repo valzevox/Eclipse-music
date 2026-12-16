@@ -9917,6 +9917,7 @@ function bindCoverHoldZoom(wrapEl) {
 
   const RIFF_APP_ICONS = [
     { id: 'icon.png', label: 'Default (Eclipse)' },
+    { id: 'icon-christmas.png', label: 'Christmas (Eclipse)' },
     { id: '01-default.svg', label: 'Default' },
     { id: '02-editor.svg', label: 'Editor' },
     { id: '03-orbit.svg', label: 'Orbit' },
