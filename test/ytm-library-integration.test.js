@@ -393,3 +393,69 @@ test('P0-C Parser: extractPlaylistsFromPage & extractAlbumsFromPage parse real I
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('P0-C Album pagination: FEmusic_liked_albums paginates across continuation without duplicates', async () => {
+  const { auth, tmpDir } = createTempAuthManager();
+  try {
+    await auth.init();
+    auth.accounts = [{ id: 'acc-1', name: 'User', cookie: 'SAPISID=secret_ok', authUser: 0, pageId: null, isDefault: true }];
+    let albCalls = 0;
+    const lib = new YtmLibraryService(auth, {
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        if (body.browseId === 'FEmusic_liked_albums' || body.continuation === 'ALB_CONT_1') {
+          albCalls++;
+          if (albCalls === 1) {
+            return {
+              ok: true, status: 200, headers: new Map(),
+              json: async () => ({
+                contents: {
+                  singleColumnBrowseResultsRenderer: {
+                    tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{
+                      gridRenderer: {
+                        items: [{
+                          musicTwoRowItemRenderer: {
+                            title: { runs: [{ text: 'Album One' }] },
+                            subtitle: { runs: [{ text: 'Album' }, { text: ' • ' }, { text: 'Artist A' }] },
+                            navigationEndpoint: { browseEndpoint: { browseId: 'MPREb_alb1' } },
+                            thumbnailRenderer: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/a1' }] } } }
+                          }
+                        }],
+                        continuations: [{ nextContinuationData: { continuation: 'ALB_CONT_1' } }]
+                      }
+                    }] } } } }]
+                  }
+                }
+              })
+            };
+          }
+          return {
+            ok: true, status: 200, headers: new Map(),
+            json: async () => ({
+              continuationContents: {
+                gridContinuation: {
+                  items: [{
+                    musicTwoRowItemRenderer: {
+                      title: { runs: [{ text: 'Album Two' }] },
+                      subtitle: { runs: [{ text: 'Album' }, { text: ' • ' }, { text: 'Artist B' }] },
+                      navigationEndpoint: { browseEndpoint: { browseId: 'MPREb_alb2' } },
+                      thumbnailRenderer: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/a2' }] } } }
+                    }
+                  }]
+                }
+              }
+            })
+          };
+        }
+        return { ok: true, status: 200, headers: new Map(), json: async () => ({}) };
+      }
+    });
+    const albRes = await lib.fetchLikedAlbums();
+    assert.strictEqual(albRes.failed, false);
+    assert.strictEqual(albRes.complete, true);
+    assert.strictEqual(albRes.pagesFetched, 2);
+    assert.deepStrictEqual(albRes.albums.map(a => a.id), ['MPREb_alb1', 'MPREb_alb2']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

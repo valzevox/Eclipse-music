@@ -1142,6 +1142,20 @@ class YtmLibraryService {
       const anyFailed = requestedResults.some(r => r.failed);
       const partialSuccess = !allFailed && anyFailed;
       const failedSources = requestedSources.filter(s => s.res.failed).map(s => s.name);
+      const allFailedSources = [
+        doLikes && likesRes.failed ? 'likes' : null,
+        doPlaylists && playlistsRes.failed ? 'playlists' : null,
+        doAlbums && albumsRes.failed ? 'albums' : null
+      ].filter(Boolean);
+      const allFailedDiagnostics = {
+        accountId: account.id,
+        likesCount: (likesRes.tracks || []).length,
+        playlistsCount: (playlistsRes.playlists || []).length,
+        albumsCount: (albumsRes.albums || []).length,
+        likes: { complete: likesRes.complete, failed: likesRes.failed, errorCode: likesRes.errorCode, pagesFetched: likesRes.pagesFetched },
+        playlists: { complete: playlistsRes.complete, failed: playlistsRes.failed, errorCode: playlistsRes.errorCode, pagesFetched: playlistsRes.pagesFetched },
+        albums: { complete: albumsRes.complete, failed: albumsRes.failed, errorCode: albumsRes.errorCode, pagesFetched: albumsRes.pagesFetched }
+      };
       if (allFailed) {
         const firstErr = requestedResults[0];
         return {
@@ -1150,7 +1164,9 @@ class YtmLibraryService {
           status: firstErr.httpStatus || 502,
           httpStatus: firstErr.httpStatus || 502,
           errorCode: firstErr.errorCode || 'FETCH_ERROR',
-          error: firstErr.error || 'Failed to fetch YouTube Music library'
+          error: firstErr.error || 'Failed to fetch YouTube Music library',
+          failedSources: allFailedSources,
+          diagnostics: allFailedDiagnostics
         };
       }
 
