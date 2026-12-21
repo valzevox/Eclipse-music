@@ -13799,7 +13799,7 @@ body.theme-light #holiday-bg .holiday-hills .near {
   inset: 0;
   width: 100%;
   height: 100%;
-  z-index: 50;
+  z-index: 2;
   pointer-events: none;
   display: block;
 }
