@@ -116,13 +116,64 @@
     },
   };
 
-  // #11 ReplayGain
-  function applyReplayGain(track) {
-    if (!track || track.loudnessDb == null || localStorage.getItem('eclipse_replaygain') === '0') return;
-    if (!window.EclipseReplayGainCore || !window.audioEngine || typeof window.audioEngine.setNormalizeGainDb !== 'function') return;
-    const db = window.EclipseReplayGainCore.loudnessDbToGainDb(track.loudnessDb);
-    window.audioEngine.setNormalizeGainDb(db);
+  // #11 ReplayGain & Gain Composition
+  const RG_MODE_KEY = 'eclipse_replaygain_mode';
+  const RG_LEGACY_KEY = 'eclipse_replaygain';
+  const COMP_KEY = 'eclipse_compressor';
+
+  function getReplayGainMode() {
+    const mode = localStorage.getItem(RG_MODE_KEY);
+    if (mode === 'track' || mode === 'album' || mode === 'off') return mode;
+    return localStorage.getItem(RG_LEGACY_KEY) === '0' ? 'off' : 'track';
   }
+
+  function setReplayGainMode(mode, currentTrack) {
+    const next = mode === 'album' || mode === 'off' ? mode : 'track';
+    try {
+      localStorage.setItem(RG_MODE_KEY, next);
+      localStorage.setItem(RG_LEGACY_KEY, next === 'off' ? '0' : '1');
+    } catch (_) {}
+    if (currentTrack) applyReplayGain(currentTrack);
+    return next;
+  }
+
+  function applyReplayGain(track) {
+    if (!window.EclipseReplayGainCore || !window.audioEngine || typeof window.audioEngine.setNormalizeGainDb !== 'function') return null;
+    const mode = getReplayGainMode();
+    const rmsEnabled = localStorage.getItem('eclipse_rms_normalize') === '1';
+    const rmsGainDb = Number(localStorage.getItem('eclipse_rms_gain_db') || 0);
+    const result = window.EclipseReplayGainCore.composeNormalizationGain(track, {
+      mode,
+      rmsNormalizeEnabled: rmsEnabled,
+      rmsGainDb,
+    });
+    window.audioEngine.setNormalizeGainDb(result.gainDb);
+    return result;
+  }
+
+  function getCompressorEnabled() {
+    return localStorage.getItem(COMP_KEY) === '1';
+  }
+
+  function setCompressorEnabled(enabled) {
+    const next = Boolean(enabled);
+    try { localStorage.setItem(COMP_KEY, next ? '1' : '0'); } catch (_) {}
+    if (window.audioEngine && typeof window.audioEngine.setCompressorEnabled === 'function') {
+      window.audioEngine.setCompressorEnabled(next);
+    }
+    return next;
+  }
+
+  window.EclipseReplayGain = {
+    getMode: getReplayGainMode,
+    setMode: setReplayGainMode,
+    apply: applyReplayGain,
+  };
+
+  window.EclipseCompressor = {
+    isEnabled: getCompressorEnabled,
+    setEnabled: setCompressorEnabled,
+  };
 
   // #10 Smart Playlists
   const SMART_PL_KEY = 'eclipse_smart_playlists';
