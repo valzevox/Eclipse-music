@@ -208,7 +208,7 @@ test('P0-1 & P0-2 & P0-3 & P0-8: attachAuxAudio() before init() defers cleanly, 
 
   // Verify exact node identity and live connection graph: auxMediaSource -> deckBGain -> eqPreGain
   assert.strictEqual(engine.auxMediaSource.connections.has(engine.deckBGain), true, 'auxMediaSource MUST be connected to final deckBGain');
-  assert.strictEqual(engine.deckBGain.connections.has(engine.eqPreGain), true, 'deckBGain MUST be connected to eqPreGain');
+  assert.strictEqual(engine.deckBGain.connections.has(engine.deckBReplayGain || engine.eqPreGain), true, 'deckBGain MUST be connected to deckBReplayGain or eqPreGain');
   assert.strictEqual(mediaSourceCreations.get(auxEl), 1, 'Exactly one MediaElementSource created for auxEl');
 
   // Verify explicit audio-engine-ready event was dispatched

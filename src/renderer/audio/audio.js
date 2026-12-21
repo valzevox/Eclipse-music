@@ -11,9 +11,26 @@
       // Dual-Deck Architecture: Deck A (primary) and Deck B (auxiliary)
       this.deckAGain = null;
       this.deckBGain = null;
+      this.deckAReplayGain = null;
+      this.deckBReplayGain = null;
+      this.deckAEq = null;
+      this.deckBEq = null;
+      this.deckAOutputGain = null;
+      this.deckBOutputGain = null;
+      this.sharedBus = null;
       this.eqPreGain = null;
       this.auxMediaSource = null;
       this._auxAudioElement = null;
+      this.skipSilenceAnalyserA = null;
+      this.skipSilenceAnalyserB = null;
+
+      // Master DSP stages
+      this.tubeWarmth = null;
+      this.bassEnhancer = null;
+      this.standaloneCompressor = null;
+      this.compressorMakeupGain = null;
+      this.crossfeed = null;
+      this.outputProtection = null;
 
       this.stdInput = null;
       this.dryGain = null;
@@ -91,6 +108,76 @@
     }
 
 
+    _finiteClamp(val, min, max, fallback = 0) {
+      if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+      return Math.max(min, Math.min(max, val));
+    }
+
+    _dbToLinear(db, minDb = -60, maxDb = 24) {
+      const clamped = this._finiteClamp(db, minDb, maxDb, 0);
+      return Math.pow(10, clamped / 20);
+    }
+
+    _makeTubeWarmthCurve(drive = 0.35) {
+      const d = this._finiteClamp(drive, 0, 1, 0.35);
+      const n = 4096;
+      const curve = new Float32Array(n);
+      const k = 1 + d * 4;
+      const norm = Math.tanh(k);
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / n - 1;
+        curve[i] = norm > 0 ? Math.tanh(x * k) / norm : x;
+      }
+      return curve;
+    }
+
+    _makeSoftClipCurve() {
+      const n = 4096;
+      const curve = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / n - 1;
+        curve[i] = Math.tanh(x * 1.2) / Math.tanh(1.2);
+      }
+      return curve;
+    }
+
+    _createDeckEqChain(ctx) {
+      const low = ctx.createBiquadFilter();
+      low.type = 'lowshelf';
+      low.frequency.value = 200;
+      const mid = ctx.createBiquadFilter();
+      mid.type = 'peaking';
+      mid.frequency.value = 1000;
+      mid.Q.value = 0.9;
+      const high = ctx.createBiquadFilter();
+      high.type = 'highshelf';
+      high.frequency.value = 4000;
+      low.connect(mid);
+      mid.connect(high);
+
+      const freqs = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+      const bands = freqs.map((f) => {
+        const node = ctx.createBiquadFilter();
+        node.type = 'peaking';
+        node.frequency.value = f;
+        node.Q.value = 1.1;
+        node.gain.value = 0;
+        return node;
+      });
+      high.connect(bands[0]);
+      for (let i = 0; i < bands.length - 1; i++) {
+        bands[i].connect(bands[i + 1]);
+      }
+      return {
+        input: low,
+        output: bands[bands.length - 1],
+        low,
+        mid,
+        high,
+        bands
+      };
+    }
+
     _createReverbImpulse(ctx) {
       const rate = ctx.sampleRate;
       const len = Math.floor(rate * 0.6);
@@ -155,16 +242,47 @@
         try {
           this.mediaSource = this.ctx.createMediaElementSource(audioElement);
 
-          // Dual-Deck routing: Deck A & Deck B into unified eqPreGain bus
-          this.eqPreGain = this.ctx.createGain();
+          // Dual-Deck independent chains: Deck A & Deck B -> sharedBus
+          this.sharedBus = this.ctx.createGain();
+          this.sharedBus.gain.value = 1.0;
+          this.eqPreGain = this.sharedBus;
+
           this.deckAGain = this.ctx.createGain();
           this.deckAGain.gain.value = 1.0;
+          this.deckAReplayGain = this.ctx.createGain();
+          this.deckAReplayGain.gain.value = 1.0;
+          this.deckAEq = this._createDeckEqChain(this.ctx);
+          this.deckAOutputGain = this.ctx.createGain();
+          this.deckAOutputGain.gain.value = 1.0;
+
           this.deckBGain = this.ctx.createGain();
           this.deckBGain.gain.value = 0.0;
+          this.deckBReplayGain = this.ctx.createGain();
+          this.deckBReplayGain.gain.value = 1.0;
+          this.deckBEq = this._createDeckEqChain(this.ctx);
+          this.deckBOutputGain = this.ctx.createGain();
+          this.deckBOutputGain.gain.value = 1.0;
 
           this.mediaSource.connect(this.deckAGain);
-          this.deckAGain.connect(this.eqPreGain);
-          this.deckBGain.connect(this.eqPreGain);
+          this.deckAGain.connect(this.deckAReplayGain);
+          this.deckAReplayGain.connect(this.deckAEq.input);
+          this.deckAEq.output.connect(this.deckAOutputGain);
+          this.deckAOutputGain.connect(this.sharedBus);
+
+          this.deckBGain.connect(this.deckBReplayGain);
+          this.deckBReplayGain.connect(this.deckBEq.input);
+          this.deckBEq.output.connect(this.deckBOutputGain);
+          this.deckBOutputGain.connect(this.sharedBus);
+
+          // Pre-DSP Skip Silence analyser taps (post-deckGain, pre-ReplayGain/EQ/FX)
+          if (typeof this.ctx.createAnalyser === 'function') {
+            this.skipSilenceAnalyserA = this.ctx.createAnalyser();
+            this.skipSilenceAnalyserA.fftSize = 1024;
+            this.deckAGain.connect(this.skipSilenceAnalyserA);
+            this.skipSilenceAnalyserB = this.ctx.createAnalyser();
+            this.skipSilenceAnalyserB.fftSize = 1024;
+            this.deckBGain.connect(this.skipSilenceAnalyserB);
+          }
 
           if (this._auxAudioElement) {
             this._connectAuxToDeckB();
@@ -328,16 +446,84 @@
           this._spatial8dTimer = null;
           this._spatial8dStartTime = 0;
 
-          this.masterGain.connect(this.normGain);
-          this.normGain.connect(this.normLimiter);
-          this.normLimiter.connect(this.analyserNode);
+          // Master DSP: Tube Warmth (WaveShaper 2x + wet/dry mix)
+          const twInput = this.ctx.createGain();
+          const twOutput = this.ctx.createGain();
+          const twDry = this.ctx.createGain();
+          twDry.gain.value = 1.0;
+          const twWet = this.ctx.createGain();
+          twWet.gain.value = 0.0;
+          const twShaper = this.ctx.createWaveShaper();
+          twShaper.oversample = '2x';
+          twShaper.curve = this._makeTubeWarmthCurve(0.35);
+          twInput.connect(twDry);
+          twDry.connect(twOutput);
+          twInput.connect(twShaper);
+          twShaper.connect(twWet);
+          twWet.connect(twOutput);
+          this.tubeWarmth = { input: twInput, output: twOutput, dryGain: twDry, wetGain: twWet, shaper: twShaper };
+
+          // Master DSP: Bass Enhancer (lowshelf + soft-clipping guard, no subharmonic synthesis)
+          const beInput = this.ctx.createGain();
+          const beFilter = this.ctx.createBiquadFilter();
+          beFilter.type = 'lowshelf';
+          beFilter.frequency.value = 85;
+          beFilter.gain.value = 0;
+          const beClipper = this.ctx.createWaveShaper();
+          beClipper.oversample = '2x';
+          beClipper.curve = this._makeSoftClipCurve();
+          const beOutput = this.ctx.createGain();
+          beInput.connect(beFilter);
+          beFilter.connect(beClipper);
+          beClipper.connect(beOutput);
+          this.bassEnhancer = { input: beInput, output: beOutput, filter: beFilter, softClipper: beClipper };
+
+          // Master DSP: Standalone Compressor + separate Makeup Gain
+          this.standaloneCompressor = this.ctx.createDynamicsCompressor();
+          this.standaloneCompressor.threshold.value = 0;
+          this.standaloneCompressor.ratio.value = 1;
+          this.standaloneCompressor.knee.value = 6;
+          this.standaloneCompressor.attack.value = 0.01;
+          this.standaloneCompressor.release.value = 0.15;
+          this.compressorMakeupGain = this.ctx.createGain();
+          this.compressorMakeupGain.gain.value = 1.0;
+
+          // Master DSP: Crossfeed (pre-HRTF)
+          const cfInput = this.ctx.createGain();
+          const cfOutput = this.ctx.createGain();
+          const cfDry = this.ctx.createGain();
+          cfDry.gain.value = 1.0;
+          const cfWet = this.ctx.createGain();
+          cfWet.gain.value = 0.0;
+          const cfLowpass = this.ctx.createBiquadFilter();
+          cfLowpass.type = 'lowpass';
+          cfLowpass.frequency.value = 700;
+          cfInput.connect(cfDry);
+          cfDry.connect(cfOutput);
+          cfInput.connect(cfLowpass);
+          cfLowpass.connect(cfWet);
+          cfWet.connect(cfOutput);
+          this.crossfeed = { input: cfInput, output: cfOutput, dryGain: cfDry, wetGain: cfWet, filter: cfLowpass };
+
+          // Output Protection (soft limiter after masterGain)
+          this.outputProtection = this.normLimiter;
+
+          this.masterGain.connect(this.tubeWarmth.input);
+          this.tubeWarmth.output.connect(this.bassEnhancer.input);
+          this.bassEnhancer.output.connect(this.standaloneCompressor);
+          this.standaloneCompressor.connect(this.compressorMakeupGain);
+          this.compressorMakeupGain.connect(this.normGain);
+          this.normGain.connect(this.crossfeed.input);
+          this.crossfeed.output.connect(this.analyserNode);
 
           if (this.spatialPanner) {
             this.analyserNode.connect(this.spatialPanner);
-            this.spatialPanner.connect(this.fadeGain);
+            this.spatialPanner.connect(this.outputProtection);
           } else {
-            this.analyserNode.connect(this.fadeGain);
+            this.analyserNode.connect(this.outputProtection);
           }
+
+          this.outputProtection.connect(this.fadeGain);
 
           this.fadeGain.connect(this.sleepFadeGain);
           this.sleepFadeGain.connect(this.ctx.destination);
@@ -778,6 +964,136 @@
       return {
         deckA: this.deckAGain ? this.deckAGain.gain.value : 1.0,
         deckB: this.deckBGain ? this.deckBGain.gain.value : 0.0
+      };
+    }
+
+    _setParamSafe(param, value, rampSec = 0) {
+      if (!param || !this.ctx) return;
+      const safe = this._finiteClamp(value, -1e6, 1e6, 0);
+      const t = this.ctx.currentTime;
+      if (rampSec > 0 && typeof param.setTargetAtTime === 'function') {
+        param.setTargetAtTime(safe, t, rampSec);
+      } else if (typeof param.setValueAtTime === 'function') {
+        param.setValueAtTime(safe, t);
+      } else {
+        param.value = safe;
+      }
+    }
+
+    configureDeck(deckId = 'A', config = {}) {
+      const id = String(deckId || 'A').toUpperCase() === 'B' ? 'B' : 'A';
+      const rgNode = id === 'B' ? this.deckBReplayGain : this.deckAReplayGain;
+      const eqChain = id === 'B' ? this.deckBEq : this.deckAEq;
+      const outNode = id === 'B' ? this.deckBOutputGain : this.deckAOutputGain;
+
+      if (config.replayGainDb !== undefined && rgNode) {
+        this._setParamSafe(rgNode.gain, this._dbToLinear(config.replayGainDb, -60, 24), 0.02);
+      }
+      if (config.outputGainDb !== undefined && outNode) {
+        this._setParamSafe(outNode.gain, this._dbToLinear(config.outputGainDb, -60, 24), 0.02);
+      }
+      if (config.eq && eqChain) {
+        if (config.eq.low !== undefined) this._setParamSafe(eqChain.low.gain, this._finiteClamp(config.eq.low, -24, 24, 0), 0.02);
+        if (config.eq.mid !== undefined) this._setParamSafe(eqChain.mid.gain, this._finiteClamp(config.eq.mid, -24, 24, 0), 0.02);
+        if (config.eq.high !== undefined) this._setParamSafe(eqChain.high.gain, this._finiteClamp(config.eq.high, -24, 24, 0), 0.02);
+      }
+      if (Array.isArray(config.eqBands) && eqChain && Array.isArray(eqChain.bands)) {
+        for (let i = 0; i < eqChain.bands.length && i < config.eqBands.length; i++) {
+          this._setParamSafe(eqChain.bands[i].gain, this._finiteClamp(config.eqBands[i], -24, 24, 0), 0.02);
+        }
+      }
+      return { deckId: id, configured: Boolean(rgNode || eqChain || outNode) };
+    }
+
+    setReplayGainDb(db, deckId = 'A') {
+      return this.configureDeck(deckId, { replayGainDb: db });
+    }
+
+    setTubeWarmth({ enabled = false, drive = 0.35, mix = 0.35 } = {}) {
+      if (!this.tubeWarmth || !this.ctx) return false;
+      const on = Boolean(enabled);
+      const safeDrive = this._finiteClamp(drive, 0, 1, 0.35);
+      const safeMix = on ? this._finiteClamp(mix, 0, 1, 0.35) : 0;
+      this.tubeWarmth.shaper.curve = this._makeTubeWarmthCurve(safeDrive);
+      this._setParamSafe(this.tubeWarmth.dryGain.gain, 1 - safeMix, 0.02);
+      this._setParamSafe(this.tubeWarmth.wetGain.gain, safeMix, 0.02);
+      return true;
+    }
+
+    setBassEnhancer({ enabled = false, gainDb = 0, frequency = 85 } = {}) {
+      if (!this.bassEnhancer || !this.ctx) return false;
+      const on = Boolean(enabled);
+      const safeGain = on ? this._finiteClamp(gainDb, -12, 12, 0) : 0;
+      const safeFreq = this._finiteClamp(frequency, 30, 250, 85);
+      this._setParamSafe(this.bassEnhancer.filter.gain, safeGain, 0.02);
+      this._setParamSafe(this.bassEnhancer.filter.frequency, safeFreq, 0.02);
+      return true;
+    }
+
+    setCompressor({ enabled = false, threshold = -18, ratio = 4, attack = 0.01, release = 0.15, knee = 6, makeupGainDb = 0 } = {}) {
+      if (!this.standaloneCompressor || !this.compressorMakeupGain || !this.ctx) return false;
+      const on = Boolean(enabled);
+      if (!on) {
+        this._setParamSafe(this.standaloneCompressor.threshold, 0, 0.02);
+        this._setParamSafe(this.standaloneCompressor.ratio, 1, 0.02);
+        this._setParamSafe(this.compressorMakeupGain.gain, 1.0, 0.02);
+        return true;
+      }
+      this._setParamSafe(this.standaloneCompressor.threshold, this._finiteClamp(threshold, -60, 0, -18), 0.02);
+      this._setParamSafe(this.standaloneCompressor.ratio, this._finiteClamp(ratio, 1, 20, 4), 0.02);
+      this._setParamSafe(this.standaloneCompressor.attack, this._finiteClamp(attack, 0.001, 1, 0.01), 0.02);
+      this._setParamSafe(this.standaloneCompressor.release, this._finiteClamp(release, 0.01, 1, 0.15), 0.02);
+      this._setParamSafe(this.standaloneCompressor.knee, this._finiteClamp(knee, 0, 40, 6), 0.02);
+      this._setParamSafe(this.compressorMakeupGain.gain, this._dbToLinear(makeupGainDb, -24, 24), 0.02);
+      return true;
+    }
+
+    setCrossfeed({ enabled = false, level = 0.3 } = {}) {
+      if (!this.crossfeed || !this.ctx) return false;
+      const on = Boolean(enabled);
+      const safeLevel = on ? this._finiteClamp(level, 0, 1, 0.3) : 0;
+      this._setParamSafe(this.crossfeed.dryGain.gain, 1 - safeLevel * 0.5, 0.02);
+      this._setParamSafe(this.crossfeed.wetGain.gain, safeLevel * 0.5, 0.02);
+      return true;
+    }
+
+    fadePlayPause(targetGain = 1.0, durationMs = 100) {
+      if (!this.fadeGain || !this.ctx) return false;
+      const safeTarget = this._finiteClamp(targetGain, 0, 1, 1.0);
+      const durSec = this._finiteClamp(durationMs, 0, 2000, 100) / 1000;
+      const t = this.ctx.currentTime;
+      if (durSec > 0 && typeof this.fadeGain.gain.linearRampToValueAtTime === 'function') {
+        this.fadeGain.gain.cancelScheduledValues(t);
+        this.fadeGain.gain.setValueAtTime(this.fadeGain.gain.value, t);
+        this.fadeGain.gain.linearRampToValueAtTime(safeTarget, t + durSec);
+      } else {
+        this._setParamSafe(this.fadeGain.gain, safeTarget, 0);
+      }
+      return true;
+    }
+
+    getFadeCoordinator() {
+      return {
+        fadeGain: this.fadeGain,
+        sleepFadeGain: this.sleepFadeGain,
+        fadePlayPause: (targetGain, durationMs) => this.fadePlayPause(targetGain, durationMs)
+      };
+    }
+
+    getPreDspAnalyser(deckId = 'A') {
+      return String(deckId || 'A').toUpperCase() === 'B'
+        ? this.skipSilenceAnalyserB
+        : this.skipSilenceAnalyserA;
+    }
+
+    getOutputProtectionStats() {
+      const node = this.outputProtection || this.normLimiter;
+      if (!node) return { active: false, reductionDb: 0 };
+      return {
+        active: true,
+        threshold: node.threshold ? node.threshold.value : -2,
+        ratio: node.ratio ? node.ratio.value : 20,
+        reductionDb: typeof node.reduction === 'number' ? node.reduction : 0
       };
     }
 

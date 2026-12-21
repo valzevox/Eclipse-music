@@ -29,6 +29,13 @@ class AudioGraphManager {
     }
     return false;
   }
+
+  configureDeck(deckId = 'A', config = {}) {
+    if (this.audioEngine && typeof this.audioEngine.configureDeck === 'function') {
+      return this.audioEngine.configureDeck(deckId, config);
+    }
+    return null;
+  }
 }
 
 if (typeof module !== 'undefined' && module.exports) {
