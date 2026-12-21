@@ -9461,6 +9461,9 @@ body.hide-albums-tab #btn-save-album {
   overflow: visible !important;
 }
 #playlist-sort-menu,
+#album-sort-menu.open {
+  display: block !important;
+}
 #album-sort-menu {
   position: absolute !important;
   top: calc(100% + 6px) !important;
@@ -9480,6 +9483,9 @@ body.hide-albums-tab #btn-save-album {
 #album-sort-menu .m3-dropdown-item.active {
   background: rgba(255, 255, 255, 0.12) !important;
   color: #fff !important;
+}
+#album-sort-menu.open {
+  display: block !important;
 }
 #album-sort-menu {
   position: fixed !important;

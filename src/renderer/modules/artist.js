@@ -1178,6 +1178,9 @@ async function openAlbum(album) {
         const albumTriggerEl = document.getElementById('album-sort-trigger');
         if (albumTriggerEl && albumMenuEl) {
           const positionAlbumSortMenu = () => {
+            if (albumMenuEl.parentElement !== document.body) {
+              document.body.appendChild(albumMenuEl);
+            }
             const rect = albumTriggerEl.getBoundingClientRect();
             const spaceBelow = window.innerHeight - rect.bottom;
             const estimatedHeight = Math.min(albumMenuEl.scrollHeight || 220, 260);

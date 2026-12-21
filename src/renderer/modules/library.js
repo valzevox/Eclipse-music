@@ -1518,11 +1518,13 @@ function setupSortDropdown(dropdownId, triggerId, menuId, labelId, selectEl) {
       if (el !== dropdown) el.classList.remove('open');
     });
     dropdown.classList.toggle('open', willOpen);
+    menu.classList.toggle('open', willOpen);
   });
 
   document.addEventListener('click', (e) => {
-    if (dropdown.contains(e.target)) return;
+    if (dropdown.contains(e.target) || menu.contains(e.target)) return;
     dropdown.classList.remove('open');
+    menu.classList.remove('open');
   });
 
   menu.querySelectorAll('.m3-dropdown-option').forEach(opt => {
@@ -1530,6 +1532,7 @@ function setupSortDropdown(dropdownId, triggerId, menuId, labelId, selectEl) {
       e.stopPropagation();
       const val = opt.dataset.value;
       dropdown.classList.remove('open');
+      menu.classList.remove('open');
       if (selectEl.value !== val) {
         selectEl.value = val;
         selectEl.dispatchEvent(new Event('change'));
