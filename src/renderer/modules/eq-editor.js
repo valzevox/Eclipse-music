@@ -619,6 +619,37 @@ function reopenAudioEditor() {
   return opened;
 }
 
+function importApoPresetText(text) {
+  const peqCore = typeof EclipsePeqCore !== 'undefined' ? EclipsePeqCore : null;
+  if (!peqCore) return { preamp: 0, bands: [], errors: [{ line: 1, text: '', message: 'PEQ core not loaded' }], warnings: [] };
+  return peqCore.parseApoText(text);
+}
+
+function exportApoPresetText(config) {
+  const peqCore = typeof EclipsePeqCore !== 'undefined' ? EclipsePeqCore : null;
+  if (!peqCore) return '';
+  return peqCore.exportApoText(config);
+}
+
+function loadPerTrackConfigStore() {
+  const ptc = typeof EclipsePerTrackAudioConfig !== 'undefined' ? EclipsePerTrackAudioConfig : null;
+  if (!ptc) return null;
+  try {
+    const raw = localStorage.getItem('eclipse_per_track_audio_config');
+    return ptc.migrateStore(raw ? JSON.parse(raw) : null);
+  } catch (_) {
+    return ptc.createEmptyStore();
+  }
+}
+
+function savePerTrackConfigStore(store) {
+  try {
+    localStorage.setItem('eclipse_per_track_audio_config', JSON.stringify(store));
+  } catch (e) {
+    console.warn('Failed to save per-track audio config', e);
+  }
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     normalizeEnabled,
@@ -651,6 +682,10 @@ if (typeof module !== 'undefined' && module.exports) {
     getOfflineRenderState,
     resetAudioPreset,
     toggleConnectedAudioEditor,
-    reopenAudioEditor
+    reopenAudioEditor,
+    importApoPresetText,
+    exportApoPresetText,
+    loadPerTrackConfigStore,
+    savePerTrackConfigStore
   };
 }

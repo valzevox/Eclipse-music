@@ -437,6 +437,40 @@ class AutoEqManager {
 
     return applied;
   }
+
+  /**
+   * Convert a profile (with optional bass boost) into a PEQ config
+   */
+  toPeqConfig(profileIdOrObj, bassBoost = 0) {
+    const profile = this.getProfile(profileIdOrObj);
+    if (!profile) return null;
+    const computed = this.computeBands(profile, bassBoost);
+    const peqCore = (typeof require === 'function')
+      ? require('../../shared/peq-core')
+      : (typeof window !== 'undefined' ? window.EclipsePeqCore : null);
+    if (peqCore && typeof peqCore.fromAutoEqProfile === 'function') {
+      return peqCore.fromAutoEqProfile({
+        id: profile.id,
+        name: profile.name,
+        preamp: profile.preamp,
+        bands: computed
+      });
+    }
+    return {
+      preamp: profile.preamp || 0,
+      autoPreamp: false,
+      bands: computed.map((gain, idx) => ({
+        id: `autoeq_${EQ_FREQS[idx]}`,
+        type: 'PK',
+        frequency: EQ_FREQS[idx],
+        gain,
+        q: 1.41,
+        order: 2,
+        channel: 'LR',
+        enabled: true
+      }))
+    };
+  }
 }
 
 if (typeof module !== 'undefined') {
