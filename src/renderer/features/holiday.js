@@ -38,8 +38,9 @@
     return Math.max(MIN_FLAKES, Math.min(150, Math.round(base * areaRatio)));
   }
 
-  function adapt(count, averageMs) {
-    if (averageMs <= FRAME_MS * 1.8) return Math.max(MIN_FLAKES, count);
+  function adapt(count, averageMs, frameMs) {
+    const budget = (frameMs || FRAME_MS) * 1.8;
+    if (averageMs <= budget) return Math.max(MIN_FLAKES, count);
     return Math.max(MIN_FLAKES, Math.floor(count / 2));
   }
 
@@ -68,6 +69,7 @@
     KEY,
     SEEN,
     FRAME_MS,
+    PERF_FRAME_MS,
     POPUP_MS,
     MIN_FLAKES,
     season,
@@ -94,38 +96,62 @@
   };
 
   const reducedQuery = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const clockNow = () => (root.performance && typeof root.performance.now === 'function' ? root.performance.now() : Date.now());
   let layer = null;
-  let canvas = null;
+  let snowCanvas = null;
   let ctx = null;
+  let contextAvailable = false;
   let flakes = [];
-  let count = flakeCount({ cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory });
+  let adaptiveCap = null;
+  let lastPerf = null;
+  let logicalWidth = 0;
+  let logicalHeight = 0;
   let rafId = 0;
   let animationRunning = false;
   let startedAt = 0;
   let last = 0;
   let lastFrameRendered = 0;
+  let renderedFlakeCount = 0;
   let lastError = null;
+  let loggedError = null;
   let slow = { frames: 0, ms: 0 };
   let announceTimer = 0;
   let destroyed = false;
 
   const active = () => isOn(read(KEY), new Date());
-  const isPerfMode = () =>
-    document.body.classList.contains('perf') ||
-    read('eclipse_perf_mode') === '1';
+  const isPerfMode = () => {
+    const saved = read('eclipse_perf_mode');
+    return document.body.classList.contains('perf') || saved === '1' || saved === 'true';
+  };
   const isReducedMotion = () =>
     document.documentElement.classList.contains('force-reduced-motion') ||
     !!(reducedQuery && reducedQuery.matches);
 
-  function targetCount(perf) {
+  function recordError(msg) {
+    lastError = msg;
+    if (loggedError !== msg && typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+      loggedError = msg;
+      try { console.warn('[holiday] ' + msg); } catch (_) {}
+    }
+  }
+
+  function baseTargetCount(perf) {
+    const rawW = typeof root.innerWidth === 'number' ? root.innerWidth : 1280;
+    const rawH = typeof root.innerHeight === 'number' ? root.innerHeight : 720;
     const base = flakeCount({
       cores: navigator.hardwareConcurrency,
       memory: navigator.deviceMemory,
-      width: root.innerWidth || 1280,
-      height: root.innerHeight || 720
+      width: rawW > 0 ? rawW : 1280,
+      height: rawH > 0 ? rawH : 720
     });
     if (perf) return Math.max(MIN_FLAKES, Math.min(60, Math.round(base * 0.55)));
     return Math.max(70, Math.min(120, base));
+  }
+
+  function effectiveTargetCount(perf) {
+    const base = baseTargetCount(perf);
+    if (adaptiveCap !== null) return Math.max(MIN_FLAKES, Math.min(base, adaptiveCap));
+    return base;
   }
 
   function lightsSvg() {
@@ -183,109 +209,207 @@
       `</svg>`;
   }
 
-  function build() {
-    layer = document.createElement('div');
-    layer.id = 'holiday-bg';
-    layer.setAttribute('aria-hidden', 'true');
-    layer.innerHTML = `<div class="holiday-sky"></div>${hillsSvg()}${lightsSvg()}`;
-    const after = document.getElementById('cover-bg');
-    if (after) after.after(layer);
-    else document.body.prepend(layer);
-
-    canvas = document.createElement('canvas');
-    canvas.className = 'holiday-snow-canvas';
-    canvas.setAttribute('aria-hidden', 'true');
-    canvas.style.position = 'absolute';
-    canvas.style.inset = '0';
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    canvas.style.pointerEvents = 'none';
-    layer.appendChild(canvas);
+  function acquireContext() {
+    if (!snowCanvas) {
+      ctx = null;
+      contextAvailable = false;
+      return null;
+    }
     try {
-      ctx = canvas.getContext('2d');
-      if (!ctx) lastError = '2d context unavailable';
+      const nextCtx = snowCanvas.getContext('2d');
+      if (!nextCtx) {
+        ctx = null;
+        contextAvailable = false;
+        recordError('2d_context_unavailable');
+        return null;
+      }
+      ctx = nextCtx;
+      contextAvailable = true;
+      if (lastError === '2d_context_unavailable') {
+        lastError = null;
+        loggedError = null;
+      }
+      return ctx;
     } catch (err) {
       ctx = null;
-      lastError = err && err.message ? err.message : String(err);
+      contextAvailable = false;
+      recordError(err && err.message ? err.message : String(err));
+      return null;
     }
+  }
+
+  function resizeCanvas() {
+    if (!snowCanvas) return { w: 0, h: 0, dpr: 1 };
+    const rawW = typeof root.innerWidth === 'number' ? root.innerWidth : 1280;
+    const rawH = typeof root.innerHeight === 'number' ? root.innerHeight : 720;
+    const w = Math.max(0, rawW);
+    const h = Math.max(0, rawH);
+    const dpr = Math.max(1, Math.min(2, root.devicePixelRatio || 1));
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    if (snowCanvas.width !== pw || snowCanvas.height !== ph) {
+      snowCanvas.width = pw;
+      snowCanvas.height = ph;
+    }
+    if (w > 0 && h > 0 && logicalWidth > 0 && logicalHeight > 0 && (w !== logicalWidth || h !== logicalHeight) && flakes.length) {
+      const sx = w / logicalWidth;
+      const sy = h / logicalHeight;
+      for (let i = 0; i < flakes.length; i++) {
+        flakes[i].x *= sx;
+        flakes[i].y *= sy;
+      }
+    }
+    if (w > 0 && h > 0) {
+      logicalWidth = w;
+      logicalHeight = h;
+    }
+    return { w, h, dpr };
+  }
+
+  function build() {
+    const existingBg = typeof document.getElementById === 'function' ? document.getElementById('holiday-bg') : null;
+    layer = layer && layer.isConnected ? layer : existingBg;
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'holiday-bg';
+      layer.setAttribute('aria-hidden', 'true');
+      layer.innerHTML = `<div class="holiday-sky"></div>${hillsSvg()}${lightsSvg()}`;
+      const after = typeof document.getElementById === 'function' ? document.getElementById('cover-bg') : null;
+      if (after && typeof after.after === 'function') after.after(layer);
+      else if (typeof document.body.prepend === 'function') document.body.prepend(layer);
+      else document.body.appendChild(layer);
+    } else {
+      if (typeof layer.querySelector === 'function') {
+        const legacyCanvas = layer.querySelector('.holiday-snow-canvas');
+        if (legacyCanvas && typeof legacyCanvas.remove === 'function') legacyCanvas.remove();
+        if (!layer.querySelector('.holiday-sky')) {
+          layer.innerHTML = `<div class="holiday-sky"></div>${hillsSvg()}${lightsSvg()}`;
+        }
+      }
+    }
+
+    const prevCanvas = snowCanvas;
+    const existingCanvas = typeof document.getElementById === 'function' ? document.getElementById('holiday-snow-overlay') : null;
+    snowCanvas = snowCanvas && snowCanvas.isConnected ? snowCanvas : existingCanvas;
+    if (!snowCanvas) {
+      snowCanvas = document.createElement('canvas');
+      snowCanvas.id = 'holiday-snow-overlay';
+      snowCanvas.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(snowCanvas);
+    } else if (snowCanvas.parentElement !== document.body && typeof document.body.appendChild === 'function') {
+      document.body.appendChild(snowCanvas);
+    }
+
+    resizeCanvas();
+    if (snowCanvas !== prevCanvas || !ctx || !contextAvailable) acquireContext();
+  }
+
+  function removeLayers() {
+    const bgEl = layer || (typeof document.getElementById === 'function' ? document.getElementById('holiday-bg') : null);
+    if (bgEl && typeof bgEl.remove === 'function') bgEl.remove();
+    const snowEl = snowCanvas || (typeof document.getElementById === 'function' ? document.getElementById('holiday-snow-overlay') : null);
+    if (snowEl && typeof snowEl.remove === 'function') snowEl.remove();
+    layer = null;
+    snowCanvas = null;
+    ctx = null;
+    contextAvailable = false;
+    flakes = [];
+    logicalWidth = 0;
+    logicalHeight = 0;
+    renderedFlakeCount = 0;
+    adaptiveCap = null;
+    lastPerf = null;
   }
 
   function stopSnow() {
     if (rafId && root.cancelAnimationFrame) root.cancelAnimationFrame(rafId);
     rafId = 0;
     animationRunning = false;
+    renderedFlakeCount = 0;
     last = 0;
-    if (canvas && ctx) {
+    if (snowCanvas && ctx) {
       try {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.clearRect(0, 0, snowCanvas.width, snowCanvas.height);
       } catch (err) {
-        lastError = err && err.message ? err.message : String(err);
+        recordError(err && err.message ? err.message : String(err));
       }
     }
   }
 
   function startSnow() {
-    if (destroyed || !canvas || animationRunning) return;
+    if (destroyed || !snowCanvas || animationRunning) return;
+    const perf = isPerfMode();
+    const canRun = snowing({
+      on: active(),
+      hidden: !!document.hidden,
+      covered: false,
+      perf,
+      reduced: isReducedMotion()
+    });
+    if (!canRun || typeof root.requestAnimationFrame !== 'function') return;
     animationRunning = true;
     slow = { frames: 0, ms: 0 };
-    startedAt = performance.now();
+    startedAt = 0;
     last = 0;
+    lastPerf = perf;
     rafId = root.requestAnimationFrame(tick);
   }
 
   function tick(now) {
-    if (destroyed || !canvas || !animationRunning) {
+    if (destroyed || !snowCanvas || !animationRunning) {
       rafId = 0;
       animationRunning = false;
       return;
     }
 
-    const perf = isPerfMode();
-    const frameInterval = perf ? PERF_FRAME_MS : FRAME_MS;
-    if (last && now - last < frameInterval) {
-      rafId = root.requestAnimationFrame(tick);
-      return;
-    }
-
-    const w = root.innerWidth || 1280;
-    const h = root.innerHeight || 720;
-    const dpr = Math.max(1, Math.min(2, root.devicePixelRatio || 1));
-    const pw = Math.round(w * dpr);
-    const ph = Math.round(h * dpr);
-    if (canvas.width !== pw || canvas.height !== ph) {
-      canvas.width = pw;
-      canvas.height = ph;
-    }
-
-    if (last && now - startedAt > 8000 && now - last < 500) {
-      slow.frames++;
-      slow.ms += now - last;
-      if (slow.frames >= 120) {
-        count = adapt(count, slow.ms / slow.frames);
+    try {
+      const ts = typeof now === 'number' ? now : clockNow();
+      const perf = isPerfMode();
+      if (lastPerf !== null && perf !== lastPerf) {
+        adaptiveCap = null;
         slow = { frames: 0, ms: 0 };
-        if (!count) { stopSnow(); return; }
+        startedAt = ts;
       }
-    }
+      lastPerf = perf;
 
-    const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
-    last = now;
-
-    const desired = targetCount(perf);
-    if (count !== desired) count = desired;
-    while (flakes.length < count) flakes.push(makeFlake(w, h, Math.random, true));
-    if (flakes.length > count) flakes.length = count;
-
-    if (!ctx) {
-      try {
-        ctx = canvas.getContext('2d');
-      } catch (err) {
-        lastError = err && err.message ? err.message : String(err);
+      const frameInterval = perf ? PERF_FRAME_MS : FRAME_MS;
+      if (last && ts - last < frameInterval - 6) {
+        rafId = root.requestAnimationFrame(tick);
+        return;
       }
-    }
 
-    if (ctx) {
-      try {
+      if (!startedAt) startedAt = ts;
+
+      const { w, h, dpr } = resizeCanvas();
+      if (w <= 0 || h <= 0) {
+        renderedFlakeCount = 0;
+        last = ts;
+        rafId = root.requestAnimationFrame(tick);
+        return;
+      }
+
+      if (last && ts - startedAt > 8000 && ts - last < 500) {
+        slow.frames++;
+        slow.ms += ts - last;
+        if (slow.frames >= 120) {
+          const current = effectiveTargetCount(perf);
+          const nextCap = adapt(current, slow.ms / slow.frames, frameInterval);
+          if (nextCap < current) adaptiveCap = Math.max(MIN_FLAKES, nextCap);
+          slow = { frames: 0, ms: 0 };
+        }
+      }
+
+      const dt = last ? Math.min(0.1, Math.max(0, (ts - last) / 1000)) : 0;
+      last = ts;
+
+      const desired = effectiveTargetCount(perf);
+      while (flakes.length < desired) flakes.push(makeFlake(w, h, Math.random, true));
+      if (flakes.length > desired) flakes.length = desired;
+
+      if (!ctx) acquireContext();
+
+      if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, w, h);
         ctx.fillStyle = document.body.classList.contains('theme-light') ? '#8fb0dc' : '#ffffff';
@@ -297,45 +421,60 @@
           ctx.fill();
         }
         ctx.globalAlpha = 1;
+        renderedFlakeCount = flakes.length;
         lastFrameRendered = Date.now();
-      } catch (err) {
-        lastError = err && err.message ? err.message : String(err);
+      } else {
+        renderedFlakeCount = 0;
       }
-    }
 
-    rafId = root.requestAnimationFrame(tick);
+      rafId = root.requestAnimationFrame(tick);
+    } catch (err) {
+      recordError(err && err.message ? err.message : String(err));
+      if (rafId && root.cancelAnimationFrame) root.cancelAnimationFrame(rafId);
+      rafId = 0;
+      animationRunning = false;
+      renderedFlakeCount = 0;
+      last = 0;
+    }
   }
 
   function sync() {
     if (destroyed) return;
     const on = active();
-    if (on && !layer) build();
-    if (!on && (layer || canvas)) {
+    const perf = isPerfMode();
+    const reduced = isReducedMotion();
+
+    if (on) {
+      if (!layer || !layer.isConnected || !snowCanvas || !snowCanvas.isConnected) {
+        adaptiveCap = null;
+        build();
+      }
+      if (lastPerf !== null && lastPerf !== perf) {
+        adaptiveCap = null;
+        slow = { frames: 0, ms: 0 };
+        startedAt = 0;
+      }
+      lastPerf = perf;
+    } else if (layer || snowCanvas || animationRunning ||
+      (typeof document.getElementById === 'function' &&
+        (document.getElementById('holiday-bg') || document.getElementById('holiday-snow-overlay')))) {
       stopSnow();
-      if (layer) layer.remove();
-      if (canvas) canvas.remove();
-      layer = null;
-      canvas = null;
-      ctx = null;
-      flakes = [];
+      removeLayers();
     }
+
     document.body.classList.toggle('holiday-on', on);
 
-    const btn = document.getElementById('btn-holiday-theme');
+    const btn = typeof document.getElementById === 'function' ? document.getElementById('btn-holiday-theme') : null;
     if (btn) {
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-pressed', String(on));
     }
 
-    const perf = isPerfMode();
-    const reduced = isReducedMotion();
-
     if (layer) layer.classList.toggle('still', reduced || perf);
 
-    count = targetCount(perf);
-    const fall = count > 0 && snowing({
+    const fall = snowing({
       on,
-      hidden: document.hidden,
+      hidden: !!document.hidden,
       covered: false,
       perf,
       reduced
@@ -349,8 +488,9 @@
   }
 
   function set(on) {
+    if (destroyed) return;
     write(KEY, savedFor(on, new Date()));
-    if (on) count = Math.max(MIN_FLAKES, count || flakeCount({ cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory }));
+    adaptiveCap = null;
     sync();
   }
 
@@ -409,10 +549,10 @@
     box.appendChild(t);
 
     let left = POPUP_MS;
-    let at = performance.now();
+    let at = clockNow();
     clock = setInterval(() => {
       if (destroyed) { clearInterval(clock); return; }
-      const now = performance.now();
+      const now = clockNow();
       const wait = covered();
       t.classList.toggle('waiting', wait);
       if (!wait) left -= Math.min(500, now - at);
@@ -436,10 +576,23 @@
   const onBtnClick = () => set(!active());
   if (btn) btn.addEventListener('click', onBtnClick);
 
+  const onResize = () => {
+    if (destroyed || !snowCanvas) return;
+    resizeCanvas();
+  };
+  const onStorage = (e) => {
+    if (destroyed) return;
+    if (!e || e.key === null || e.key === KEY || e.key === 'eclipse_perf_mode') sync();
+  };
+
   const watch = new MutationObserver(sync);
   watch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
   watch.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   document.addEventListener('visibilitychange', sync);
+  if (root.addEventListener) {
+    root.addEventListener('resize', onResize);
+    root.addEventListener('storage', onStorage);
+  }
   if (reducedQuery && reducedQuery.addEventListener) reducedQuery.addEventListener('change', sync);
 
   function destroy() {
@@ -448,37 +601,75 @@
     stopSnow();
     watch.disconnect();
     document.removeEventListener('visibilitychange', sync);
+    if (root.removeEventListener) {
+      root.removeEventListener('resize', onResize);
+      root.removeEventListener('storage', onStorage);
+    }
     if (reducedQuery && reducedQuery.removeEventListener) reducedQuery.removeEventListener('change', sync);
     if (btn) btn.removeEventListener('click', onBtnClick);
-    if (layer) {
-      layer.remove();
-      layer = null;
-    }
-    if (canvas) {
-      canvas.remove();
-      canvas = null;
-    }
-    ctx = null;
-    flakes = [];
+    removeLayers();
     document.body.classList.remove('holiday-on');
   }
 
+  function readZIndex(el) {
+    if (!el || typeof root.getComputedStyle !== 'function') return null;
+    try {
+      const cs = root.getComputedStyle(el);
+      return cs && cs.zIndex != null ? String(cs.zIndex) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function readRect(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+    try {
+      const r = el.getBoundingClientRect();
+      if (!r) return null;
+      return {
+        left: Math.round(r.left || 0),
+        top: Math.round(r.top || 0),
+        width: Math.round(r.width || 0),
+        height: Math.round(r.height || 0)
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
   function debugState() {
+    const perf = isPerfMode();
+    const snowMounted = !!(snowCanvas && snowCanvas.isConnected);
+    const parent = snowCanvas && snowCanvas.parentElement ? snowCanvas.parentElement : null;
+    const parentLabel = parent ? (parent.id || (parent.tagName ? String(parent.tagName).toLowerCase() : null)) : null;
+    const appEl = typeof document.querySelector === 'function' ? document.querySelector('.app-layout') : null;
     return {
       active: active(),
       savedPreference: read(KEY),
       season: season(new Date()),
       holidayClass: document.body.classList.contains('holiday-on'),
-      perfMode: isPerfMode(),
+      perfMode: perf,
       reducedMotion: isReducedMotion(),
       documentHidden: !!document.hidden,
-      canvasMounted: !!(canvas && canvas.isConnected),
-      canvasWidth: canvas ? canvas.width : 0,
-      canvasHeight: canvas ? canvas.height : 0,
-      flakeCount: animationRunning ? flakes.length : 0,
+      backgroundMounted: !!(layer && layer.isConnected),
+      snowCanvasMounted: snowMounted,
+      canvasMounted: snowMounted,
+      snowCanvasParent: parentLabel,
+      canvasWidth: snowCanvas ? snowCanvas.width : 0,
+      canvasHeight: snowCanvas ? snowCanvas.height : 0,
+      canvasRect: readRect(snowCanvas),
       animationRunning,
+      rafScheduled: rafId !== 0,
+      contextAvailable,
+      flakeCount: animationRunning ? flakes.length : 0,
+      renderedFlakeCount,
       lastFrameRendered,
-      lastError
+      lastError,
+      targetFps: perf ? 20 : 30,
+      adaptiveCap,
+      computedSnowZIndex: readZIndex(snowCanvas),
+      computedBackgroundZIndex: readZIndex(layer),
+      computedAppZIndex: readZIndex(appEl)
     };
   }
 

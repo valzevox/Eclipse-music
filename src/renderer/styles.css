@@ -13794,11 +13794,12 @@ body.theme-light #holiday-bg .holiday-hills .near {
   fill: rgba(255, 255, 255, 0.52);
 }
 
-#holiday-bg .holiday-snow-canvas {
-  position: absolute;
+#holiday-snow-overlay {
+  position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
+  z-index: 2;
   pointer-events: none;
   display: block;
 }
