@@ -419,7 +419,7 @@ function createHolidayHarness(options = {}) {
     window: global.window,
     document: global.document,
     localStorage: global.localStorage,
-    navigator: global.navigator,
+    navigatorDesc: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
     MutationObserver: global.MutationObserver,
     requestAnimationFrame: global.requestAnimationFrame,
     cancelAnimationFrame: global.cancelAnimationFrame,
@@ -482,10 +482,15 @@ function createHolidayHarness(options = {}) {
       storage.delete(k);
     }
   };
-  global.navigator = {
-    hardwareConcurrency: options.cores ?? 8,
-    deviceMemory: options.memory ?? 16
-  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value: {
+      hardwareConcurrency: options.cores ?? 8,
+      deviceMemory: options.memory ?? 16
+    }
+  });
   global.MutationObserver = class {
     constructor(cb) {
       this.cb = cb;
@@ -579,7 +584,8 @@ function createHolidayHarness(options = {}) {
       global.window = orig.window;
       global.document = orig.document;
       global.localStorage = orig.localStorage;
-      global.navigator = orig.navigator;
+      if (orig.navigatorDesc) Object.defineProperty(globalThis, 'navigator', orig.navigatorDesc);
+      else delete globalThis.navigator;
       global.MutationObserver = orig.MutationObserver;
       global.requestAnimationFrame = orig.requestAnimationFrame;
       global.cancelAnimationFrame = orig.cancelAnimationFrame;
@@ -1029,6 +1035,15 @@ test('K. Adaptive cap reduces flakes on slow frames, floors at 45, resets on tog
     assert.equal(h.api.debugState().adaptiveCap, null);
   } finally {
     h.cleanup();
+  }
+
+  // Verify mocked navigator descriptor drives flakeCount across core counts (2 vs 8)
+  const hLow = createHolidayHarness({ cores: 2, memory: 2 });
+  try {
+    hLow.stepFrame(40);
+    assert.equal(hLow.api.debugState().flakeCount, 70);
+  } finally {
+    hLow.cleanup();
   }
 });
 
