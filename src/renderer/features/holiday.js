@@ -7,7 +7,8 @@
 
   const KEY = 'eclipse_holiday'; // 'on' | 'off'; absent = auto-enable in season
   const SEEN = 'eclipse_holiday_seen'; // season year string
-  const FRAME_MS = 33; // ~30fps cap
+  const FRAME_MS = 33; // ~30fps cap (Normal Mode)
+  const PERF_FRAME_MS = 50; // ~20fps cap (Performance Mode)
   const POPUP_MS = 10000; // ~10s auto-dismiss
 
   // Returns the year the season began in (Jan 1-6 belongs to previous Dec), or 0 outside Dec 1 - Jan 6.
@@ -42,7 +43,7 @@
     return Math.max(MIN_FLAKES, Math.floor(count / 2));
   }
 
-  const snowing = (s) => !!s.on && !s.hidden && !s.covered && !s.perf && !s.reduced;
+  const snowing = (s) => !!s.on && !s.hidden && !s.covered && !s.reduced;
 
   function makeFlake(w, h, rnd, anywhere) {
     const depth = rnd(); // 0 far/slow, 1 near/fast
@@ -95,13 +96,15 @@
   const reducedQuery = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
   let layer = null;
   let canvas = null;
+  let ctx = null;
   let flakes = [];
   let count = flakeCount({ cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory });
-  let timer = 0;
   let rafId = 0;
-  let run = 0;
+  let animationRunning = false;
   let startedAt = 0;
   let last = 0;
+  let lastFrameRendered = 0;
+  let lastError = null;
   let slow = { frames: 0, ms: 0 };
   let announceTimer = 0;
   let destroyed = false;
@@ -110,6 +113,20 @@
   const isPerfMode = () =>
     document.body.classList.contains('perf') ||
     read('eclipse_perf_mode') === '1';
+  const isReducedMotion = () =>
+    document.documentElement.classList.contains('force-reduced-motion') ||
+    !!(reducedQuery && reducedQuery.matches);
+
+  function targetCount(perf) {
+    const base = flakeCount({
+      cores: navigator.hardwareConcurrency,
+      memory: navigator.deviceMemory,
+      width: root.innerWidth || 1280,
+      height: root.innerHeight || 720
+    });
+    if (perf) return Math.max(MIN_FLAKES, Math.min(60, Math.round(base * 0.55)));
+    return Math.max(70, Math.min(120, base));
+  }
 
   function lightsSvg() {
     const colours = ['#ff5a5f', '#ffd166', '#5ee08a', '#6cb8ff', '#ff7ac6'];
@@ -176,32 +193,69 @@
     else document.body.prepend(layer);
 
     canvas = document.createElement('canvas');
-    canvas.id = 'holiday-snow-overlay';
+    canvas.className = 'holiday-snow-canvas';
     canvas.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(canvas);
-  }
-
-  function stopSnow() {
-    clearTimeout(timer);
-    if (rafId && root.cancelAnimationFrame) root.cancelAnimationFrame(rafId);
-    run++;
-    timer = 0;
-    rafId = 0;
-    last = 0;
-    if (canvas) {
-      const ctx = canvas.getContext('2d');
-      if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    canvas.style.position = 'absolute';
+    canvas.style.inset = '0';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.pointerEvents = 'none';
+    layer.appendChild(canvas);
+    try {
+      ctx = canvas.getContext('2d');
+      if (!ctx) lastError = '2d context unavailable';
+    } catch (err) {
+      ctx = null;
+      lastError = err && err.message ? err.message : String(err);
     }
   }
 
-  function frame() {
-    if (destroyed || !canvas) return;
-    const now = performance.now();
+  function stopSnow() {
+    if (rafId && root.cancelAnimationFrame) root.cancelAnimationFrame(rafId);
+    rafId = 0;
+    animationRunning = false;
+    last = 0;
+    if (canvas && ctx) {
+      try {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      } catch (err) {
+        lastError = err && err.message ? err.message : String(err);
+      }
+    }
+  }
+
+  function startSnow() {
+    if (destroyed || !canvas || animationRunning) return;
+    animationRunning = true;
+    slow = { frames: 0, ms: 0 };
+    startedAt = performance.now();
+    last = 0;
+    rafId = root.requestAnimationFrame(tick);
+  }
+
+  function tick(now) {
+    if (destroyed || !canvas || !animationRunning) {
+      rafId = 0;
+      animationRunning = false;
+      return;
+    }
+
+    const perf = isPerfMode();
+    const frameInterval = perf ? PERF_FRAME_MS : FRAME_MS;
+    if (last && now - last < frameInterval) {
+      rafId = root.requestAnimationFrame(tick);
+      return;
+    }
+
     const w = root.innerWidth || 1280;
     const h = root.innerHeight || 720;
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+    const dpr = Math.max(1, Math.min(2, root.devicePixelRatio || 1));
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
     }
 
     if (last && now - startedAt > 8000 && now - last < 500) {
@@ -217,34 +271,39 @@
     const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
     last = now;
 
+    const desired = targetCount(perf);
+    if (count !== desired) count = desired;
     while (flakes.length < count) flakes.push(makeFlake(w, h, Math.random, true));
-    flakes.length = count;
+    if (flakes.length > count) flakes.length = count;
 
-    const g = canvas.getContext('2d');
-    if (g) {
-      g.clearRect(0, 0, w, h);
-      g.fillStyle = document.body.classList.contains('theme-light') ? '#8fb0dc' : '#ffffff';
-      for (let i = 0; i < flakes.length; i++) {
-        const f = flakes[i] = moveFlake(flakes[i], dt, w, h, Math.random);
-        g.globalAlpha = f.a;
-        g.beginPath();
-        g.arc(f.x + Math.sin(f.phase) * f.sway, f.y, f.r, 0, 6.3);
-        g.fill();
+    if (!ctx) {
+      try {
+        ctx = canvas.getContext('2d');
+      } catch (err) {
+        lastError = err && err.message ? err.message : String(err);
       }
-      g.globalAlpha = 1;
     }
 
-    const mine = run;
-    timer = setTimeout(() => {
-      rafId = root.requestAnimationFrame(function next() {
-        if (mine !== run || destroyed) return;
-        if (performance.now() - last < FRAME_MS - 6) {
-          rafId = root.requestAnimationFrame(next);
-        } else {
-          frame();
+    if (ctx) {
+      try {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = document.body.classList.contains('theme-light') ? '#8fb0dc' : '#ffffff';
+        for (let i = 0; i < flakes.length; i++) {
+          const f = flakes[i] = moveFlake(flakes[i], dt, w, h, Math.random);
+          ctx.globalAlpha = f.a;
+          ctx.beginPath();
+          ctx.arc(f.x + Math.sin(f.phase) * f.sway, f.y, f.r, 0, 6.2831853);
+          ctx.fill();
         }
-      });
-    }, Math.max(0, FRAME_MS - 12 - (performance.now() - now)));
+        ctx.globalAlpha = 1;
+        lastFrameRendered = Date.now();
+      } catch (err) {
+        lastError = err && err.message ? err.message : String(err);
+      }
+    }
+
+    rafId = root.requestAnimationFrame(tick);
   }
 
   function sync() {
@@ -257,6 +316,7 @@
       if (canvas) canvas.remove();
       layer = null;
       canvas = null;
+      ctx = null;
       flakes = [];
     }
     document.body.classList.toggle('holiday-on', on);
@@ -268,11 +328,11 @@
     }
 
     const perf = isPerfMode();
-    const reduced = document.documentElement.classList.contains('force-reduced-motion') ||
-      !!(reducedQuery && reducedQuery.matches);
+    const reduced = isReducedMotion();
 
     if (layer) layer.classList.toggle('still', reduced || perf);
 
+    count = targetCount(perf);
     const fall = count > 0 && snowing({
       on,
       hidden: document.hidden,
@@ -281,11 +341,9 @@
       reduced
     });
 
-    if (fall && !timer) {
-      slow = { frames: 0, ms: 0 };
-      startedAt = performance.now();
-      frame();
-    } else if (!fall && timer) {
+    if (fall) {
+      startSnow();
+    } else {
       stopSnow();
     }
   }
@@ -400,11 +458,40 @@
       canvas.remove();
       canvas = null;
     }
+    ctx = null;
     flakes = [];
     document.body.classList.remove('holiday-on');
   }
 
+  function debugState() {
+    return {
+      active: active(),
+      savedPreference: read(KEY),
+      season: season(new Date()),
+      holidayClass: document.body.classList.contains('holiday-on'),
+      perfMode: isPerfMode(),
+      reducedMotion: isReducedMotion(),
+      documentHidden: !!document.hidden,
+      canvasMounted: !!(canvas && canvas.isConnected),
+      canvasWidth: canvas ? canvas.width : 0,
+      canvasHeight: canvas ? canvas.height : 0,
+      flakeCount: animationRunning ? flakes.length : 0,
+      animationRunning,
+      lastFrameRendered,
+      lastError
+    };
+  }
+
   sync();
   announceTimer = setTimeout(announce, 3500);
-  root.EclipseHoliday = { set, active, sync, destroy, flakes: () => (timer ? flakes.length : 0) };
+  root.EclipseHoliday = {
+    set,
+    active,
+    sync,
+    destroy,
+    startSnow,
+    stopSnow,
+    debugState,
+    flakes: () => (animationRunning ? flakes.length : 0)
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
