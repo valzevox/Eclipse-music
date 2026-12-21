@@ -4782,7 +4782,8 @@ body.perf .riff-toast, body.perf .riff-toast.leaving { animation: none !importan
   transition: opacity 130ms cubic-bezier(0.2, 0, 0, 1), transform 150ms cubic-bezier(0.2, 0.85, 0.2, 1), visibility 0s linear 150ms !important;
 }
 
-.m3-dropdown.open .m3-dropdown-menu {
+.m3-dropdown.open .m3-dropdown-menu,
+.m3-dropdown-menu.open {
   visibility: visible !important;
   opacity: 1 !important;
   transform: translateY(0) scale(1) !important;
@@ -7307,10 +7308,12 @@ body.perf .lyric-line { filter: none !important; }
 body.perf .ripple-host { display: none !important; }
 body.perf :is(.btn-pill-primary, .btn-outline-pill, .chip-btn, .preset-chip, .settings-nav-btn, .theme-mode-btn, .btn-icon-pill, .control-btn, .rail-icon-btn, .titlebar-btn, .mix-card, .track-row, .nav-item, .setting-item) { transition: none !important; }
 body.perf [class*="mesh"], body.perf #mesh-gradient, body.perf .bg-mesh-layer, body.perf .search-artist-card { animation: none !important; }
-body.perf .m3-dropdown-menu, body.perf .m3-dropdown.open .m3-dropdown-menu { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: var(--md-sys-color-surface-container-high-solid, #28292C) !important; transition: none !important; }
+body.perf .m3-dropdown-menu, body.perf .m3-dropdown.open .m3-dropdown-menu,
+.m3-dropdown-menu.open { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: var(--md-sys-color-surface-container-high-solid, #28292C) !important; transition: none !important; }
 body.unfocused *, body.unfocused *::before, body.unfocused *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 body.unfocused [class*="mesh"], body.unfocused #mesh-gradient, body.unfocused .bg-mesh-layer { animation-play-state: paused !important; }
-body.unfocused .m3-dropdown-menu, body.unfocused .m3-dropdown.open .m3-dropdown-menu { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: var(--md-sys-color-surface-container-high-solid, #28292C) !important; }
+body.unfocused .m3-dropdown-menu, body.unfocused .m3-dropdown.open .m3-dropdown-menu,
+.m3-dropdown-menu.open { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: var(--md-sys-color-surface-container-high-solid, #28292C) !important; }
 body.app-paused *,
 body.app-paused *::before,
 body.app-paused *::after,

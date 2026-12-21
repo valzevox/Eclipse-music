@@ -2753,6 +2753,7 @@ function openPlaylistDetail(playlistId) {
     );
   }
   filtered = sortTracksFor('playlist', filtered);
+  bindPlaylistSortControl();
   if (typeof el !== 'undefined' && el.playlistSort) {
     setupSortDropdown('playlist-sort-dropdown', 'playlist-sort-trigger', 'playlist-sort-menu', 'playlist-sort-label', el.playlistSort);
     el.playlistSort.value = getTrackSortMode('playlist');
@@ -2810,11 +2811,15 @@ function openPlaylistDetail(playlistId) {
   renderPlaylistsList();
 }
 
-if (typeof el !== 'undefined' && el.playlistSort) {
-  el.playlistSort.addEventListener('change', () => {
-    setTrackSortMode('playlist', el.playlistSort.value);
-    if (state.currentPlaylistId) openPlaylistDetail(state.currentPlaylistId);
-  });
+function bindPlaylistSortControl() {
+  if (typeof el === 'undefined' || !el.playlistSort) return;
+  if (el.playlistSort.dataset.sortChangeBound !== '1') {
+    el.playlistSort.dataset.sortChangeBound = '1';
+    el.playlistSort.addEventListener('change', () => {
+      setTrackSortMode('playlist', el.playlistSort.value);
+      if (state.currentPlaylistId) openPlaylistDetail(state.currentPlaylistId);
+    });
+  }
   setupSortDropdown('playlist-sort-dropdown', 'playlist-sort-trigger', 'playlist-sort-menu', 'playlist-sort-label', el.playlistSort);
 }
 

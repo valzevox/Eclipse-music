@@ -1195,9 +1195,31 @@ async function openAlbum(album) {
               albumMenuEl.style.removeProperty('bottom');
             }
           };
+          const syncAlbumSortOpenState = () => {
+            const isOpen = albumDropdownEl
+              ? albumDropdownEl.classList.contains('open')
+              : albumMenuEl.classList.contains('open');
+            albumMenuEl.classList.toggle('open', isOpen);
+            albumTriggerEl.classList.toggle('open', isOpen);
+            albumTriggerEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            if (isOpen) {
+              positionAlbumSortMenu();
+            }
+          };
+          const onReposition = () => {
+            if (albumMenuEl.classList.contains('open')) {
+              positionAlbumSortMenu();
+            }
+          };
+          window.addEventListener('scroll', onReposition, { capture: true, passive: true });
+          window.addEventListener('resize', onReposition, { passive: true });
+          if (albumDropdownEl && typeof MutationObserver === 'function') {
+            const obs = new MutationObserver(syncAlbumSortOpenState);
+            obs.observe(albumDropdownEl, { attributes: true, attributeFilter: ['class'] });
+          }
           albumTriggerEl.addEventListener('click', () => {
-            requestAnimationFrame(positionAlbumSortMenu);
-          });
+            requestAnimationFrame(syncAlbumSortOpenState);
+          }, { capture: true });
         }
       }
       const backBtn = document.getElementById('btn-back-album');
