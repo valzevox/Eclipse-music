@@ -1496,6 +1496,8 @@ function setupSortDropdown(dropdownId, triggerId, menuId, labelId, selectEl) {
   const menu = document.getElementById(menuId);
   const label = document.getElementById(labelId);
   if (!dropdown || !trigger || !menu || !selectEl) return;
+  if (dropdown.dataset.sortBound) return;
+  dropdown.dataset.sortBound = '1';
 
   function syncUI() {
     const val = selectEl.value;
@@ -1508,11 +1510,18 @@ function setupSortDropdown(dropdownId, triggerId, menuId, labelId, selectEl) {
   }
 
   trigger.addEventListener('click', (e) => {
+    e.preventDefault();
     e.stopPropagation();
-    dropdown.classList.toggle('open');
+    e.stopImmediatePropagation();
+    const willOpen = !dropdown.classList.contains('open');
+    document.querySelectorAll('.m3-dropdown.open').forEach(el => {
+      if (el !== dropdown) el.classList.remove('open');
+    });
+    dropdown.classList.toggle('open', willOpen);
   });
 
-  document.addEventListener('click', () => {
+  document.addEventListener('click', (e) => {
+    if (dropdown.contains(e.target)) return;
     dropdown.classList.remove('open');
   });
 
