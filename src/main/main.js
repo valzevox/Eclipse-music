@@ -1720,6 +1720,7 @@ ipcMain.on('window-minimize', () => {
           globalShortcut.unregister('MediaPreviousTrack');
         } catch (e) {}
         globalShortcut.unregisterAll();
+        try { require('./lan-sync').stop(); } catch (_) {}
       });
 
       let preMiniLyricsH = null;
@@ -3316,6 +3317,7 @@ ipcMain.on('window-minimize', () => {
           );
         } catch (_) {}
         createWindow();
+        try { require('./lan-sync').register(() => mainWindow); } catch (_) {}
         try {
           globalShortcut.register('MediaPlayPause', () => {
             safeSend(mainWindow, 'media-control', 'play-pause');
