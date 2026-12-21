@@ -1183,6 +1183,46 @@ class AutoMixDJ {
 
       return crossfadePromise;
   }
+
+  /**
+   * Gapless handoff contract: coordinates same-album gapless transition
+   * and suppresses Skip Silence during the handoff window.
+   */
+  planGaplessHandoff({ currentTrack, nextTrack, currentTimeSec = 0, durationSec = 0, skipSilenceController = null } = {}) {
+    const remainingSec = Math.max(0, durationSec - currentTimeSec);
+    const sameAlbum = !!(
+      (currentTrack?.albumId && nextTrack?.albumId && currentTrack.albumId === nextTrack.albumId) ||
+      (currentTrack?.album && nextTrack?.album && currentTrack.album === nextTrack.album &&
+        (!currentTrack.artist || !nextTrack.artist || currentTrack.artist === nextTrack.artist))
+    );
+    const gaplessEligible = this.keepAlbumContinuous && sameAlbum && remainingSec <= 1.5;
+
+    if (gaplessEligible && skipSilenceController && typeof skipSilenceController.reset === 'function') {
+      skipSilenceController.reset();
+    }
+
+    return {
+      gapless: gaplessEligible,
+      suppressSkipSilence: gaplessEligible || this.isCrossfading,
+      remainingSec,
+      reason: gaplessEligible ? 'gapless_album_handoff' : 'standard_transition'
+    };
+  }
+
+  /**
+   * Play/Pause micro-fade integration delegating to WS1 Fade Coordinator.
+   * Never creates a second fade system.
+   */
+  fadePlayPause(audioEngine, targetPlaying, durationMs = 110) {
+    if (!audioEngine) return Promise.resolve(false);
+    if (typeof audioEngine.fadePlayPause === 'function') {
+      return Promise.resolve(audioEngine.fadePlayPause(!!targetPlaying, durationMs));
+    }
+    if (audioEngine.fadeCoordinator && typeof audioEngine.fadeCoordinator.fadePlayPause === 'function') {
+      return Promise.resolve(audioEngine.fadeCoordinator.fadePlayPause(!!targetPlaying, durationMs));
+    }
+    return Promise.resolve(false);
+  }
 }
 
   if (typeof module !== 'undefined' && module.exports) {
