@@ -26,12 +26,15 @@ function createMockParam(initial = 0) {
 function createMockNode(extra = {}) {
   return {
     connections: [],
-    connect(dest) {
+    portConnections: [],
+    connect(dest, outputIndex = 0, inputIndex = 0) {
       this.connections.push(dest);
+      this.portConnections.push({ dest, outputIndex, inputIndex });
       return dest;
     },
     disconnect() {
       this.connections = [];
+      this.portConnections = [];
     },
     ...extra
   };
@@ -97,6 +100,21 @@ function createMockAudioContext() {
         positionY: createMockParam(0),
         positionZ: createMockParam(1),
         setPosition() {}
+      });
+    },
+    createChannelSplitter(numberOfOutputs = 2) {
+      return createMockNode({ kind: 'ChannelSplitterNode', numberOfOutputs });
+    },
+    createChannelMerger(numberOfInputs = 2) {
+      return createMockNode({ kind: 'ChannelMergerNode', numberOfInputs });
+    },
+    createOscillator() {
+      return createMockNode({
+        kind: 'OscillatorNode',
+        type: 'sine',
+        frequency: createMockParam(0.1),
+        start() {},
+        stop() {}
       });
     },
     createMediaElementSource(el) {
@@ -218,4 +236,132 @@ test('P0-B: Finite-value guards reject NaN/Infinity/null/undefined and outputPro
   assert.equal(stats.active, true);
   assert.equal(stats.threshold, -2);
   assert.equal(stats.ratio, 20);
+});
+
+test('WS1-1: setParametricEq manages per-deck BiquadFilterNode chains without orphan nodes or cross-deck bleed', () => {
+  const { EclipseAudioEngine } = loadAudioEngine();
+  const engine = new EclipseAudioEngine();
+  engine.init(createMockAudioElement());
+
+  assert.equal(engine.setParametricEq('A', {
+    enabled: true,
+    bands: [
+      { type: 'PK', frequency: 1200, Q: 2.5, gain: 4.5 },
+      { type: 'LSC', frequency: 80, Q: 0.7, gain: 3.0 },
+      { type: 'HSC', frequency: 10000, Q: 0.7, gain: -2.0 },
+      { type: 'HP', frequency: 30, Q: 0.707, gain: 0 },
+      { type: 'LP', frequency: 16000, Q: 0.707, gain: 0 }
+    ]
+  }), true);
+
+  assert.equal(engine.deckAParametricEq.filters.length, 5);
+  assert.deepEqual(
+    Array.from(engine.deckAParametricEq.filters, f => f.type),
+    ['peaking', 'lowshelf', 'highshelf', 'highpass', 'lowpass']
+  );
+  assert.equal(engine.deckAParametricEq.input.connections[0], engine.deckAParametricEq.filters[0]);
+  assert.equal(engine.deckAParametricEq.filters[4].connections[0], engine.deckAParametricEq.output);
+
+  // Deck B remains untouched
+  assert.equal(engine.deckBParametricEq.filters.length, 0);
+  assert.equal(engine.deckBParametricEq.input.connections[0], engine.deckBParametricEq.output);
+
+  // Finite clamping and orphan cleanup on re-apply
+  const oldFilters = [...engine.deckAParametricEq.filters];
+  engine.setParametricEq('A', {
+    enabled: true,
+    bands: [{ type: 'PK', frequency: NaN, Q: Infinity, gain: 999 }]
+  });
+  assert.equal(engine.deckAParametricEq.filters.length, 1);
+  assert.equal(engine.deckAParametricEq.filters[0].frequency.value, 1000);
+  assert.equal(engine.deckAParametricEq.filters[0].Q.value, 1.0);
+  assert.equal(engine.deckAParametricEq.filters[0].gain.value, 24);
+  for (const old of oldFilters) {
+    assert.equal(old.connections.length, 0);
+  }
+
+  // Disabling bypasses cleanly
+  engine.setParametricEq('A', { enabled: false, bands: [] });
+  assert.equal(engine.deckAParametricEq.filters.length, 0);
+  assert.equal(engine.deckAParametricEq.input.connections[0], engine.deckAParametricEq.output);
+});
+
+test('WS1-2: setCompressorEnabled toggles compressor alongside setCompressor(opts)', () => {
+  const { EclipseAudioEngine } = loadAudioEngine();
+  const engine = new EclipseAudioEngine();
+  engine.init(createMockAudioElement());
+
+  engine.setCompressor({ enabled: true, threshold: -20, ratio: 6, makeupGainDb: 3 });
+  assert.equal(engine.standaloneCompressor.threshold.value, -20);
+  assert.equal(engine.standaloneCompressor.ratio.value, 6);
+
+  assert.equal(engine.setCompressorEnabled(false), true);
+  assert.equal(engine.standaloneCompressor.threshold.value, 0);
+  assert.equal(engine.standaloneCompressor.ratio.value, 1);
+  assert.equal(engine.compressorMakeupGain.gain.value, 1.0);
+
+  assert.equal(engine.setCompressorEnabled(true), true);
+  assert.equal(engine.standaloneCompressor.threshold.value, -20);
+  assert.equal(engine.standaloneCompressor.ratio.value, 6);
+});
+
+test('WS1-3: Real L/R Crossfeed uses ChannelSplitterNode(2) -> direct + lowpassed cross-mix -> ChannelMergerNode(2) before 8D HRTF', () => {
+  const { EclipseAudioEngine } = loadAudioEngine();
+  const engine = new EclipseAudioEngine();
+  engine.init(createMockAudioElement());
+
+  const cf = engine.crossfeed;
+  assert.equal(cf.splitter.kind, 'ChannelSplitterNode');
+  assert.equal(cf.splitter.numberOfOutputs, 2);
+  assert.equal(cf.merger.kind, 'ChannelMergerNode');
+  assert.equal(cf.merger.numberOfInputs, 2);
+
+  // Direct L->L (0->0) and R->R (1->1), plus lowpassed L->R (0->1) and R->L (1->0)
+  assert.ok(cf.splitter.portConnections.some(c => c.dest === cf.dryL && c.outputIndex === 0));
+  assert.ok(cf.dryL.portConnections.some(c => c.dest === cf.merger && c.inputIndex === 0));
+  assert.ok(cf.splitter.portConnections.some(c => c.dest === cf.dryR && c.outputIndex === 1));
+  assert.ok(cf.dryR.portConnections.some(c => c.dest === cf.merger && c.inputIndex === 1));
+
+  assert.ok(cf.splitter.portConnections.some(c => c.dest === cf.lowpassL && c.outputIndex === 0));
+  assert.ok(cf.crossLtoR.portConnections.some(c => c.dest === cf.merger && c.inputIndex === 1));
+  assert.ok(cf.splitter.portConnections.some(c => c.dest === cf.lowpassR && c.outputIndex === 1));
+  assert.ok(cf.crossRtoL.portConnections.some(c => c.dest === cf.merger && c.inputIndex === 0));
+
+  // Crossfeed is wired before analyserNode -> spatialPanner (8D HRTF)
+  assert.ok(cf.output.connections.includes(engine.analyserNode));
+  assert.ok(engine.analyserNode.connections.includes(engine.spatialPanner));
+
+  // Enabling 8D does not auto-disable crossfeed
+  engine.setCrossfeed({ enabled: true, level: 0.4 });
+  engine.setSpatial8d({ enabled: true });
+  assert.ok(cf.crossLtoR.gain.value > 0);
+  assert.ok(cf.crossRtoL.gain.value > 0);
+  engine.setSpatial8d({ enabled: false });
+});
+
+test('WS1-4: _applyMasterVolume bounds masterGain.gain.value to [0, 1] with finite fallback and keeps outputProtection after masterGain', () => {
+  const { EclipseAudioEngine } = loadAudioEngine();
+  const engine = new EclipseAudioEngine();
+  engine.init(createMockAudioElement());
+
+  engine.audioSettings.volume = 2.5;
+  engine._applyMasterVolume();
+  assert.equal(engine.masterGain.gain.value, 1);
+
+  engine.audioSettings.volume = -0.5;
+  engine._applyMasterVolume();
+  assert.equal(engine.masterGain.gain.value, 0);
+
+  engine.audioSettings.volume = NaN;
+  engine._applyMasterVolume();
+  assert.equal(engine.masterGain.gain.value, 1);
+
+  engine.isMuted = true;
+  engine.audioSettings.volume = 0.8;
+  engine._applyMasterVolume();
+  assert.equal(engine.masterGain.gain.value, 0);
+
+  // outputProtection remains downstream of masterGain
+  assert.ok(engine.masterGain.connections.includes(engine.tubeWarmth.input));
+  assert.ok(engine.spatialPanner.connections.includes(engine.outputProtection));
 });

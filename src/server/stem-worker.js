@@ -80,6 +80,91 @@ function purgeIncompletePartFiles(cacheRoot) {
     return removed;
 }
 
+/**
+ * Parse and validate a RIFF/WAVE buffer, supporting non-44-byte headers and 2-byte chunk alignment.
+ * @param {Buffer} buffer
+ * @returns {{ valid: true, riffSize: number, audioFormat: number, channels: number, sampleRate: number, byteRate: number, blockAlign: number, bitsPerSample: number, dataOffset: number, dataSize: number, chunks: Array<{ id: string, offset: number, size: number }> }}
+ */
+function parseWav(buffer) {
+    if (!Buffer.isBuffer(buffer)) {
+        throw new Error('WAV input must be a Buffer');
+    }
+    if (buffer.length < 12) {
+        throw new Error('WAV buffer truncated: shorter than 12-byte RIFF header');
+    }
+    if (buffer.toString('ascii', 0, 4) !== 'RIFF') {
+        throw new Error('Invalid WAV header: missing RIFF signature');
+    }
+    const riffSize = buffer.readUInt32LE(4);
+    if (riffSize < 4 || 8 + riffSize > buffer.length) {
+        throw new Error(`WAV buffer truncated: RIFF size ${riffSize} exceeds buffer length ${buffer.length}`);
+    }
+    if (buffer.toString('ascii', 8, 12) !== 'WAVE') {
+        throw new Error('Invalid WAV header: missing WAVE signature');
+    }
+
+    const riffEnd = 8 + riffSize;
+    let offset = 12;
+    let fmt = null;
+    let data = null;
+    const chunks = [];
+
+    while (offset < riffEnd) {
+        if (offset + 8 > riffEnd) {
+            throw new Error(`WAV truncated chunk header at offset ${offset}`);
+        }
+        const id = buffer.toString('ascii', offset, offset + 4);
+        const size = buffer.readUInt32LE(offset + 4);
+        const dataStart = offset + 8;
+        const dataEnd = dataStart + size;
+        if (dataEnd > riffEnd) {
+            throw new Error(`WAV truncated chunk "${id}" at offset ${offset}: size ${size} exceeds RIFF end ${riffEnd}`);
+        }
+
+        chunks.push({ id, offset: dataStart, size });
+
+        if (id === 'fmt ') {
+            if (size < 16) {
+                throw new Error(`WAV invalid "fmt " chunk size ${size}: expected >= 16`);
+            }
+            const audioFormat = buffer.readUInt16LE(dataStart);
+            const channels = buffer.readUInt16LE(dataStart + 2);
+            const sampleRate = buffer.readUInt32LE(dataStart + 4);
+            const byteRate = buffer.readUInt32LE(dataStart + 8);
+            const blockAlign = buffer.readUInt16LE(dataStart + 12);
+            const bitsPerSample = buffer.readUInt16LE(dataStart + 14);
+            if (channels < 1 || sampleRate < 1 || bitsPerSample < 8) {
+                throw new Error('WAV invalid "fmt " parameters');
+            }
+            fmt = { audioFormat, channels, sampleRate, byteRate, blockAlign, bitsPerSample };
+        } else if (id === 'data') {
+            data = { dataOffset: dataStart, dataSize: size };
+        }
+
+        // RIFF chunks are word-aligned (2-byte boundary)
+        offset = dataEnd + (size % 2);
+    }
+
+    if (!fmt) {
+        throw new Error('Invalid WAV: missing "fmt " chunk');
+    }
+    if (!data) {
+        throw new Error('Invalid WAV: missing "data" chunk');
+    }
+
+    return {
+        valid: true,
+        riffSize,
+        ...fmt,
+        ...data,
+        chunks,
+    };
+}
+
+function validateWavBuffer(buffer) {
+    return parseWav(buffer);
+}
+
 class StemCacheManager {
     /**
      * @param {{ cacheRoot: string, maxCacheBytes?: number }} options
@@ -148,6 +233,10 @@ class StemCacheManager {
     }) {
         if (!/^[a-f0-9]{64}$/.test(cacheKey)) {
             throw new Error('Invalid cacheKey');
+        }
+        if (format === 'wav') {
+            validateWavBuffer(vocalsBuffer);
+            validateWavBuffer(instrumentalBuffer);
         }
         const entryDir = path.join(this.cacheRoot, cacheKey);
         fs.mkdirSync(entryDir, { recursive: true });
@@ -365,4 +454,6 @@ module.exports = {
     purgeIncompletePartFiles,
     StemCacheManager,
     StemWorkerRunner,
+    parseWav,
+    validateWavBuffer,
 };

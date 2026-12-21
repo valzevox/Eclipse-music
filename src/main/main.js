@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, screen, shell, Tray, Menu, nativeImage, globalShortcut, powerMonitor, session, safeStorage } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, protocol, screen, shell, Tray, Menu, nativeImage, globalShortcut, powerMonitor, session, safeStorage } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -142,6 +142,21 @@ for (const flag of extraFlags) {
   const eq = flag.indexOf('=');
   if (eq > 0) app.commandLine.appendSwitch(flag.slice(0, eq), flag.slice(eq + 1));
   else app.commandLine.appendSwitch(flag);
+}
+
+if (protocol && typeof protocol.registerSchemesAsPrivileged === 'function') {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: 'eclipse-stem',
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        stream: true,
+        corsEnabled: true
+      }
+    }
+  ]);
 }
 
 if (process.env.RIFF_DEBUG === '1') {
@@ -1705,6 +1720,7 @@ ipcMain.on('window-minimize', () => {
           globalShortcut.unregister('MediaPreviousTrack');
         } catch (e) {}
         globalShortcut.unregisterAll();
+        try { require('./lan-sync').stop(); } catch (_) {}
       });
 
       let preMiniLyricsH = null;
@@ -3191,7 +3207,31 @@ ipcMain.on('window-minimize', () => {
         }
       }
 
+      let stemIpcInitialized = false;
       app.whenReady().then(() => {
+        if (!stemIpcInitialized) {
+          stemIpcInitialized = true;
+          try {
+            const { ModelManager } = require('./stem-model-manager');
+            const { StemCacheManager } = require('./stem-cache');
+            const { registerStemIpc } = require('./stem-ipc');
+            const stemUserData = app.getPath('userData');
+            const modelManager = new ModelManager({ modelsDir: path.join(stemUserData, 'stem-models') });
+            const cacheManager = new StemCacheManager({ cacheRoot: path.join(stemUserData, 'stem-cache') });
+            registerStemIpc({
+              ipcMain,
+              protocol,
+              modelManager,
+              cacheManager,
+              resolveTrackSource: async () => null,
+              startJob: async () => ({ jobId: '', accepted: false, state: 'idle' }),
+              cancelJob: async () => ({ cancelled: false }),
+              getJobStatus: (trackId) => ({ trackId, state: 'idle', progress: 0, activeMode: 'original', cached: false })
+            });
+          } catch (stemErr) {
+            console.warn('[stem] init skipped:', stemErr && stemErr.message ? stemErr.message : stemErr);
+          }
+        }
         const sessionFetchFn = (urlStr, opts) => session.defaultSession.fetch(urlStr, opts);
         global.eclipseSessionFetch = sessionFetchFn;
         global.riffSessionFetch = sessionFetchFn;
@@ -3277,6 +3317,7 @@ ipcMain.on('window-minimize', () => {
           );
         } catch (_) {}
         createWindow();
+        try { require('./lan-sync').register(() => mainWindow); } catch (_) {}
         try {
           globalShortcut.register('MediaPlayPause', () => {
             safeSend(mainWindow, 'media-control', 'play-pause');

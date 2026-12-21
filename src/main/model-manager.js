@@ -117,6 +117,48 @@ function isDownloadAllowed(model) {
 }
 
 /**
+ * Check whether a model's metadata, license, and SHA-256 are verified.
+ * Fail-closed: BLOCKED models are never verified.
+ * @param {object} model
+ * @returns {boolean}
+ */
+function isModelVerified(model) {
+    if (!model || typeof model !== 'object') return false;
+    if (model.status === 'BLOCKED') return false;
+    if (model.status !== 'VERIFIED' && model.status !== 'READY') return false;
+    if (!model.license || model.license === 'NOT_VERIFIED' || model.license === 'NOT VERIFIED') return false;
+    const sha = model.artifact && model.artifact.sha256;
+    if (typeof sha !== 'string' || !/^[a-f0-9]{64}$/i.test(sha)) return false;
+    return true;
+}
+
+/**
+ * Check whether a model is permitted to run inference.
+ * Fail-closed: BLOCKED models NEVER allow inference even if a file exists on disk.
+ * @param {object} model
+ * @param {{ installed?: boolean }} [options]
+ * @returns {{ allowed: boolean, reason?: string }}
+ */
+function isInferenceAllowed(model, { installed = false } = {}) {
+    if (!model || typeof model !== 'object') {
+        return { allowed: false, reason: 'Model entry missing' };
+    }
+    if (model.status === 'BLOCKED') {
+        return { allowed: false, reason: `Model ${model.id} inference is BLOCKED pending verification` };
+    }
+    if (!isModelVerified(model)) {
+        return { allowed: false, reason: `Model ${model.id} is not verified` };
+    }
+    if (model.status !== 'READY') {
+        return { allowed: false, reason: `Model ${model.id} status is ${model.status}; READY required` };
+    }
+    if (!installed) {
+        return { allowed: false, reason: `Model ${model.id} artifact is not installed on disk` };
+    }
+    return { allowed: true };
+}
+
+/**
  * Compute SHA-256 hex digest of a file on disk and compare against expected hash.
  * @param {string} filePath
  * @param {string} expectedSha256
@@ -172,15 +214,22 @@ class ModelManager {
     }
 
     getCapabilities({ preferCpu = false } = {}) {
-        const models = this.manifest.models.map((m) => ({
-            id: m.id,
-            name: m.name,
-            stems: [...m.stems],
-            sizeBytes: m.artifact ? m.artifact.sizeBytes : 0,
-            installed: this.isModelInstalled(m),
-            license: m.license,
-            status: m.status,
-        }));
+        const models = this.manifest.models.map((m) => {
+            const installed = this.isModelInstalled(m);
+            const verified = isModelVerified(m);
+            const ready = isInferenceAllowed(m, { installed }).allowed;
+            return {
+                id: m.id,
+                name: m.name,
+                stems: [...m.stems],
+                sizeBytes: m.artifact ? m.artifact.sizeBytes : 0,
+                installed,
+                verified,
+                ready,
+                license: m.license,
+                status: m.status,
+            };
+        });
 
         if (this.platform === 'win32' && this.arch === 'ia32') {
             return {
@@ -213,6 +262,25 @@ class ModelManager {
         const model = this.getModel(modelId);
         return isDownloadAllowed(model);
     }
+
+    checkInferenceGate(modelId = 'uvr-mdx-net-voc-ft') {
+        const model = this.getModel(modelId);
+        const installed = this.isModelInstalled(model);
+        return isInferenceAllowed(model, { installed });
+    }
+
+    async verifyAndCheckInference(modelId = 'uvr-mdx-net-voc-ft') {
+        const model = this.getModel(modelId);
+        const installed = this.isModelInstalled(model);
+        const gate = isInferenceAllowed(model, { installed });
+        if (!gate.allowed) return gate;
+        const target = path.join(this.modelsDir, model.artifact.filename);
+        const verified = await verifyModelArtifact(target, model.artifact.sha256);
+        if (!verified.ok) {
+            return { allowed: false, reason: `Model ${model.id} SHA-256 verification failed` };
+        }
+        return { allowed: true };
+    }
 }
 
 module.exports = {
@@ -220,5 +288,7 @@ module.exports = {
     ModelManager,
     validateManifest,
     isDownloadAllowed,
+    isModelVerified,
+    isInferenceAllowed,
     verifyModelArtifact,
 };

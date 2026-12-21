@@ -188,5 +188,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
     recordHistory: (track, source) => ipcRenderer.invoke('library-db:record-history', { track, source }),
     getHistory: (limit) => ipcRenderer.invoke('library-db:get-history', { limit }),
     migrateLegacy: (payload, accountId) => ipcRenderer.invoke('library-db:migrate-legacy', { payload, accountId })
+  },
+  separation: {
+    getCapabilities: () => ipcRenderer.invoke('separation:get-capabilities'),
+    getStatus: (trackId) => ipcRenderer.invoke('separation:get-status', trackId),
+    start: (trackId, modelId, options) => ipcRenderer.invoke('separation:start', trackId, modelId, options),
+    cancel: (jobId) => ipcRenderer.invoke('separation:cancel', jobId),
+    getStemFiles: (trackId) => ipcRenderer.invoke('separation:get-stem-files', trackId),
+    setActiveMode: (trackId, mode) => ipcRenderer.invoke('separation:set-active-mode', trackId, mode),
+    deleteCache: (trackId) => ipcRenderer.invoke('separation:delete-cache', trackId),
+    onProgress: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on('separation:progress', handler);
+      return () => ipcRenderer.removeListener('separation:progress', handler);
+    }
+  },
+  lanSync: {
+    getInfo: () => ipcRenderer.invoke('lanSync:getInfo'),
+    scanDevices: () => ipcRenderer.invoke('lanSync:scanDevices'),
+    connectIp: (ipOrHost) => ipcRenderer.invoke('lanSync:connectIp', ipOrHost),
+    handoffToDevice: (payload) => ipcRenderer.invoke('lanSync:handoffToDevice', payload),
+    pullFromDevice: (payload) => ipcRenderer.invoke('lanSync:pullFromDevice', payload),
+    mergeWithDevice: (payload) => ipcRenderer.invoke('lanSync:mergeWithDevice', payload),
+    updatePlaybackState: (payload) => ipcRenderer.send('lanSync:updatePlaybackState', payload),
+    replyState: (requestId, stateData) => ipcRenderer.send('lanSync:stateReply', { requestId, state: stateData }),
+    replyMerge: (requestId, result) => ipcRenderer.send('lanSync:mergeReply', { requestId, result }),
+    onRemoteHandoff: (cb) => ipcRenderer.on('lanSync:remoteHandoff', (_e, data) => cb(data)),
+    onMergeRequest: (cb) => ipcRenderer.on('lanSync:mergeRequest', (_e, data) => cb(data)),
+    onStateRequest: (cb) => ipcRenderer.on('lanSync:stateRequest', (_e, data) => cb(data))
   }
 });

@@ -252,6 +252,12 @@
           this.deckAReplayGain = this.ctx.createGain();
           this.deckAReplayGain.gain.value = 1.0;
           this.deckAEq = this._createDeckEqChain(this.ctx);
+          this.deckAParametricEq = {
+            input: this.ctx.createGain(),
+            output: this.ctx.createGain(),
+            filters: []
+          };
+          this.deckAParametricEq.input.connect(this.deckAParametricEq.output);
           this.deckAOutputGain = this.ctx.createGain();
           this.deckAOutputGain.gain.value = 1.0;
 
@@ -260,18 +266,26 @@
           this.deckBReplayGain = this.ctx.createGain();
           this.deckBReplayGain.gain.value = 1.0;
           this.deckBEq = this._createDeckEqChain(this.ctx);
+          this.deckBParametricEq = {
+            input: this.ctx.createGain(),
+            output: this.ctx.createGain(),
+            filters: []
+          };
+          this.deckBParametricEq.input.connect(this.deckBParametricEq.output);
           this.deckBOutputGain = this.ctx.createGain();
           this.deckBOutputGain.gain.value = 1.0;
 
           this.mediaSource.connect(this.deckAGain);
           this.deckAGain.connect(this.deckAReplayGain);
           this.deckAReplayGain.connect(this.deckAEq.input);
-          this.deckAEq.output.connect(this.deckAOutputGain);
+          this.deckAEq.output.connect(this.deckAParametricEq.input);
+          this.deckAParametricEq.output.connect(this.deckAOutputGain);
           this.deckAOutputGain.connect(this.sharedBus);
 
           this.deckBGain.connect(this.deckBReplayGain);
           this.deckBReplayGain.connect(this.deckBEq.input);
-          this.deckBEq.output.connect(this.deckBOutputGain);
+          this.deckBEq.output.connect(this.deckBParametricEq.input);
+          this.deckBParametricEq.output.connect(this.deckBOutputGain);
           this.deckBOutputGain.connect(this.sharedBus);
 
           // Pre-DSP Skip Silence analyser taps (post-deckGain, pre-ReplayGain/EQ/FX)
@@ -488,22 +502,58 @@
           this.compressorMakeupGain = this.ctx.createGain();
           this.compressorMakeupGain.gain.value = 1.0;
 
-          // Master DSP: Crossfeed (pre-HRTF)
+          // Master DSP: Real L/R Crossfeed (pre-HRTF)
           const cfInput = this.ctx.createGain();
           const cfOutput = this.ctx.createGain();
-          const cfDry = this.ctx.createGain();
-          cfDry.gain.value = 1.0;
-          const cfWet = this.ctx.createGain();
-          cfWet.gain.value = 0.0;
-          const cfLowpass = this.ctx.createBiquadFilter();
-          cfLowpass.type = 'lowpass';
-          cfLowpass.frequency.value = 700;
-          cfInput.connect(cfDry);
-          cfDry.connect(cfOutput);
-          cfInput.connect(cfLowpass);
-          cfLowpass.connect(cfWet);
-          cfWet.connect(cfOutput);
-          this.crossfeed = { input: cfInput, output: cfOutput, dryGain: cfDry, wetGain: cfWet, filter: cfLowpass };
+          if (typeof this.ctx.createChannelSplitter === 'function' && typeof this.ctx.createChannelMerger === 'function') {
+            const cfSplitter = this.ctx.createChannelSplitter(2);
+            const cfMerger = this.ctx.createChannelMerger(2);
+            const cfDryL = this.ctx.createGain();
+            const cfDryR = this.ctx.createGain();
+            cfDryL.gain.value = 1.0;
+            cfDryR.gain.value = 1.0;
+            const cfCrossLtoR = this.ctx.createGain();
+            const cfCrossRtoL = this.ctx.createGain();
+            cfCrossLtoR.gain.value = 0.0;
+            cfCrossRtoL.gain.value = 0.0;
+            const cfLowpassL = this.ctx.createBiquadFilter();
+            cfLowpassL.type = 'lowpass';
+            cfLowpassL.frequency.value = 700;
+            const cfLowpassR = this.ctx.createBiquadFilter();
+            cfLowpassR.type = 'lowpass';
+            cfLowpassR.frequency.value = 700;
+
+            cfInput.connect(cfSplitter);
+            cfSplitter.connect(cfDryL, 0);
+            cfSplitter.connect(cfDryR, 1);
+            cfDryL.connect(cfMerger, 0, 0);
+            cfDryR.connect(cfMerger, 0, 1);
+            cfSplitter.connect(cfLowpassL, 0);
+            cfLowpassL.connect(cfCrossLtoR);
+            cfCrossLtoR.connect(cfMerger, 0, 1);
+            cfSplitter.connect(cfLowpassR, 1);
+            cfLowpassR.connect(cfCrossRtoL);
+            cfCrossRtoL.connect(cfMerger, 0, 0);
+            cfMerger.connect(cfOutput);
+
+            this.crossfeed = {
+              input: cfInput,
+              output: cfOutput,
+              splitter: cfSplitter,
+              merger: cfMerger,
+              dryL: cfDryL,
+              dryR: cfDryR,
+              crossLtoR: cfCrossLtoR,
+              crossRtoL: cfCrossRtoL,
+              lowpassL: cfLowpassL,
+              lowpassR: cfLowpassR
+            };
+          } else {
+            cfInput.connect(cfOutput);
+            const fallbackGain = this.ctx.createGain();
+            fallbackGain.gain.value = 0.0;
+            this.crossfeed = { input: cfInput, output: cfOutput, crossLtoR: fallbackGain, crossRtoL: fallbackGain };
+          }
 
           // Output Protection (soft limiter after masterGain)
           this.outputProtection = this.normLimiter;
@@ -1030,8 +1080,59 @@
       return true;
     }
 
+    setParametricEq(deckId = 'A', config = {}) {
+      if (!this.ctx) return false;
+      const id = String(deckId || 'A').toUpperCase() === 'B' ? 'B' : 'A';
+      const peq = id === 'B' ? this.deckBParametricEq : this.deckAParametricEq;
+      if (!peq || !peq.input || !peq.output) return false;
+
+      // Disconnect previous chain to avoid orphan nodes
+      try { peq.input.disconnect(); } catch (_) {}
+      for (const f of peq.filters) {
+        try { f.disconnect(); } catch (_) {}
+      }
+      peq.filters = [];
+
+      const enabled = Boolean(config && config.enabled);
+      const bands = enabled && Array.isArray(config.bands) ? config.bands : [];
+      if (!enabled || bands.length === 0) {
+        peq.input.connect(peq.output);
+        return true;
+      }
+
+      const typeMap = {
+        PK: 'peaking',
+        LSC: 'lowshelf',
+        HSC: 'highshelf',
+        HP: 'highpass',
+        LP: 'lowpass',
+        peaking: 'peaking',
+        lowshelf: 'lowshelf',
+        highshelf: 'highshelf',
+        highpass: 'highpass',
+        lowpass: 'lowpass'
+      };
+
+      let prev = peq.input;
+      for (const band of bands) {
+        if (!band || typeof band !== 'object') continue;
+        const filter = this.ctx.createBiquadFilter();
+        const rawType = String(band.type || 'PK');
+        filter.type = typeMap[rawType] || typeMap[rawType.toUpperCase()] || 'peaking';
+        filter.frequency.value = this._finiteClamp(band.frequency ?? band.freq, 20, 20000, 1000);
+        filter.Q.value = this._finiteClamp(band.Q ?? band.q, 0.1, 18, 1.0);
+        filter.gain.value = this._finiteClamp(band.gain, -24, 24, 0);
+        prev.connect(filter);
+        peq.filters.push(filter);
+        prev = filter;
+      }
+      prev.connect(peq.output);
+      return true;
+    }
+
     setCompressor({ enabled = false, threshold = -18, ratio = 4, attack = 0.01, release = 0.15, knee = 6, makeupGainDb = 0 } = {}) {
       if (!this.standaloneCompressor || !this.compressorMakeupGain || !this.ctx) return false;
+      this._compressorSettings = { enabled: Boolean(enabled), threshold, ratio, attack, release, knee, makeupGainDb };
       const on = Boolean(enabled);
       if (!on) {
         this._setParamSafe(this.standaloneCompressor.threshold, 0, 0.02);
@@ -1048,12 +1149,20 @@
       return true;
     }
 
+    setCompressorEnabled(enabled) {
+      return this.setCompressor({ ...(this._compressorSettings || {}), enabled: Boolean(enabled) });
+    }
+
     setCrossfeed({ enabled = false, level = 0.3 } = {}) {
       if (!this.crossfeed || !this.ctx) return false;
       const on = Boolean(enabled);
       const safeLevel = on ? this._finiteClamp(level, 0, 1, 0.3) : 0;
-      this._setParamSafe(this.crossfeed.dryGain.gain, 1 - safeLevel * 0.5, 0.02);
-      this._setParamSafe(this.crossfeed.wetGain.gain, safeLevel * 0.5, 0.02);
+      const dry = 1 - safeLevel * 0.5;
+      const wet = safeLevel * 0.5;
+      this._setParamSafe(this.crossfeed.dryL.gain, dry, 0.02);
+      this._setParamSafe(this.crossfeed.dryR.gain, dry, 0.02);
+      this._setParamSafe(this.crossfeed.crossLtoR.gain, wet, 0.02);
+      this._setParamSafe(this.crossfeed.crossRtoL.gain, wet, 0.02);
       return true;
     }
 
@@ -1163,7 +1272,9 @@
         } catch (_) {}
       }
       if (this.masterGain) {
-        this.masterGain.gain.value = this.isMuted ? 0 : (Number.isFinite(this.audioSettings.volume) ? this.audioSettings.volume : 1.0);
+        this.masterGain.gain.value = this.isMuted
+          ? 0
+          : this._finiteClamp(this.audioSettings.volume, 0, 1, 1.0);
       }
     }
 

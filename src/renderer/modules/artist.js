@@ -1155,8 +1155,37 @@ async function openAlbum(album) {
         currentDisplayTracks = sortTracksFor('album', tracks);
         renderAlbumTrackRows(currentDisplayTracks);
       };
-      if (typeof setupSortDropdown === 'function') {
+      const albumDropdownEl = document.getElementById('album-sort-dropdown');
+      const albumMenuEl = document.getElementById('album-sort-menu');
+      if (albumDropdownEl) {
+        albumDropdownEl.style.overflow = 'visible';
+        albumDropdownEl.style.position = 'relative';
+        albumDropdownEl.style.zIndex = '50';
+        if (albumDropdownEl.parentElement) {
+          albumDropdownEl.parentElement.style.overflow = 'visible';
+        }
+      }
+      if (albumMenuEl) {
+        albumMenuEl.style.setProperty('background', 'rgba(20, 20, 28, 0.92)', 'important');
+        albumMenuEl.style.setProperty('backdrop-filter', 'blur(20px)', 'important');
+        albumMenuEl.style.setProperty('-webkit-backdrop-filter', 'blur(20px)', 'important');
+        albumMenuEl.style.setProperty('border', '1px solid rgba(255, 255, 255, 0.12)', 'important');
+        albumMenuEl.style.zIndex = '1000';
+      }
+      if (typeof setupSortDropdown === 'function' && !albumSortEl.dataset.dropdownInit) {
+        albumSortEl.dataset.dropdownInit = '1';
         setupSortDropdown('album-sort-dropdown', 'album-sort-trigger', 'album-sort-menu', 'album-sort-label', albumSortEl);
+      }
+      const backBtn = document.getElementById('btn-back-album');
+      if (backBtn) {
+        backBtn.style.position = 'relative';
+        backBtn.style.zIndex = '20';
+        backBtn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const target = (state.previousView && state.previousView !== 'album') ? state.previousView : 'albums';
+          switchView(target);
+        };
       }
     }
 
@@ -1974,11 +2003,12 @@ if (typeof el !== 'undefined' && el.btnBackArtist) {
   };
 }
 
-if (typeof el !== 'undefined' && el.btnBackAlbum) {
-  el.btnBackAlbum.onclick = (e) => {
+const _backAlbumBtn = (typeof el !== 'undefined' && el.btnBackAlbum) ? el.btnBackAlbum : document.getElementById('btn-back-album');
+if (_backAlbumBtn) {
+  _backAlbumBtn.onclick = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const target = (state.previousView && state.previousView !== 'album') ? state.previousView : 'discover';
+    const target = (state.previousView && state.previousView !== 'album') ? state.previousView : 'albums';
     switchView(target);
   };
 }
