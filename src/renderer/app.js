@@ -3431,6 +3431,17 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     applyTrackRenames(track);
     if (typeof queueList === "number") { startIndex = queueList; queueList = state.queue; }
     if (!track || !el.nativeAudio) return;
+    try {
+      if (typeof SkipSilenceDetector === 'function' && audioEngine && typeof audioEngine.getPreDspAnalyser === 'function' && !window._eclipseSkipSilenceDetector) {
+        const preAnalyser = audioEngine.getPreDspAnalyser();
+        if (preAnalyser) {
+          window._eclipseSkipSilenceDetector = new SkipSilenceDetector({ analyser: preAnalyser });
+        }
+      }
+      if (typeof EclipsePerTrackAudioConfig !== 'undefined' && EclipsePerTrackAudioConfig && typeof EclipsePerTrackAudioConfig.applyForTrack === 'function') {
+        EclipsePerTrackAudioConfig.applyForTrack(track, audioEngine);
+      }
+    } catch (_) {}
     if (el.nativeAudio && !el.nativeAudio.paused) {
       try { el.nativeAudio.pause(); } catch (_) {}
     }
@@ -4970,6 +4981,19 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (syncState && syncState.active) return;
     if (state.queue.length === 0) return;
     abortAutoMixIfActive('skip');
+    try {
+      if (window.autoMixDj && typeof window.autoMixDj.planGaplessHandoff === 'function') {
+        const nextIdx = (typeof state.queueIndex === 'number' ? state.queueIndex : -1) + 1;
+        const nextTrack = (Array.isArray(state.queue) && nextIdx < state.queue.length) ? state.queue[nextIdx] : null;
+        window.autoMixDj.planGaplessHandoff({
+          currentTrack: state.currentTrack || null,
+          nextTrack,
+          currentTimeSec: el.nativeAudio ? (el.nativeAudio.currentTime || 0) : 0,
+          durationSec: el.nativeAudio ? (el.nativeAudio.duration || 0) : 0,
+          skipSilenceController: window._eclipseSkipSilenceDetector || null
+        });
+      }
+    } catch (_) {}
     if (state.serverPort) {
       fetch(`http://127.0.0.1:${state.serverPort}/api/network-profile`, {
         method: 'POST',
@@ -5111,6 +5135,19 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (syncState && syncState.active) return;
     if (nextTrackCoordinator) nextTrackCoordinator.cancel('prev_track');
     abortAutoMixIfActive('skip');
+    try {
+      if (window.autoMixDj && typeof window.autoMixDj.planGaplessHandoff === 'function') {
+        const nextIdx = (typeof state.queueIndex === 'number' ? state.queueIndex : -1) + 1;
+        const nextTrack = (Array.isArray(state.queue) && nextIdx < state.queue.length) ? state.queue[nextIdx] : null;
+        window.autoMixDj.planGaplessHandoff({
+          currentTrack: state.currentTrack || null,
+          nextTrack,
+          currentTimeSec: el.nativeAudio ? (el.nativeAudio.currentTime || 0) : 0,
+          durationSec: el.nativeAudio ? (el.nativeAudio.duration || 0) : 0,
+          skipSilenceController: window._eclipseSkipSilenceDetector || null
+        });
+      }
+    } catch (_) {}
     if (el.nativeAudio && el.nativeAudio.currentTime > 3) {
       el.nativeAudio.currentTime = 0;
       return;

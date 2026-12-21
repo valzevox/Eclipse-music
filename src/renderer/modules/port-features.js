@@ -137,8 +137,8 @@
     return next;
   }
 
-  function applyReplayGain(track) {
-    if (!window.EclipseReplayGainCore || !window.audioEngine || typeof window.audioEngine.setNormalizeGainDb !== 'function') return null;
+  function applyReplayGain(track, deckId) {
+    if (!window.EclipseReplayGainCore || !window.audioEngine || typeof window.audioEngine.setReplayGainDb !== 'function') return null;
     const mode = getReplayGainMode();
     const rmsEnabled = localStorage.getItem('eclipse_rms_normalize') === '1';
     const rmsGainDb = Number(localStorage.getItem('eclipse_rms_gain_db') || 0);
@@ -147,7 +147,7 @@
       rmsNormalizeEnabled: rmsEnabled,
       rmsGainDb,
     });
-    window.audioEngine.setNormalizeGainDb(result.gainDb);
+    window.audioEngine.setReplayGainDb(result.gainDb, deckId);
     return result;
   }
 

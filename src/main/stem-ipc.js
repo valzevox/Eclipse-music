@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
+const { parseWav } = require('../server/stem-worker');
 
 const TRACK_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const MODEL_ID_RE = /^[a-z0-9-]{1,64}$/;
@@ -171,6 +172,14 @@ function handleStemProtocolRequest(request, { cacheRoot }) {
     const expectedExt = manifest.format === 'flac' ? 'flac' : 'wav';
     if (!filename.endsWith(`.${expectedExt}`)) {
         return makeTextResponse(403, 'Manifest format mismatch');
+    }
+
+    if (expectedExt === 'wav') {
+        try {
+            parseWav(fs.readFileSync(realTarget));
+        } catch (_) {
+            return makeTextResponse(500, 'Corrupt WAV');
+        }
     }
 
     const stat = fs.statSync(realTarget);

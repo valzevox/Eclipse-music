@@ -188,5 +188,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     recordHistory: (track, source) => ipcRenderer.invoke('library-db:record-history', { track, source }),
     getHistory: (limit) => ipcRenderer.invoke('library-db:get-history', { limit }),
     migrateLegacy: (payload, accountId) => ipcRenderer.invoke('library-db:migrate-legacy', { payload, accountId })
+  },
+  separation: {
+    getCapabilities: () => ipcRenderer.invoke('separation:get-capabilities'),
+    getStatus: (trackId) => ipcRenderer.invoke('separation:get-status', trackId),
+    start: (trackId, modelId, options) => ipcRenderer.invoke('separation:start', trackId, modelId, options),
+    cancel: (jobId) => ipcRenderer.invoke('separation:cancel', jobId),
+    getStemFiles: (trackId) => ipcRenderer.invoke('separation:get-stem-files', trackId),
+    setActiveMode: (trackId, mode) => ipcRenderer.invoke('separation:set-active-mode', trackId, mode),
+    deleteCache: (trackId) => ipcRenderer.invoke('separation:delete-cache', trackId),
+    onProgress: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on('separation:progress', handler);
+      return () => ipcRenderer.removeListener('separation:progress', handler);
+    }
   }
 });

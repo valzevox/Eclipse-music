@@ -12,11 +12,14 @@ const {
     ModelManager,
     validateManifest,
     isDownloadAllowed,
+    isModelVerified,
+    isInferenceAllowed,
 } = require('../src/main/model-manager');
 const {
     computeCompositeCacheKey,
     purgeIncompletePartFiles,
     StemCacheManager,
+    parseWav,
 } = require('../src/server/stem-worker');
 const {
     validateTrackId,
@@ -35,6 +38,41 @@ function readStreamToBuffer(stream) {
 
 function makeTempDir(prefix) {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function createValidWavBuffer({
+    sampleRate = 44100,
+    channels = 2,
+    bitsPerSample = 16,
+    pcmData = Buffer.from('0123456789abcdef'),
+    extraChunks = [],
+} = {}) {
+    const byteRate = sampleRate * channels * (bitsPerSample / 8);
+    const blockAlign = channels * (bitsPerSample / 8);
+
+    const fmtData = Buffer.alloc(16);
+    fmtData.writeUInt16LE(1, 0); // PCM
+    fmtData.writeUInt16LE(channels, 2);
+    fmtData.writeUInt32LE(sampleRate, 4);
+    fmtData.writeUInt32LE(byteRate, 8);
+    fmtData.writeUInt16LE(blockAlign, 12);
+    fmtData.writeUInt16LE(bitsPerSample, 14);
+
+    const chunks = [{ id: 'fmt ', data: fmtData }, ...extraChunks, { id: 'data', data: pcmData }];
+    const encodedChunks = chunks.map(({ id, data }) => {
+        const pad = data.length % 2;
+        const header = Buffer.alloc(8);
+        header.write(id, 0, 4, 'ascii');
+        header.writeUInt32LE(data.length, 4);
+        return pad ? Buffer.concat([header, data, Buffer.alloc(1)]) : Buffer.concat([header, data]);
+    });
+
+    const body = Buffer.concat(encodedChunks);
+    const riffHeader = Buffer.alloc(12);
+    riffHeader.write('RIFF', 0, 4, 'ascii');
+    riffHeader.writeUInt32LE(4 + body.length, 4);
+    riffHeader.write('WAVE', 8, 4, 'ascii');
+    return Buffer.concat([riffHeader, body]);
 }
 
 test('ModelManager: UVR-MDX-NET-Voc_FT download is BLOCKED and manifest validates', () => {
@@ -80,7 +118,7 @@ test('eclipse-stem:// protocol: HTTP 200, 206, and 416 Range handling', async ()
             modelArtifactId: 'uvr-mdx-net-voc-ft',
             modelVersion: '1.0.0',
         });
-        const payload = Buffer.from('0123456789abcdef');
+        const payload = createValidWavBuffer({ pcmData: Buffer.from('0123456789abcdef') });
         cache.commitStems({
             cacheKey,
             canonicalTrackId: 'track_1',
@@ -97,7 +135,7 @@ test('eclipse-stem:// protocol: HTTP 200, 206, and 416 Range handling', async ()
             { cacheRoot }
         );
         assert.equal(res200.status, 200);
-        assert.equal(res200.headers['Content-Length'], '16');
+        assert.equal(res200.headers['Content-Length'], String(payload.length));
         assert.equal(res200.headers['Accept-Ranges'], 'bytes');
         assert.deepEqual(await readStreamToBuffer(res200.body), payload);
 
@@ -107,17 +145,17 @@ test('eclipse-stem:// protocol: HTTP 200, 206, and 416 Range handling', async ()
             { cacheRoot }
         );
         assert.equal(res206.status, 206);
-        assert.equal(res206.headers['Content-Range'], 'bytes 4-7/16');
+        assert.equal(res206.headers['Content-Range'], `bytes 4-7/${payload.length}`);
         assert.equal(res206.headers['Content-Length'], '4');
-        assert.equal((await readStreamToBuffer(res206.body)).toString(), '4567');
+        assert.deepEqual(await readStreamToBuffer(res206.body), payload.subarray(4, 8));
 
         // 416 Range Not Satisfiable
         const res416 = handleStemProtocolRequest(
-            { url: `eclipse-stem://${cacheKey}/vocals.wav`, headers: { range: 'bytes=99-120' } },
+            { url: `eclipse-stem://${cacheKey}/vocals.wav`, headers: { range: 'bytes=999-1200' } },
             { cacheRoot }
         );
         assert.equal(res416.status, 416);
-        assert.equal(res416.headers['Content-Range'], 'bytes */16');
+        assert.equal(res416.headers['Content-Range'], `bytes */${payload.length}`);
     } finally {
         fs.rmSync(cacheRoot, { recursive: true, force: true });
     }
@@ -140,8 +178,8 @@ test('eclipse-stem:// protocol: traversal, .part, manifest, and symlink escape g
             sourceFingerprint: 'fp_sec',
             modelArtifactId: 'uvr-mdx-net-voc-ft',
             modelVersion: '1.0.0',
-            vocalsBuffer: Buffer.from('vocals'),
-            instrumentalBuffer: Buffer.from('inst'),
+            vocalsBuffer: createValidWavBuffer({ pcmData: Buffer.from('vocals') }),
+            instrumentalBuffer: createValidWavBuffer({ pcmData: Buffer.from('inst') }),
         });
 
         // Traversal & .part guards
@@ -215,8 +253,8 @@ test('StemCacheManager: LRU eviction protects active stems and purges .part file
             sourceFingerprint: 'f1',
             modelArtifactId: 'm1',
             modelVersion: '1.0.0',
-            vocalsBuffer: Buffer.alloc(10, 1),
-            instrumentalBuffer: Buffer.alloc(10, 1),
+            vocalsBuffer: createValidWavBuffer({ pcmData: Buffer.alloc(16, 1) }),
+            instrumentalBuffer: createValidWavBuffer({ pcmData: Buffer.alloc(16, 1) }),
         });
 
         cache.commitStems({
@@ -225,8 +263,8 @@ test('StemCacheManager: LRU eviction protects active stems and purges .part file
             sourceFingerprint: 'f2',
             modelArtifactId: 'm1',
             modelVersion: '1.0.0',
-            vocalsBuffer: Buffer.alloc(10, 2),
-            instrumentalBuffer: Buffer.alloc(10, 2),
+            vocalsBuffer: createValidWavBuffer({ pcmData: Buffer.alloc(16, 2) }),
+            instrumentalBuffer: createValidWavBuffer({ pcmData: Buffer.alloc(16, 2) }),
         });
 
         const index = cache.readIndex();
@@ -237,6 +275,76 @@ test('StemCacheManager: LRU eviction protects active stems and purges .part file
         fs.writeFileSync(path.join(cacheRoot, 'orphan.wav.part'), 'partial');
         const purged = purgeIncompletePartFiles(cacheRoot);
         assert.equal(purged, 1);
+    } finally {
+        fs.rmSync(cacheRoot, { recursive: true, force: true });
+    }
+});
+
+test('ModelManager: BLOCKED never allows inference even if file exists on disk', () => {
+    const modelsDir = makeTempDir('eclipse-model-blocked-');
+    try {
+        // Place the artifact file on disk
+        fs.writeFileSync(path.join(modelsDir, 'UVR-MDX-NET-Voc_FT.onnx'), 'fake-onnx-bytes');
+
+        const mgr = new ModelManager({ modelsDir, platform: 'win32', arch: 'x64', cpuCount: 8 });
+        const caps = mgr.getCapabilities();
+        const modelCap = caps.models.find((m) => m.id === 'uvr-mdx-net-voc-ft');
+
+        assert.equal(modelCap.installed, true);
+        assert.equal(modelCap.verified, false);
+        assert.equal(modelCap.ready, false);
+
+        const gate = mgr.checkInferenceGate('uvr-mdx-net-voc-ft');
+        assert.equal(gate.allowed, false);
+        assert.match(gate.reason, /BLOCKED/);
+
+        assert.equal(isModelVerified(mgr.getModel('uvr-mdx-net-voc-ft')), false);
+        assert.equal(isInferenceAllowed(mgr.getModel('uvr-mdx-net-voc-ft'), { installed: true }).allowed, false);
+    } finally {
+        fs.rmSync(modelsDir, { recursive: true, force: true });
+    }
+});
+
+test('RIFF/WAVE parser: accepts non-44-byte headers & chunk alignment, rejects malformed/truncated WAVs', () => {
+    // Non-44-byte WAV with odd-sized JUNK chunk requiring 2-byte alignment
+    const non44Wav = createValidWavBuffer({
+        extraChunks: [{ id: 'JUNK', data: Buffer.from('abc') }], // 3 bytes + 1 pad byte
+        pcmData: Buffer.from('12345678'),
+    });
+    assert.ok(non44Wav.length > 44);
+    const parsed = parseWav(non44Wav);
+    assert.equal(parsed.valid, true);
+    assert.equal(parsed.sampleRate, 44100);
+    assert.equal(parsed.channels, 2);
+    assert.equal(parsed.bitsPerSample, 16);
+    assert.equal(parsed.dataSize, 8);
+    assert.deepEqual(parsed.chunks.map((c) => c.id), ['fmt ', 'JUNK', 'data']);
+
+    // Malformed / truncated WAVs
+    assert.throws(() => parseWav(Buffer.from('NOT_RIFF_1234')), /RIFF/);
+    assert.throws(() => parseWav(non44Wav.subarray(0, 10)), /truncated/);
+    assert.throws(() => parseWav(non44Wav.subarray(0, non44Wav.length - 4)), /truncated/);
+
+    const cacheRoot = makeTempDir('eclipse-wav-reject-');
+    try {
+        const cache = new StemCacheManager({ cacheRoot });
+        const cacheKey = computeCompositeCacheKey({
+            canonicalTrackId: 'bad_wav',
+            sourceFingerprint: 'fp',
+            modelArtifactId: 'm1',
+            modelVersion: '1.0.0',
+        });
+        assert.throws(() => {
+            cache.commitStems({
+                cacheKey,
+                canonicalTrackId: 'bad_wav',
+                sourceFingerprint: 'fp',
+                modelArtifactId: 'm1',
+                modelVersion: '1.0.0',
+                vocalsBuffer: Buffer.from('corrupt-wav'),
+                instrumentalBuffer: non44Wav,
+            });
+        }, /RIFF/);
     } finally {
         fs.rmSync(cacheRoot, { recursive: true, force: true });
     }

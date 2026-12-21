@@ -82,3 +82,49 @@ test('composeNormalizationGain prevents double normalization with RMS Normalize'
   assert.equal(offMode.gainDb, 4);
   assert.equal(offMode.source, 'rms');
 });
+
+test('applyReplayGain routes to setReplayGainDb(db, deckId) and not setNormalizeGainDb', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'port-features.js'), 'utf8');
+
+  const rgCalls = [];
+  const normCalls = [];
+  const listeners = {};
+  const origWindow = global.window;
+  const origDocument = global.document;
+  const origLocalStorage = global.localStorage;
+
+  try {
+    global.localStorage = {
+      getItem: (k) => (k === 'eclipse_replaygain_mode' ? 'track' : null),
+      setItem: () => {},
+    };
+    global.document = {
+      getElementById: () => null,
+      addEventListener: () => {},
+    };
+    global.window = {
+      EclipseReplayGainCore: require('../src/shared/replaygain-core.js'),
+      audioEngine: {
+        setReplayGainDb: (db, deckId) => rgCalls.push({ db, deckId }),
+        setNormalizeGainDb: (db) => normCalls.push(db),
+      },
+      addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    };
+
+    new Function(src)();
+
+    const res = global.window.EclipseReplayGain.apply(
+      { REPLAYGAIN_TRACK_GAIN: '-4.5 dB' },
+      'deckB'
+    );
+    assert.equal(res.gainDb, -4.5);
+    assert.deepEqual(rgCalls, [{ db: -4.5, deckId: 'deckB' }]);
+    assert.deepEqual(normCalls, []);
+  } finally {
+    global.window = origWindow;
+    global.document = origDocument;
+    global.localStorage = origLocalStorage;
+  }
+});
