@@ -1175,6 +1175,27 @@ async function openAlbum(album) {
       if (typeof setupSortDropdown === 'function' && !albumSortEl.dataset.dropdownInit) {
         albumSortEl.dataset.dropdownInit = '1';
         setupSortDropdown('album-sort-dropdown', 'album-sort-trigger', 'album-sort-menu', 'album-sort-label', albumSortEl);
+        const albumTriggerEl = document.getElementById('album-sort-trigger');
+        if (albumTriggerEl && albumMenuEl) {
+          const positionAlbumSortMenu = () => {
+            const rect = albumTriggerEl.getBoundingClientRect();
+            const spaceBelow = window.innerHeight - rect.bottom;
+            const estimatedHeight = Math.min(albumMenuEl.scrollHeight || 220, 260);
+            albumMenuEl.style.setProperty('position', 'fixed', 'important');
+            albumMenuEl.style.setProperty('left', `${Math.round(rect.left)}px`, 'important');
+            albumMenuEl.style.setProperty('width', `${Math.round(rect.width)}px`, 'important');
+            if (spaceBelow < estimatedHeight + 12 && rect.top > estimatedHeight + 12) {
+              albumMenuEl.style.setProperty('bottom', `${Math.round(window.innerHeight - rect.top + 6)}px`, 'important');
+              albumMenuEl.style.removeProperty('top');
+            } else {
+              albumMenuEl.style.setProperty('top', `${Math.round(rect.bottom + 6)}px`, 'important');
+              albumMenuEl.style.removeProperty('bottom');
+            }
+          };
+          albumTriggerEl.addEventListener('click', () => {
+            requestAnimationFrame(positionAlbumSortMenu);
+          });
+        }
       }
       const backBtn = document.getElementById('btn-back-album');
       if (backBtn) {

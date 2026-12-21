@@ -2751,6 +2751,7 @@ function openPlaylistDetail(playlistId) {
   }
   filtered = sortTracksFor('playlist', filtered);
   if (typeof el !== 'undefined' && el.playlistSort) {
+    setupSortDropdown('playlist-sort-dropdown', 'playlist-sort-trigger', 'playlist-sort-menu', 'playlist-sort-label', el.playlistSort);
     el.playlistSort.value = getTrackSortMode('playlist');
     const plLabel = document.getElementById('playlist-sort-label');
     const plMenu = document.getElementById('playlist-sort-menu');
