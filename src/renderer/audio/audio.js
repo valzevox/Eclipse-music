@@ -9,6 +9,15 @@
       this.graphInitialized = false;
 
       // Dual-Deck Architecture: Deck A (primary) and Deck B (auxiliary)
+      this.stemOriginalGain = null;
+      this.stemVocalsGain = null;
+      this.stemInstrumentalGain = null;
+      this.stemSumBus = null;
+      this._stemVocalsElement = null;
+      this._stemInstrumentalElement = null;
+      this._stemVocalsSource = null;
+      this._stemInstrumentalSource = null;
+      this._stemElementSources = typeof WeakMap === 'function' ? new WeakMap() : null;
       this.deckAGain = null;
       this.deckBGain = null;
       this.deckAReplayGain = null;
@@ -275,7 +284,21 @@
           this.deckBOutputGain = this.ctx.createGain();
           this.deckBOutputGain.gain.value = 1.0;
 
-          this.mediaSource.connect(this.deckAGain);
+          // 3-input stem mix stage upstream of Deck A (preserves AutoMix & all DSP)
+          this.stemOriginalGain = this.ctx.createGain();
+          this.stemOriginalGain.gain.value = 1.0;
+          this.stemVocalsGain = this.ctx.createGain();
+          this.stemVocalsGain.gain.value = 0.0;
+          this.stemInstrumentalGain = this.ctx.createGain();
+          this.stemInstrumentalGain.gain.value = 0.0;
+          this.stemSumBus = this.ctx.createGain();
+          this.stemSumBus.gain.value = 1.0;
+
+          this.mediaSource.connect(this.stemOriginalGain);
+          this.stemOriginalGain.connect(this.stemSumBus);
+          this.stemVocalsGain.connect(this.stemSumBus);
+          this.stemInstrumentalGain.connect(this.stemSumBus);
+          this.stemSumBus.connect(this.deckAGain);
           this.deckAGain.connect(this.deckAReplayGain);
           this.deckAReplayGain.connect(this.deckAEq.input);
           this.deckAEq.output.connect(this.deckAParametricEq.input);
@@ -300,6 +323,9 @@
 
           if (this._auxAudioElement) {
             this._connectAuxToDeckB();
+          }
+          if (this._stemVocalsElement || this._stemInstrumentalElement) {
+            this._connectStemElements();
           }
 
           this.stdInput = this.ctx.createGain();
@@ -988,6 +1014,207 @@
       return this._connectAuxToDeckB();
     }
 
+    _getOrCreateStemSource(el) {
+      if (!el || !this.ctx || typeof this.ctx.createMediaElementSource !== 'function') return null;
+      if (this._stemElementSources && this._stemElementSources.has(el)) {
+        return this._stemElementSources.get(el);
+      }
+      const source = this.ctx.createMediaElementSource(el);
+      if (this._stemElementSources) {
+        this._stemElementSources.set(el, source);
+      }
+      return source;
+    }
+
+    _syncStemElementVolume(el) {
+      if (!el) return;
+      const rawVol = this.isMuted ? 0 : Math.max(0, Math.min(1, Number.isFinite(this.volume) ? this.volume : 0.85));
+      const vol = Number.isFinite(this.appliedElementVolume)
+        ? this.appliedElementVolume
+        : (rawVol <= 0 ? 0 : Math.pow(rawVol, 1.8));
+      try {
+        el.volume = vol;
+        el.muted = this.graphInitialized ? false : !!this.isMuted;
+      } catch (_) {}
+    }
+
+    _syncStemPlaybackSettings(preservesPitch, playbackRate) {
+      const hasRate = typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0;
+      for (const el of [this._stemVocalsElement, this._stemInstrumentalElement]) {
+        if (!el) continue;
+        try {
+          if (typeof preservesPitch === 'boolean') {
+            el.preservesPitch = preservesPitch;
+            el.webkitPreservesPitch = preservesPitch;
+            el.mozPreservesPitch = preservesPitch;
+          }
+          if (hasRate) {
+            el.playbackRate = playbackRate;
+          }
+        } catch (_) {}
+      }
+    }
+
+    _connectStemElements() {
+      if (!this.ctx || !this.stemVocalsGain || !this.stemInstrumentalGain) {
+        return { ok: false, connected: false, vocalsConnected: false, instrumentalConnected: false, deferred: true };
+      }
+
+      if (this._stemVocalsSource) {
+        try { this._stemVocalsSource.disconnect(); } catch (_) {}
+        this._stemVocalsSource = null;
+      }
+      if (this._stemInstrumentalSource) {
+        try { this._stemInstrumentalSource.disconnect(); } catch (_) {}
+        this._stemInstrumentalSource = null;
+      }
+
+      let vocalsConnected = false;
+      let instrumentalConnected = false;
+      try {
+        if (this._stemVocalsElement) {
+          this._stemVocalsSource = this._getOrCreateStemSource(this._stemVocalsElement);
+          if (this._stemVocalsSource) {
+            this._stemVocalsSource.connect(this.stemVocalsGain);
+            vocalsConnected = true;
+          }
+          this._syncStemElementVolume(this._stemVocalsElement);
+        }
+        if (this._stemInstrumentalElement) {
+          this._stemInstrumentalSource = this._getOrCreateStemSource(this._stemInstrumentalElement);
+          if (this._stemInstrumentalSource) {
+            this._stemInstrumentalSource.connect(this.stemInstrumentalGain);
+            instrumentalConnected = true;
+          }
+          this._syncStemElementVolume(this._stemInstrumentalElement);
+        }
+        if (this._attachedElement) {
+          const pp = typeof this._attachedElement.preservesPitch === 'boolean'
+            ? this._attachedElement.preservesPitch
+            : (this.audioSettings.speedPitch === 1.0 && this.audioSettings.pitch === 0);
+          this._syncStemPlaybackSettings(pp, this._attachedElement.playbackRate);
+        } else {
+          const s = this.audioSettings;
+          const pp = s.speedPitch === 1.0 && s.pitch === 0;
+          const rate = pp ? s.speed : s.speedPitch * Math.pow(2, s.pitch / 12);
+          this._syncStemPlaybackSettings(pp, rate);
+        }
+        return {
+          ok: true,
+          connected: vocalsConnected || instrumentalConnected,
+          vocalsConnected,
+          instrumentalConnected,
+          deferred: false
+        };
+      } catch (e) {
+        console.warn('[AudioEngine] _connectStemElements notice:', e);
+        this.detachStemElements();
+        return { ok: false, connected: false, vocalsConnected: false, instrumentalConnected: false, error: e };
+      }
+    }
+
+    attachStemElements(vocalsEl, instEl) {
+      if ((vocalsEl && (vocalsEl === this._attachedElement || vocalsEl === this._auxAudioElement)) ||
+          (instEl && (instEl === this._attachedElement || instEl === this._auxAudioElement)) ||
+          (vocalsEl && instEl && vocalsEl === instEl)) {
+        return { ok: false, connected: false, reason: 'invalid-stem-element' };
+      }
+
+      if (this._stemVocalsSource && this._stemVocalsElement !== vocalsEl) {
+        try { this._stemVocalsSource.disconnect(); } catch (_) {}
+        this._stemVocalsSource = null;
+      }
+      if (this._stemInstrumentalSource && this._stemInstrumentalElement !== instEl) {
+        try { this._stemInstrumentalSource.disconnect(); } catch (_) {}
+        this._stemInstrumentalSource = null;
+      }
+
+      this._stemVocalsElement = vocalsEl || null;
+      this._stemInstrumentalElement = instEl || null;
+
+      if (this._stemVocalsElement) this._syncStemElementVolume(this._stemVocalsElement);
+      if (this._stemInstrumentalElement) this._syncStemElementVolume(this._stemInstrumentalElement);
+
+      if (!this.graphInitialized || !this.ctx || !this.stemVocalsGain || !this.stemInstrumentalGain) {
+        const s = this.audioSettings;
+        const pp = this._attachedElement && typeof this._attachedElement.preservesPitch === 'boolean'
+          ? this._attachedElement.preservesPitch
+          : (s.speedPitch === 1.0 && s.pitch === 0);
+        this._syncStemPlaybackSettings(pp);
+        return { ok: true, connected: false, vocalsConnected: false, instrumentalConnected: false, deferred: true };
+      }
+
+      return this._connectStemElements();
+    }
+
+    detachStemElements() {
+      if (this._stemVocalsSource) {
+        try { this._stemVocalsSource.disconnect(); } catch (_) {}
+        this._stemVocalsSource = null;
+      }
+      if (this._stemInstrumentalSource) {
+        try { this._stemInstrumentalSource.disconnect(); } catch (_) {}
+        this._stemInstrumentalSource = null;
+      }
+      this._stemVocalsElement = null;
+      this._stemInstrumentalElement = null;
+      this.resetStemMixToOriginal(0);
+    }
+
+    setStemMixGains({ original, vocals, instrumental } = {}, rampSec = 0.03) {
+      const safeRamp = this._finiteClamp(Number(rampSec), 0, 2, 0.03);
+      const applyStemGain = (node, targetVal) => {
+        if (!node || !node.gain || targetVal === undefined) return;
+        const clamped = this._finiteClamp(Number(targetVal), 0, 2, node.gain.value);
+        const param = node.gain;
+        const ctxActive = this.ctx && this.ctx.state !== 'suspended' && this.ctx.state !== 'closed';
+        if (ctxActive && safeRamp > 0 &&
+            typeof param.cancelScheduledValues === 'function' &&
+            typeof param.setValueAtTime === 'function' &&
+            typeof param.linearRampToValueAtTime === 'function') {
+          const t = Number.isFinite(this.ctx.currentTime) ? this.ctx.currentTime : 0;
+          const current = Number.isFinite(param.value) ? param.value : clamped;
+          param.cancelScheduledValues(t);
+          param.setValueAtTime(current, t);
+          param.linearRampToValueAtTime(clamped, t + safeRamp);
+        } else if (this.ctx && typeof param.cancelScheduledValues === 'function' &&
+                   typeof param.setValueAtTime === 'function') {
+          const t = Number.isFinite(this.ctx.currentTime) ? this.ctx.currentTime : 0;
+          param.cancelScheduledValues(t);
+          param.setValueAtTime(clamped, t);
+        } else {
+          param.value = clamped;
+        }
+      };
+
+      applyStemGain(this.stemOriginalGain, original);
+      applyStemGain(this.stemVocalsGain, vocals);
+      applyStemGain(this.stemInstrumentalGain, instrumental);
+
+      return {
+        original: this.stemOriginalGain ? this.stemOriginalGain.gain.value : 1.0,
+        vocals: this.stemVocalsGain ? this.stemVocalsGain.gain.value : 0.0,
+        instrumental: this.stemInstrumentalGain ? this.stemInstrumentalGain.gain.value : 0.0
+      };
+    }
+
+    resetStemMixToOriginal(rampSec = 0.03) {
+      return this.setStemMixGains({ original: 1.0, vocals: 0.0, instrumental: 0.0 }, rampSec);
+    }
+
+    getStemNodes() {
+      return Object.freeze({
+        originalGain: this.stemOriginalGain,
+        vocalsGain: this.stemVocalsGain,
+        instrumentalGain: this.stemInstrumentalGain,
+        sumBus: this.stemSumBus,
+        vocalsSource: this._stemVocalsSource,
+        instrumentalSource: this._stemInstrumentalSource,
+        vocalsElement: this._stemVocalsElement,
+        instrumentalElement: this._stemInstrumentalElement
+      });
+    }
+
     setDeckGains({ deckA, deckB, rampMs = 0 } = {}) {
       if (!this.ctx) return { deckA: 1.0, deckB: 0.0 };
       const t = this.ctx.currentTime;
@@ -1216,18 +1443,21 @@
       const s = this.audioSettings;
 
       if (audioElement) {
+        let nextPreservesPitch;
+        let nextPlaybackRate;
         if (s.speedPitch !== 1.0 || s.pitch !== 0) {
-          audioElement.preservesPitch = false;
-          audioElement.webkitPreservesPitch = false;
-          audioElement.mozPreservesPitch = false;
+          nextPreservesPitch = false;
           const pitchMultiplier = Math.pow(2, s.pitch / 12);
-          audioElement.playbackRate = s.speedPitch * pitchMultiplier;
+          nextPlaybackRate = s.speedPitch * pitchMultiplier;
         } else {
-          audioElement.preservesPitch = true;
-          audioElement.webkitPreservesPitch = true;
-          audioElement.mozPreservesPitch = true;
-          audioElement.playbackRate = s.speed;
+          nextPreservesPitch = true;
+          nextPlaybackRate = s.speed;
         }
+        audioElement.preservesPitch = nextPreservesPitch;
+        audioElement.webkitPreservesPitch = nextPreservesPitch;
+        audioElement.mozPreservesPitch = nextPreservesPitch;
+        audioElement.playbackRate = nextPlaybackRate;
+        this._syncStemPlaybackSettings(nextPreservesPitch, nextPlaybackRate);
       }
 
       if (s.eq) this.setEq(s.eq);
@@ -1264,11 +1494,18 @@
       const rawVol = this.isMuted ? 0 : Math.max(0, Math.min(1, Number.isFinite(this.volume) ? this.volume : 0.85));
       // Pear-style exponential volume curve (hearing is logarithmic)
       const vol = rawVol <= 0 ? 0 : Math.pow(rawVol, 1.8);
+      this.appliedElementVolume = vol;
       if (this._attachedElement) {
         try {
           this._attachedElement.volume = vol;
-          this.appliedElementVolume = vol;
           this._attachedElement.muted = this.graphInitialized ? false : !!this.isMuted;
+        } catch (_) {}
+      }
+      for (const stemEl of [this._stemVocalsElement, this._stemInstrumentalElement]) {
+        if (!stemEl) continue;
+        try {
+          stemEl.volume = vol;
+          stemEl.muted = this.graphInitialized ? false : !!this.isMuted;
         } catch (_) {}
       }
       if (this.masterGain) {
@@ -1699,7 +1936,7 @@
         this._spatial8dTimer = null;
       }
 
-      for (const el of [this._attachedElement, this._auxAudioElement]) {
+      for (const el of [this._attachedElement, this._auxAudioElement, this._stemVocalsElement, this._stemInstrumentalElement]) {
         try {
           if (el && typeof el.pause === 'function') el.pause();
         } catch (_) {}
@@ -1708,6 +1945,12 @@
       const nodes = [
         this.mediaSource,
         this.auxMediaSource,
+        this._stemVocalsSource,
+        this._stemInstrumentalSource,
+        this.stemOriginalGain,
+        this.stemVocalsGain,
+        this.stemInstrumentalGain,
+        this.stemSumBus,
         this.deckAGain,
         this.deckBGain,
         this.eqPreGain,
@@ -1750,6 +1993,10 @@
         } catch (_) {}
       }
 
+      this._stemVocalsSource = null;
+      this._stemInstrumentalSource = null;
+      this._stemVocalsElement = null;
+      this._stemInstrumentalElement = null;
       this.graphInitialized = false;
       this._analyserConnected = false;
 

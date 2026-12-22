@@ -2176,6 +2176,45 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const audioEngine = new window.EclipseAudioEngine();
   window.audioEngine = audioEngine;
+  const getStemMasterState = () => ({
+    currentTime: el.nativeAudio && Number.isFinite(el.nativeAudio.currentTime) ? el.nativeAudio.currentTime : 0,
+    playbackRate: el.nativeAudio && Number.isFinite(el.nativeAudio.playbackRate) && el.nativeAudio.playbackRate > 0 ? el.nativeAudio.playbackRate : 1.0,
+    paused: !(el.nativeAudio && !el.nativeAudio.paused),
+    preservesPitch: el.nativeAudio ? el.nativeAudio.preservesPitch : undefined,
+    webkitPreservesPitch: el.nativeAudio ? el.nativeAudio.webkitPreservesPitch : undefined,
+    mozPreservesPitch: el.nativeAudio ? el.nativeAudio.mozPreservesPitch : undefined,
+  });
+  const syncActiveStems = (targetTime) => {
+    try {
+      if (window.stemMixer && window.stemMixer.mode !== 'original' && window.stemMixer.stemsReady && Number.isFinite(targetTime)) {
+        const rate = (el.nativeAudio && Number.isFinite(el.nativeAudio.playbackRate) && el.nativeAudio.playbackRate > 0) ? el.nativeAudio.playbackRate : 1.0;
+        window.stemMixer.syncStems(targetTime, rate);
+      }
+    } catch (_) {}
+  };
+  if (typeof EclipseStemMixer !== 'undefined' && EclipseStemMixer && typeof EclipseStemMixer.StemMixer === 'function') {
+    window.stemMixer = new EclipseStemMixer.StemMixer({
+      audioEngine,
+      onFallback: ({ reason, error }) => {
+        try { window.stemUI?.setFallbackNotice?.(reason, error); } catch (_) {}
+      },
+    });
+  }
+  if (typeof EclipseStemUI !== 'undefined' && EclipseStemUI && typeof EclipseStemUI.StemUIController === 'function') {
+    window.stemUI = new EclipseStemUI.StemUIController({
+      container: document.getElementById('stem-separation-panel'),
+      mixer: window.stemMixer || null,
+      api: (window.electronAPI && window.electronAPI.separation) ? window.electronAPI.separation : null,
+      getCurrentTrack: () => state.currentTrack,
+      getPlaybackState: getStemMasterState,
+      onFallbackNotice: ({ message }) => {
+        if (typeof showToast === 'function' && message) showToast(message, 'info');
+      },
+    });
+    if (typeof window.stemUI.hydrate === 'function') {
+      window.stemUI.hydrate().catch(() => {});
+    }
+  }
   window.state = state;
   window.el = el;
   window.showToast = showToast;
@@ -3445,6 +3484,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (el.nativeAudio && !el.nativeAudio.paused) {
       try { el.nativeAudio.pause(); } catch (_) {}
     }
+    try { window.stemMixer?.teardown?.(); } catch (_) {}
     resetLevelWatcher();
     vizPrev = null;
     if (state.currentTrack && state.currentTrack.id !== track.id && !navigatingBack) pushPlayHistory(state.currentTrack);
@@ -3480,7 +3520,12 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       ))
     );
 
-    if (!isHandoverTarget) {
+    if (isHandoverTarget) {
+      try {
+        window.stemMixer?.resetToOriginal?.('automix_transition');
+        window.stemMixer?.teardown?.();
+      } catch (_) {}
+    } else {
       try {
         el.nativeAudio.pause();
         el.nativeAudio.removeAttribute('src');
@@ -3536,6 +3581,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     }, 40000);
 
     state.currentTrack = track;
+    try { window.stemUI?.setCurrentTrack?.(track); } catch (_) {}
     try { window.dispatchEvent(new CustomEvent('eclipse:track', { detail: track })); } catch (_) {}
     try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
     try { mvController.onTrackChanged(track); } catch (_) {}
@@ -3621,6 +3667,10 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       });
 
       if (handoverResult && handoverResult.status === 'handled') {
+        try {
+          window.stemMixer?.resetToOriginal?.('automix_transition');
+          window.stemMixer?.teardown?.();
+        } catch (_) {}
         if (hlsInstance) { try { hlsInstance.destroy(); } catch (_) {} hlsInstance = null; }
         return;
       }
@@ -4514,6 +4564,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (el.timeCurrent) el.timeCurrent.textContent = formatDuration(targetTime);
       if (el.nativeAudio && Number.isFinite(targetTime) && dur > 0) {
         el.nativeAudio.currentTime = targetTime;
+        syncActiveStems(targetTime);
         updateMediaPositionState();
       }
     };
@@ -4562,6 +4613,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     isAppClosing = true;
     appTeardownPromise = Promise.resolve().then(() => {
       try { stopVisualizers(); } catch (_) {}
+      try { window.stemMixer?.dispose?.(); } catch (_) {}
+      try { window.stemUI?.destroy?.(); } catch (_) {}
       try { _eclipseMvPlayer?.dispose?.(); } catch (_) {}
       try { return audioEngine?.dispose?.(); } catch (_) {}
     }).catch(() => {});
@@ -4619,6 +4672,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (state.secondaryAudio) {
         try { state.secondaryAudio.pause(); } catch (e) {}
       }
+      try { window.stemMixer?.pauseStems?.(); } catch (_) {}
       if (audioEngine && audioEngine.flushEffects) {
         audioEngine.flushEffects();
       }
@@ -4641,6 +4695,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (state.secondaryAudio) {
         try { state.secondaryAudio.pause(); } catch (e) {}
       }
+      try { window.stemMixer?.pauseStems?.(); } catch (_) {}
       if (audioEngine && audioEngine.flushEffects) {
         audioEngine.flushEffects();
       }
@@ -4681,6 +4736,23 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       } catch (e) {
         console.warn('Play error:', e);
       }
+    }
+    if (window.stemMixer && window.stemMixer.mode !== 'original' && (window.stemMixer.stemsReady || window.stemMixer._stemsLoaded) && el.nativeAudio) {
+      const stemTime = Number.isFinite(el.nativeAudio.currentTime) ? el.nativeAudio.currentTime : 0;
+      const stemRate = Number.isFinite(el.nativeAudio.playbackRate) && el.nativeAudio.playbackRate > 0 ? el.nativeAudio.playbackRate : 1.0;
+      window.stemMixer.playStems(stemTime, stemRate)
+        .then((res) => {
+          if (curToken !== smoothFadeToken) return;
+          if (res && res.ok) {
+            window.stemMixer.startSyncLoop(getStemMasterState);
+          } else {
+            window.stemUI?.setFallbackNotice?.('Original playback restored', res && res.error);
+          }
+        })
+        .catch((err) => {
+          try { window.stemMixer?.resetToOriginal?.('stem_play_rejected', err); } catch (_) {}
+          try { window.stemUI?.setFallbackNotice?.('Original playback restored', err); } catch (_) {}
+        });
     }
 
     hasDrawnPausedFrame = false;
@@ -5618,6 +5690,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         const tr = getTrackTrim(state.currentTrack);
         if (tr && Number.isFinite(tr.end) && tr.end > (tr.start || 0) + 1.5 && el.nativeAudio.currentTime < tr.start) {
           el.nativeAudio.currentTime = tr.start;
+          syncActiveStems(tr.start);
         }
       } catch (_) {}
       const audio = el.nativeAudio;
@@ -5650,6 +5723,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         const tr = getTrackTrim(state.currentTrack);
         if (tr && Number.isFinite(tr.end) && tr.end > (tr.start || 0) + 1.5 && el.nativeAudio.currentTime < tr.start) {
           el.nativeAudio.currentTime = tr.start;
+          syncActiveStems(tr.start);
         }
       } catch (_) {}
       emitPluginEvent('play');
@@ -5813,6 +5887,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     el.nativeAudio.addEventListener('seeked', () => {
       try { mvController.onSeek(el.nativeAudio.currentTime); } catch (_) {}
+      syncActiveStems(el.nativeAudio.currentTime);
       lastDisplayedSec = -1;
       lastTimeupdateSec = -1;
       const seekCur = el.nativeAudio.currentTime || 0;
@@ -5866,6 +5941,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
             if (curTime >= seg.start - 0.25 && curTime < seg.end - 0.5 && lastSkippedSegmentEnd !== seg.end) {
               lastSkippedSegmentEnd = seg.end;
               el.nativeAudio.currentTime = seg.end;
+              syncActiveStems(seg.end);
               const catName = seg.category ? seg.category.replace('_', ' ') : 'non-music';
               showToast(`Skipped ${catName} segment`, 'info');
               break;
@@ -5879,9 +5955,11 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         if (activeTrim && Number.isFinite(activeTrim.end) && activeTrim.end > (activeTrim.start || 0) + 1.5 && el.nativeAudio && !isDraggingScrubber) {
           if (activeTrim.start > 0 && el.nativeAudio.currentTime < activeTrim.start - 0.25) {
             el.nativeAudio.currentTime = activeTrim.start;
+            syncActiveStems(activeTrim.start);
           } else if (activeTrim.end > activeTrim.start && el.nativeAudio.currentTime >= activeTrim.end) {
             if (state.isRepeat) {
               el.nativeAudio.currentTime = activeTrim.start;
+              syncActiveStems(activeTrim.start);
               playSmooth();
             } else {
               state._isNaturalEnding = true;
@@ -5990,6 +6068,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     const targetTime = updateScrubberPositionFromEvent(e);
     if (!isNaN(targetTime) && el.nativeAudio) {
       el.nativeAudio.currentTime = targetTime;
+      syncActiveStems(targetTime);
       if (mvController && mvController.active) {
         try { mvController.onSeek(targetTime); } catch (_) {}
       }
@@ -6038,6 +6117,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       const targetTime = updateTvkScrubberPositionFromEvent(e);
       if (!isNaN(targetTime) && el.nativeAudio) {
         el.nativeAudio.currentTime = targetTime;
+        syncActiveStems(targetTime);
         if (mvController && mvController.active) {
           try { mvController.onSeek(targetTime); } catch (_) {}
         }
@@ -8788,6 +8868,7 @@ function bindCoverHoldZoom(wrapEl) {
       if (el.valSpeed) el.valSpeed.textContent = `${val.toFixed(2)}x`;
       state.activePresetId = null;
       applyAudioSettings();
+      syncActiveStems(el.nativeAudio ? el.nativeAudio.currentTime : NaN);
       renderPresets();
     });
   }
@@ -8803,6 +8884,7 @@ function bindCoverHoldZoom(wrapEl) {
       if (el.valSpeedPitch) el.valSpeedPitch.textContent = `${val.toFixed(2)}x`;
       state.activePresetId = null;
       applyAudioSettings();
+      syncActiveStems(el.nativeAudio ? el.nativeAudio.currentTime : NaN);
       renderPresets();
     });
   }
@@ -11927,6 +12009,7 @@ function bindCoverHoldZoom(wrapEl) {
 
   if (el.nativeAudio) {
     el.nativeAudio.addEventListener('seeked', () => {
+      syncActiveStems(el.nativeAudio.currentTime);
       if (state.discordRpcEnabled && state.currentTrack) {
         sendDiscordRpcUpdate(state.currentTrack, state.isPlaying);
       }
