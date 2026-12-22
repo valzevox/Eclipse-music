@@ -932,6 +932,9 @@ async function runMdxChunkedInference({ channelData, sampleRate, spec, runChunk,
         progress: completedChunks / totalChunks,
       });
     }
+
+    await new Promise((r) => setImmediate(r));
+    assertNotAborted(signal);
   }
 
   const primaryL = new Float32Array(originalLength);

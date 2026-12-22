@@ -597,12 +597,14 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
             }),
         });
         let cancelRequested = false;
+        let cancelRequestedAt = 0;
         const cancelOrigOnEvent = tracker.onEvent;
         jobManager.onEvent = (type, payload) => {
             cancelOrigOnEvent(type, payload);
             cancelTracker.onEvent(type, payload);
             if (!cancelRequested && payload.trackId === 'e2e_long_cancel' && payload.stage === 'separating') {
                 cancelRequested = true;
+                cancelRequestedAt = Date.now();
                 jobManager.cancelJob({ jobId: payload.jobId });
             }
         };
@@ -612,6 +614,9 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
             options: { preferCpu: true },
         });
         const cancelOutcome = await waitForJobEvent(cancelTracker, cancelStart.jobId);
+        const cancelLatencyMs = Date.now() - cancelRequestedAt;
+        assert.ok(cancelRequestedAt > 0, 'cancel should have been requested during separating');
+        assert.ok(cancelLatencyMs < 1000, `E2E cancel latency ${cancelLatencyMs}ms >= 1000ms`);
         assert.ok(cancelOutcome.type === 'cancelled' || cancelOutcome.type === 'complete');
         assert.equal(cancelTracker.terminalCounts.get(cancelStart.jobId), 1);
         assert.equal(cancelOutcome.stagingCleanupOk, true);

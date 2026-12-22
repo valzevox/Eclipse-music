@@ -467,3 +467,47 @@ test('runMdxChunkedInference produces zero NaN/Infinity on silence and clipping,
     /sample rate mismatch/i
   );
 });
+
+test('runMdxChunkedInference yields to event loop between chunks for cooperative cancel (< 1000ms)', async () => {
+  const sr = 44100;
+  const spec = {
+    nFft: 1024,
+    hopLength: 256,
+    dimF: 513,
+    dimT: 16,
+    compensate: 1.0,
+    overlap: 0.25,
+    inputName: 'input',
+    outputName: 'output',
+    sampleRate: sr,
+  };
+  // ~4 seconds of audio -> many chunks
+  const mono = new Float32Array(sr * 4);
+  for (let i = 0; i < mono.length; i += 100) mono[i] = 0.2;
+
+  const ac = new AbortController();
+  let chunksRun = 0;
+  let cancelRequestedAt = 0;
+  setTimeout(() => {
+    cancelRequestedAt = Date.now();
+    ac.abort();
+  }, 15);
+
+  await assert.rejects(
+    runMdxChunkedInference({
+      channelData: [mono, mono],
+      sampleRate: sr,
+      spec,
+      signal: ac.signal,
+      runChunk: async (tensor) => {
+        chunksRun += 1;
+        return new Float32Array(tensor);
+      },
+    }),
+    (err) => err && err.name === 'AbortError'
+  );
+  const cancelLatencyMs = Date.now() - cancelRequestedAt;
+  assert.ok(cancelRequestedAt > 0, 'timer-based abort should have fired between chunks');
+  assert.ok(cancelLatencyMs < 1000, `cancel latency ${cancelLatencyMs}ms >= 1000ms`);
+  assert.ok(chunksRun >= 1 && chunksRun < 40, `expected early abort, ran ${chunksRun} chunks`);
+});
