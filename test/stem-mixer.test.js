@@ -479,13 +479,31 @@ test('StemMixer: automatic rollback to Original on playback rejection, error, an
   assert.equal(mixer.mode, STEM_MODES.ORIGINAL);
   assert.equal(fallbacks[fallbacks.length - 1].reason, 'stem_media_error');
 
-  // stalled event while active triggers fallback
+  // Transient stalled event with readyState >= 3 does NOT trigger immediate rollback
   mixer.setMode(STEM_MODES.INSTRUMENTAL);
   await mixer.playStems(0, 1.0);
   instrumentalEl2.emit('stalled');
-  assert.equal(mixer.mode, STEM_MODES.ORIGINAL);
-  assert.equal(fallbacks[fallbacks.length - 1].reason, 'stem_media_error');
+  assert.equal(mixer.mode, STEM_MODES.INSTRUMENTAL);
   mixer.dispose();
+
+  // Persistent stalled event with readyState < 3 triggers fallback after stallDebounceMs
+  const vocalsEl3 = createMockMediaElement({ readyState: 1 });
+  const instrumentalEl3 = createMockMediaElement({ readyState: 1 });
+  const stallFallbacks = [];
+  const stallMixer = new StemMixer({
+    vocalsEl: vocalsEl3,
+    instrumentalEl: instrumentalEl3,
+    stallDebounceMs: 200,
+    onFallback: (evt) => stallFallbacks.push(evt),
+  });
+  stallMixer.setMode(STEM_MODES.INSTRUMENTAL);
+  await stallMixer.playStems(0, 1.0);
+  instrumentalEl3.emit('stalled');
+  assert.equal(stallMixer.mode, STEM_MODES.INSTRUMENTAL);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(stallMixer.mode, STEM_MODES.ORIGINAL);
+  assert.equal(stallFallbacks[stallFallbacks.length - 1].reason, 'stem_media_error');
+  stallMixer.dispose();
 });
 
 test('StemUIController: state machine, XSS escaping, BLOCKED gate + cached unlock, BYOM import, progress, and destroy', async () => {
@@ -658,4 +676,192 @@ test('StemUIController: state machine, XSS escaping, BLOCKED gate + cached unloc
   assert.equal(unsubscribed, true);
   assert.equal(progressHandler, null);
   assert.equal(ui2.getState().status, statusBeforeDestroy);
+});
+
+test('P0 #1: StemUIController.setMode uses real stem-ipc getStemFiles { stems: { vocals, instrumental } } shape', async () => {
+  const originalGainNode = createMockGainNode(1);
+  const vocalsGainNode = createMockGainNode(0);
+  const instrumentalGainNode = createMockGainNode(0);
+  const createdEls = [];
+  const mixer = new StemMixer({
+    audioContext: { currentTime: 2.0 },
+    originalGainNode,
+    vocalsGainNode,
+    instrumentalGainNode,
+    createAudioElement: () => {
+      const el = createMockMediaElement({ readyState: 3 });
+      createdEls.push(el);
+      return el;
+    },
+  });
+
+  const cacheKey = 'c'.repeat(64);
+  const vocalsUrl = `eclipse-stem://${cacheKey}/vocals.wav`;
+  const instrumentalUrl = `eclipse-stem://${cacheKey}/instrumental.wav`;
+  const setModeCalls = [];
+  const api = {
+    getStemFiles: async () => ({
+      cacheKey,
+      modelId: 'user-abc123',
+      sampleRate: 48000,
+      durationSec: 12.34,
+      activeProvider: 'dml',
+      stems: { vocals: vocalsUrl, instrumental: instrumentalUrl },
+    }),
+    setActiveMode: async (payload) => {
+      setModeCalls.push(payload);
+      return { ok: true, mode: payload.mode, cacheKey };
+    },
+  };
+
+  const ui = new StemUIController({
+    mixer,
+    api,
+    getPlaybackState: () => ({ currentTime: 3.5, playbackRate: 1.0, paused: false }),
+  });
+  ui.setCurrentTrack({ id: 'trk_ipc', title: 'IPC Track' });
+  ui.handleProgress({ type: 'complete', trackId: 'trk_ipc', stage: 'complete', activeProvider: 'dml' });
+
+  const res = await ui.setMode('vocals');
+  assert.equal(res.ok, true);
+  assert.equal(res.mode, 'vocals');
+  assert.equal(mixer.mode, STEM_MODES.VOCALS);
+  assert.equal(mixer.stemsReady, true);
+  assert.equal(createdEls.length, 2);
+  assert.equal(createdEls[0].src, vocalsUrl);
+  assert.equal(createdEls[1].src, instrumentalUrl);
+  assert.deepEqual(mixer.getTargetGains(), { original: 0, vocals: 1, instrumental: 0 });
+  assert.equal(setModeCalls.length, 1);
+  assert.equal(setModeCalls[0].mode, 'vocals');
+
+  ui.destroy();
+  mixer.dispose();
+});
+
+test('P1 #9: setMode(original) clears stemsReady so re-enabling stem mode keeps Original unmuted until playStems()', async () => {
+  const originalGainNode = createMockGainNode(1);
+  const vocalsGainNode = createMockGainNode(0);
+  const instrumentalGainNode = createMockGainNode(0);
+  const mixer = new StemMixer({
+    audioContext: { currentTime: 1.0 },
+    originalGainNode,
+    vocalsGainNode,
+    instrumentalGainNode,
+    vocalsEl: createMockMediaElement(),
+    instrumentalEl: createMockMediaElement(),
+  });
+
+  mixer.setMode(STEM_MODES.VOCALS);
+  const playRes = await mixer.playStems(0, 1.0);
+  assert.equal(playRes.ok, true);
+  assert.equal(mixer.stemsReady, true);
+  assert.equal(originalGainNode.gain.value, 0);
+
+  mixer.setMode(STEM_MODES.ORIGINAL);
+  assert.equal(mixer.stemsReady, false);
+  assert.deepEqual(mixer.getTargetGains(), { original: 1, vocals: 0, instrumental: 0 });
+  assert.equal(originalGainNode.gain.value, 1);
+
+  mixer.setMode(STEM_MODES.INSTRUMENTAL);
+  assert.equal(mixer.stemsReady, false);
+  assert.deepEqual(mixer.getTargetGains(), { original: 1, vocals: 0, instrumental: 0 });
+  assert.equal(originalGainNode.gain.value, 1);
+  assert.equal(instrumentalGainNode.gain.value, 0);
+
+  mixer.dispose();
+});
+
+test('P1 #11 & P1 #12: playStems _playGen abort guard and silent resetToOriginal suppress spurious onFallback', async () => {
+  let resolvePlay;
+  let rejectPlay;
+  const fallbacks = [];
+  const rollbacks = [];
+  const deferredVocals = createMockMediaElement();
+  deferredVocals.play = () => new Promise((resolve, reject) => {
+    resolvePlay = resolve;
+    rejectPlay = reject;
+  });
+  const instEl = createMockMediaElement();
+
+  const mixer = new StemMixer({
+    vocalsEl: deferredVocals,
+    instrumentalEl: instEl,
+    onFallback: (evt) => fallbacks.push(evt),
+    onRollback: (evt) => rollbacks.push(evt),
+  });
+
+  // P1 #12: silent resetToOriginal when already on original suppresses callbacks
+  mixer.resetToOriginal('automix_transition', null, { silent: true });
+  mixer.resetToOriginal('automix_transition', null);
+  assert.equal(fallbacks.length, 0);
+  assert.equal(rollbacks.length, 0);
+
+  // P1 #11: abort while play() is pending (resolve path)
+  mixer.setMode(STEM_MODES.VOCALS);
+  const pendingResolve = mixer.playStems(0, 1.0);
+  mixer.resetToOriginal('automix_transition', null, { silent: true });
+  resolvePlay();
+  const resResolved = await pendingResolve;
+  assert.equal(resResolved.ok, false);
+  assert.equal(resResolved.rolledBack, false);
+  assert.equal(resResolved.reason, 'stale-play');
+  assert.equal(mixer.stemsReady, false);
+  assert.equal(mixer.mode, STEM_MODES.ORIGINAL);
+  assert.equal(fallbacks.length, 0);
+
+  // P1 #11: abort while play() is pending (reject path)
+  mixer.setMode(STEM_MODES.VOCALS);
+  const pendingReject = mixer.playStems(0, 1.0);
+  mixer.setMode(STEM_MODES.ORIGINAL);
+  rejectPlay(new Error('late play failure'));
+  const resRejected = await pendingReject;
+  assert.equal(resRejected.ok, false);
+  assert.equal(resRejected.rolledBack, false);
+  assert.equal(resRejected.reason, 'stale-play');
+  assert.equal(fallbacks.length, 0);
+
+  mixer.dispose();
+});
+
+test('P1 #13: StemUIController renders compact 2x2 grid CSS and validates sampleRate 8000..192000', async () => {
+  const container = createMockContainer();
+  const api = {
+    importModel: async () => ({ ok: true, model: { id: 'user-srtest', status: MODEL_STATUS.USER_VERIFIED } }),
+    getModels: async () => [],
+  };
+  const ui = new StemUIController({ container, api });
+  const html = container.innerHTML;
+  assert.match(html, /class="eclipse-stem-modes"[^>]*display:grid;[^>]*grid-template-columns:repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(html, /data-stem-mode="original"[^>]*width:100%;[^>]*min-width:0;[^>]*text-overflow:ellipsis;/);
+
+  const setBaseForm = (sampleRate) => Object.assign(ui._importForm, {
+    label: 'SR Validation',
+    nFft: '256',
+    hopLength: '64',
+    dimF: '128',
+    dimT: '64',
+    sampleRate,
+    compensate: '1.0',
+    overlap: '0.25',
+    inputName: 'input',
+    outputName: 'output',
+    primaryStem: 'vocals',
+    acknowledgedLicense: true,
+  });
+
+  for (const badRate of ['7999', '192001']) {
+    setBaseForm(badRate);
+    const res = await ui.submitImportModelForm();
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'invalid-spec');
+    assert.match(ui._importForm.error, /sampleRate must be between 8000 and 192000/);
+  }
+
+  for (const okRate of ['8000', '192000']) {
+    setBaseForm(okRate);
+    const res = await ui.submitImportModelForm();
+    assert.equal(res.ok, true);
+  }
+
+  ui.destroy();
 });

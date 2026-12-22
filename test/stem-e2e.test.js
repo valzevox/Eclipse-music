@@ -140,12 +140,12 @@ function computeRms(samples) {
     return Math.sqrt(sum / Math.max(1, samples.length));
 }
 
-async function waitForDirEmpty(dirPath, timeoutMs = 1000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-        if (fs.readdirSync(dirPath).length === 0) return;
-        await new Promise((r) => setTimeout(r, 15));
-    }
+function findStagingLeftoversForJob(dirPath, jobId) {
+    if (!fs.existsSync(dirPath)) return [];
+    return fs.readdirSync(dirPath).filter((name) => {
+        if (!name.includes(jobId)) return false;
+        return name.endsWith('.wav') || name.endsWith('.wav.part') || name.endsWith('.part');
+    });
 }
 
 function createForkAdapter(workerPath, onChildCreated) {
@@ -191,8 +191,9 @@ function waitForJobEvent(tracker, jobId, timeoutMs = 60000) {
     });
 }
 
-function createEventTracker() {
+function createEventTracker({ stagingDir = null, onTerminal = null } = {}) {
     const outcomes = new Map();
+    const terminalCounts = new Map();
     const waiters = new Map();
     const progressEvents = [];
     const onEvent = (type, payload) => {
@@ -201,16 +202,27 @@ function createEventTracker() {
             return;
         }
         if (type === 'complete' || type === 'cancelled' || type === 'error') {
-            const outcome = { type, ...payload };
-            outcomes.set(payload.jobId, outcome);
-            const w = waiters.get(payload.jobId);
+            const jobId = payload.jobId;
+            terminalCounts.set(jobId, (terminalCounts.get(jobId) || 0) + 1);
+            const stagingLeftoversAtTerminal = stagingDir ? findStagingLeftoversForJob(stagingDir, jobId) : [];
+            const stagingEntriesAtTerminal = stagingDir && fs.existsSync(stagingDir) ? fs.readdirSync(stagingDir) : [];
+            const extra = typeof onTerminal === 'function' ? onTerminal(type, payload) : null;
+            const outcome = {
+                type,
+                ...payload,
+                stagingLeftoversAtTerminal,
+                stagingEntriesAtTerminal,
+                ...(extra || {}),
+            };
+            outcomes.set(jobId, outcome);
+            const w = waiters.get(jobId);
             if (w) {
-                waiters.delete(payload.jobId);
+                waiters.delete(jobId);
                 w(outcome);
             }
         }
     };
-    return { outcomes, waiters, progressEvents, onEvent };
+    return { outcomes, terminalCounts, waiters, progressEvents, onEvent };
 }
 
 function createMockMediaElement() {
@@ -443,7 +455,14 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
         const cacheManager = new StemCacheManager({ cacheRoot });
         cacheManager.initialize();
 
-        const tracker = createEventTracker();
+        const tracker = createEventTracker({
+            stagingDir,
+            onTerminal: (type, payload) => ({
+                statusAtTerminal: jobManager ? jobManager.getJobStatus(payload.jobId) : null,
+                activeJobIdAtTerminal: jobManager ? jobManager.getWorkerStatus().activeJobId : null,
+                activeCacheKeysSizeAtTerminal: cacheManager.activeCacheKeys ? cacheManager.activeCacheKeys.size : 0,
+            }),
+        });
         const spawnedChildren = [];
         let forkCount = 0;
 
@@ -465,6 +484,13 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
         assert.equal(start1.accepted, true);
         const done1 = await waitForJobEvent(tracker, start1.jobId);
         assert.equal(done1.type, 'complete', `Job failed: ${JSON.stringify(done1)}`);
+        assert.equal(tracker.terminalCounts.get(start1.jobId), 1);
+        assert.equal(done1.stagingCleanupOk, true);
+        assert.deepEqual(done1.stagingLeftoversAtTerminal, []);
+        assert.deepEqual(done1.stagingEntriesAtTerminal, []);
+        assert.equal(done1.activeJobIdAtTerminal, null);
+        assert.equal(done1.activeCacheKeysSizeAtTerminal, 0);
+        assert.equal(done1.statusAtTerminal.state, 'complete');
         assert.equal(forkCount, 1);
         assert.ok(['dml', 'cpu'].includes(done1.activeProvider), `Unexpected provider: ${done1.activeProvider}`);
 
@@ -511,6 +537,12 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
         assert.equal(done2.type, 'complete');
         assert.equal(done2.cached, true);
         assert.equal(done2.cacheKey, cacheKey);
+        assert.equal(tracker.terminalCounts.get(start2.jobId), 1);
+        assert.equal(done2.stagingCleanupOk, true);
+        assert.deepEqual(done2.stagingLeftoversAtTerminal, []);
+        assert.deepEqual(done2.stagingEntriesAtTerminal, []);
+        assert.equal(done2.activeJobIdAtTerminal, null);
+        assert.equal(done2.activeCacheKeysSizeAtTerminal, 0);
         assert.equal(forkCount, 1);
 
         // 4. eclipse-stem:// protocol serves 206 Partial Content + Content-Range + CORS
@@ -556,7 +588,14 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
         mixer.dispose();
 
         // 6. Real cancel test: cancel mid-inference on CPU and verify zero corrupt cache entries
-        const cancelTracker = createEventTracker();
+        const cancelTracker = createEventTracker({
+            stagingDir,
+            onTerminal: (type, payload) => ({
+                statusAtTerminal: jobManager.getJobStatus(payload.jobId),
+                activeJobIdAtTerminal: jobManager.getWorkerStatus().activeJobId,
+                activeCacheKeysSizeAtTerminal: cacheManager.activeCacheKeys ? cacheManager.activeCacheKeys.size : 0,
+            }),
+        });
         let cancelRequested = false;
         const cancelOrigOnEvent = tracker.onEvent;
         jobManager.onEvent = (type, payload) => {
@@ -574,13 +613,24 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
         });
         const cancelOutcome = await waitForJobEvent(cancelTracker, cancelStart.jobId);
         assert.ok(cancelOutcome.type === 'cancelled' || cancelOutcome.type === 'complete');
+        assert.equal(cancelTracker.terminalCounts.get(cancelStart.jobId), 1);
+        assert.equal(cancelOutcome.stagingCleanupOk, true);
+        assert.deepEqual(cancelOutcome.stagingLeftoversAtTerminal, []);
+        assert.deepEqual(cancelOutcome.stagingEntriesAtTerminal, []);
+        assert.equal(cancelOutcome.activeJobIdAtTerminal, null);
+        assert.equal(cancelOutcome.activeCacheKeysSizeAtTerminal, 0);
         assert.deepEqual(fs.readdirSync(cacheRoot).filter((n) => n.startsWith('.tmp-')), []);
         assert.deepEqual(fs.readdirSync(cacheRoot).filter((n) => n.endsWith('.part')), []);
-        await waitForDirEmpty(stagingDir);
-        assert.deepEqual(fs.readdirSync(stagingDir), []);
 
         // 7. Real worker crash recovery: kill child during active job -> WORKER_CRASHED -> next job restarts worker
-        const crashTracker = createEventTracker();
+        const crashTracker = createEventTracker({
+            stagingDir,
+            onTerminal: (type, payload) => ({
+                statusAtTerminal: jobManager.getJobStatus(payload.jobId),
+                activeJobIdAtTerminal: jobManager.getWorkerStatus().activeJobId,
+                activeCacheKeysSizeAtTerminal: cacheManager.activeCacheKeys ? cacheManager.activeCacheKeys.size : 0,
+            }),
+        });
         let killTriggered = false;
         const crashedPid = spawnedChildren[spawnedChildren.length - 1].pid;
         jobManager.onEvent = (type, payload) => {
@@ -601,8 +651,12 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
             assert.equal(crashOutcome.type, 'error');
             assert.equal(crashOutcome.code, 'WORKER_CRASHED');
         }
-        await waitForDirEmpty(stagingDir);
-        assert.deepEqual(fs.readdirSync(stagingDir), []);
+        assert.equal(crashTracker.terminalCounts.get(crashStart.jobId), 1);
+        assert.equal(crashOutcome.stagingCleanupOk, true);
+        assert.deepEqual(crashOutcome.stagingLeftoversAtTerminal, []);
+        assert.deepEqual(crashOutcome.stagingEntriesAtTerminal, []);
+        assert.equal(crashOutcome.activeJobIdAtTerminal, null);
+        assert.equal(crashOutcome.activeCacheKeysSizeAtTerminal, 0);
 
         // Force fresh job after crash (different configVersion to force real worker execution)
         jobManager.onEvent = tracker.onEvent;
@@ -614,6 +668,12 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
         const recoverOutcome = await waitForJobEvent(tracker, recoverStart.jobId);
         assert.equal(recoverOutcome.type, 'complete');
         assert.equal(recoverOutcome.cached, false);
+        assert.equal(tracker.terminalCounts.get(recoverStart.jobId), 1);
+        assert.equal(recoverOutcome.stagingCleanupOk, true);
+        assert.deepEqual(recoverOutcome.stagingLeftoversAtTerminal, []);
+        assert.deepEqual(recoverOutcome.stagingEntriesAtTerminal, []);
+        assert.equal(recoverOutcome.activeJobIdAtTerminal, null);
+        assert.equal(recoverOutcome.activeCacheKeysSizeAtTerminal, 0);
         const restartedPid = spawnedChildren[spawnedChildren.length - 1].pid;
         if (killTriggered) {
             assert.notEqual(restartedPid, crashedPid);
@@ -630,6 +690,230 @@ test('E2E real BYOM import, tamper gates, child-process ONNX inference, cache v2
         if (jobManager) {
             try { await jobManager.shutdown(); } catch (_) {}
         }
+        fs.rmSync(workDir, { recursive: true, force: true });
+    }
+});
+
+test('StemJobManager finalizes async staging cleanup and unmarkActive before terminal emit (including cache-hit, cancel-during-staging, timeout, and throwing cleanup)', async () => {
+    const workDir = makeTempDir('eclipse-stem-cleanup-order-');
+    const stagingDir = path.join(workDir, 'staging');
+    fs.mkdirSync(stagingDir, { recursive: true });
+
+    const { EventEmitter } = require('node:events');
+    const createStubWorker = (behavior) => {
+        const em = new EventEmitter();
+        em.pid = 424242;
+        em.postMessage = (msg) => {
+            if (msg.type === 'init') {
+                setImmediate(() => em.emit('message', { type: 'ready', runtimeAvailable: true, executionProviders: ['cpu'] }));
+                return;
+            }
+            if (msg.type === 'shutdown') {
+                setImmediate(() => em.emit('exit', 0));
+                return;
+            }
+            if (msg.type === 'start') {
+                behavior.onStart(em, msg);
+                return;
+            }
+            if (msg.type === 'cancel' && typeof behavior.onCancel === 'function') {
+                behavior.onCancel(em, msg);
+            }
+        };
+        em.kill = () => {
+            setImmediate(() => em.emit('exit', 137));
+            return true;
+        };
+        return em;
+    };
+
+    const makeFixture = ({
+        cacheHit = false,
+        cleanupDelayMs = 40,
+        cleanupThrows = false,
+        jobTimeoutMs = 5000,
+        cancelDuringStaging = false,
+        workerBehavior = {
+            onStart: (em, msg) => setImmediate(() => em.emit('message', {
+                type: 'complete',
+                jobId: msg.jobId,
+                cacheKey: msg.cacheKey,
+                activeProvider: 'cpu',
+                manifest: { executionProvider: 'cpu' },
+            })),
+        },
+    } = {}) => {
+        const events = [];
+        const warnings = [];
+        let cleanupCalls = 0;
+        const activeCacheKeys = new Set();
+        const unmarkCalls = [];
+        let manager = null;
+
+        const modelManager = {
+            modelsDir: workDir,
+            verifyAndCheckInference: async () => ({ allowed: true, modelPath: path.join(workDir, 'm.onnx') }),
+            getModel: () => ({ id: 'm1', version: '1.0.0', artifact: { filename: 'm.onnx' }, spec: SYNTH_SPEC }),
+        };
+        const cacheManager = {
+            cacheRoot: workDir,
+            maxCacheBytes: 1024 * 1024,
+            activeCacheKeys,
+            verifyEntry: async () => (cacheHit ? { valid: true, manifest: { executionProvider: 'cpu' } } : { valid: false }),
+            touchEntry: () => {},
+            markActive: (k) => activeCacheKeys.add(k),
+            unmarkActive: (k) => {
+                unmarkCalls.push(k);
+                activeCacheKeys.delete(k);
+            },
+        };
+        const sourceResolver = {
+            resolveAndStage: async ({ jobId }) => {
+                const stagedPath = path.join(stagingDir, `${jobId}.wav`);
+                const partPath = path.join(stagingDir, `${jobId}.wav.part`);
+                fs.writeFileSync(stagedPath, 'wav-bytes');
+                fs.writeFileSync(partPath, 'part-bytes');
+                if (cancelDuringStaging) {
+                    manager.cancelJob({ jobId });
+                }
+                return {
+                    stagedPath,
+                    sourceFingerprint: 'a'.repeat(64),
+                    durationSec: 1,
+                    sampleRate: 44100,
+                    channels: 2,
+                    cleanup: async () => {
+                        cleanupCalls += 1;
+                        await new Promise((r) => setTimeout(r, cleanupDelayMs));
+                        if (fs.existsSync(stagedPath)) fs.rmSync(stagedPath, { force: true });
+                        if (fs.existsSync(partPath)) fs.rmSync(partPath, { force: true });
+                        if (cleanupThrows) {
+                            throw new Error('simulated cleanup failure');
+                        }
+                    },
+                };
+            },
+        };
+
+        const tracker = createEventTracker({
+            stagingDir,
+            onTerminal: (type, payload) => {
+                const snapshot = {
+                    activeJobId: manager.getWorkerStatus().activeJobId,
+                    activeCacheKeysSize: activeCacheKeys.size,
+                    cleanupCallsAtTerminal: cleanupCalls,
+                    statusAtTerminal: manager.getJobStatus(payload.jobId),
+                };
+                events.push({ type, payload, snapshot });
+                return snapshot;
+            },
+        });
+
+        manager = new StemJobManager({
+            modelManager,
+            cacheManager,
+            sourceResolver,
+            cacheDir: workDir,
+            jobTimeoutMs,
+            forkFn: () => createStubWorker(workerBehavior),
+            logger: { warn: (...args) => warnings.push(args.join(' ')) },
+            onEvent: tracker.onEvent,
+        });
+
+        return { manager, tracker, events, warnings, unmarkCalls, getCleanupCalls: () => cleanupCalls };
+    };
+
+    try {
+        // 1. Delayed cleanup on normal completion
+        const normal = makeFixture({ cleanupDelayMs: 40 });
+        try {
+            const s = await normal.manager.startJob({ trackId: 't_normal', modelId: 'm1' });
+            const out = await waitForJobEvent(normal.tracker, s.jobId, 5000);
+            assert.equal(out.type, 'complete');
+            assert.equal(out.stagingCleanupOk, true);
+            assert.equal(out.cleanupCallsAtTerminal, 1);
+            assert.equal(out.activeCacheKeysSize, 0);
+            assert.equal(out.activeJobId, null);
+            assert.deepEqual(out.stagingLeftoversAtTerminal, []);
+            assert.equal(normal.unmarkCalls.length, 1);
+            assert.equal(normal.tracker.terminalCounts.get(s.jobId), 1);
+        } finally {
+            await normal.manager.shutdown();
+        }
+
+        // 2. Cache-hit-after-staging still awaits cleanup before emitting complete
+        const hit = makeFixture({ cacheHit: true, cleanupDelayMs: 40 });
+        try {
+            const s = await hit.manager.startJob({ trackId: 't_hit', modelId: 'm1' });
+            const out = await waitForJobEvent(hit.tracker, s.jobId, 5000);
+            assert.equal(out.type, 'complete');
+            assert.equal(out.cached, true);
+            assert.equal(out.stagingCleanupOk, true);
+            assert.equal(out.cleanupCallsAtTerminal, 1);
+            assert.deepEqual(out.stagingLeftoversAtTerminal, []);
+            assert.equal(hit.tracker.terminalCounts.get(s.jobId), 1);
+        } finally {
+            await hit.manager.shutdown();
+        }
+
+        // 3. Cancel-during-staging awaits cleanup before emitting cancelled
+        const cancelStage = makeFixture({ cancelDuringStaging: true, cleanupDelayMs: 40 });
+        try {
+            const s = await cancelStage.manager.startJob({ trackId: 't_cancel_stage', modelId: 'm1' });
+            const out = await waitForJobEvent(cancelStage.tracker, s.jobId, 5000);
+            assert.equal(out.type, 'cancelled');
+            assert.equal(out.stagingCleanupOk, true);
+            assert.equal(out.cleanupCallsAtTerminal, 1);
+            assert.deepEqual(out.stagingLeftoversAtTerminal, []);
+            assert.equal(out.activeJobId, null);
+            assert.equal(cancelStage.tracker.terminalCounts.get(s.jobId), 1);
+        } finally {
+            await cancelStage.manager.shutdown();
+        }
+
+        // 4. Timeout awaits cleanup and unmarkActive before emitting JOB_TIMEOUT
+        const timeout = makeFixture({
+            cleanupDelayMs: 40,
+            jobTimeoutMs: 60,
+            workerBehavior: {
+                onStart: () => {},
+                onCancel: (em, msg) => setImmediate(() => em.emit('message', { type: 'cancelled', jobId: msg.jobId })),
+            },
+        });
+        try {
+            const s = await timeout.manager.startJob({ trackId: 't_timeout', modelId: 'm1' });
+            const out = await waitForJobEvent(timeout.tracker, s.jobId, 5000);
+            assert.equal(out.type, 'error');
+            assert.equal(out.code, 'JOB_TIMEOUT');
+            assert.equal(out.stagingCleanupOk, true);
+            assert.equal(out.cleanupCallsAtTerminal, 1);
+            assert.equal(out.activeCacheKeysSize, 0);
+            assert.deepEqual(out.stagingLeftoversAtTerminal, []);
+            assert.equal(timeout.tracker.terminalCounts.get(s.jobId), 1);
+        } finally {
+            await timeout.manager.shutdown();
+        }
+
+        // 5. Throwing cleanup preserves original terminal outcome, logs once, records stagingCleanupOk=false, and double-emit is blocked
+        const throwing = makeFixture({ cleanupDelayMs: 25, cleanupThrows: true });
+        try {
+            const s = await throwing.manager.startJob({ trackId: 't_throw', modelId: 'm1' });
+            const out = await waitForJobEvent(throwing.tracker, s.jobId, 5000);
+            assert.equal(out.type, 'complete');
+            assert.equal(out.stagingCleanupOk, false);
+            assert.equal(out.statusAtTerminal.stagingCleanupOk, false);
+            assert.equal(out.cleanupCallsAtTerminal, 1);
+            assert.equal(out.activeCacheKeysSize, 0);
+            assert.deepEqual(out.stagingLeftoversAtTerminal, []);
+            assert.equal(throwing.warnings.length, 1);
+            assert.match(throwing.warnings[0], /staging cleanup failed/);
+            const secondEmit = throwing.manager._finishCancelled({ jobId: s.jobId, trackId: 't_throw', modelId: 'm1' });
+            assert.equal(secondEmit, false);
+            assert.equal(throwing.tracker.terminalCounts.get(s.jobId), 1);
+        } finally {
+            await throwing.manager.shutdown();
+        }
+    } finally {
         fs.rmSync(workDir, { recursive: true, force: true });
     }
 });

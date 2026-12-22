@@ -23,8 +23,10 @@ const {
     computeCompositeCacheKey,
     purgeIncompletePartFiles,
     StemCacheManager,
+    attachWorkerPort,
     parseWav,
 } = require('../src/server/stem-worker');
+const afterPack = require('../src/main/afterPack');
 const {
     STEM_IPC_CHANNELS,
     validateTrackId,
@@ -187,7 +189,7 @@ test('ModelManager: UVR-MDX-NET-Voc_FT download is BLOCKED and manifest validate
     const ia32Mgr = new ModelManager({ platform: 'win32', arch: 'ia32', cpuCount: 4 });
     const ia32Caps = ia32Mgr.getCapabilities();
     assert.equal(ia32Caps.supported, false);
-    assert.equal(ia32Caps.reason, '64-bit OS required');
+    assert.equal(ia32Caps.reason, 'Requires 64-bit Windows (x64/ARM64), Apple Silicon, or Linux x64');
 
     assert.equal(isDownloadAllowed({ id: 'x', status: 'READY', license: 'NOT_VERIFIED' }).allowed, false);
 });
@@ -422,7 +424,7 @@ test('eclipse-stem:// protocol: traversal, .part, manifest, and symlink escape g
             sourceFingerprint: 'fp_sec',
             modelArtifactId: 'uvr-mdx-net-voc-ft',
             modelVersion: '1.0.0',
-            vocalsBuffer: createValidWavBuffer({ pcmData: Buffer.from('vocals') }),
+            vocalsBuffer: createValidWavBuffer({ pcmData: Buffer.from('vocals12') }),
             instrumentalBuffer: createValidWavBuffer({ pcmData: Buffer.from('inst') }),
         });
 
@@ -475,7 +477,9 @@ test('eclipse-stem:// protocol: traversal, .part, manifest, and symlink escape g
 test('StemCacheManager: atomic commit, manifest size accounting, reconcileIndex, active protection, and allowlist guards', async () => {
     const cacheRoot = makeTempDir('eclipse-stem-lru-');
     try {
-        const cache = new StemCacheManager({ cacheRoot, maxCacheBytes: 25 });
+        // Commit key1 while cache budget fits it, then mark active and tighten budget to 25 bytes
+        // so overwrite, LRU eviction, deleteByTrackId, and deleteAll are all verified
+        const cache = new StemCacheManager({ cacheRoot, maxCacheBytes: 1024 * 1024 });
         const key1 = computeCompositeCacheKey({
             canonicalTrackId: 't1',
             sourceFingerprint: 'f1',
@@ -491,8 +495,7 @@ test('StemCacheManager: atomic commit, manifest size accounting, reconcileIndex,
         const wav1 = createValidWavBuffer({ pcmData: Buffer.alloc(16, 1) });
         const wav2 = createValidWavBuffer({ pcmData: Buffer.alloc(16, 2) });
 
-        // Mark key1 active so it is protected from LRU eviction, deleteByTrackId, and deleteAll
-        cache.markActive(key1);
+        // Commit key1 first, then mark it active so overwrite, LRU eviction, deleteByTrackId, and deleteAll are blocked
         const manifest1 = cache.commitStems({
             cacheKey: key1,
             canonicalTrackId: 't1',
@@ -503,6 +506,18 @@ test('StemCacheManager: atomic commit, manifest size accounting, reconcileIndex,
             vocalsBuffer: wav1,
             instrumentalBuffer: wav1,
         });
+        cache.markActive(key1);
+        cache.maxCacheBytes = 25;
+        assert.throws(() => cache.commitStems({
+            cacheKey: key1,
+            canonicalTrackId: 't1',
+            sourceFingerprint: 'f1',
+            modelArtifactId: 'm1',
+            modelVersion: '1.0.0',
+            executionProvider: 'cpu',
+            vocalsBuffer: wav1,
+            instrumentalBuffer: wav1,
+        }), { code: 'CACHE_ENTRY_ACTIVE' });
 
         // Atomic commit leaves no .tmp-* staging dirs
         assert.deepEqual(
@@ -871,8 +886,12 @@ test('RIFF/WAVE parser: accepts non-44-byte headers & chunk alignment, rejects m
     assert.deepEqual(parsed.chunks.map((c) => c.id), ['fmt ', 'JUNK', 'data']);
 
     assert.throws(() => parseWav(Buffer.from('NOT_RIFF_1234')), /RIFF/);
-    assert.throws(() => parseWav(non44Wav.subarray(0, 10)), /truncated/);
-    assert.throws(() => parseWav(non44Wav.subarray(0, non44Wav.length - 4)), /truncated/);
+    assert.throws(() => parseWav(non44Wav.subarray(0, 10)), /truncated/i);
+    assert.throws(() => parseWav(non44Wav.subarray(0, non44Wav.length - 4)), /truncated/i);
+    assert.throws(
+        () => parseWav(createValidWavBuffer({ pcmData: Buffer.from('vocals') })),
+        /blockAlign/i
+    );
 
     const cacheRoot = makeTempDir('eclipse-wav-reject-');
     try {
@@ -890,11 +909,367 @@ test('RIFF/WAVE parser: accepts non-44-byte headers & chunk alignment, rejects m
                 sourceFingerprint: 'fp',
                 modelArtifactId: 'm1',
                 modelVersion: '1.0.0',
-                vocalsBuffer: Buffer.from('corrupt-wav'),
+                vocalsBuffer: Buffer.from('corrupt-wav-data'),
                 instrumentalBuffer: non44Wav,
             });
         }, /RIFF/);
     } finally {
         fs.rmSync(cacheRoot, { recursive: true, force: true });
+    }
+});
+
+test('P0 #2: server.js resolveContainedRegularFile runs lstat symlink check before realpath', async () => {
+    const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'server.js'), 'utf8');
+    const startIdx = serverSrc.indexOf('async function resolveContainedRegularFile(');
+    assert.ok(startIdx >= 0, 'resolveContainedRegularFile must exist in server.js');
+    const endIdx = serverSrc.indexOf('\n}\n', startIdx);
+    assert.ok(endIdx > startIdx, 'Could not slice resolveContainedRegularFile');
+    const fnSrc = serverSrc.slice(startIdx, endIdx + 2);
+
+    const callOrder = [];
+    const wrappedFs = {
+        promises: {
+            realpath: async (p) => {
+                callOrder.push(['realpath', p]);
+                return fs.promises.realpath(p);
+            },
+            lstat: async (p) => {
+                callOrder.push(['lstat', p]);
+                return fs.promises.lstat(p);
+            },
+            stat: async (p) => fs.promises.stat(p),
+        },
+    };
+    const sandbox = { fs: wrappedFs, path };
+    const resolveContainedRegularFile = vm.runInNewContext(`(${fnSrc})`, sandbox);
+
+    const rootDir = makeTempDir('eclipse-p02-root-');
+    try {
+        const realFile = path.join(rootDir, 'track.wav');
+        fs.writeFileSync(realFile, 'audio');
+        const resolved = await resolveContainedRegularFile(realFile, rootDir);
+        assert.equal(resolved, await fs.promises.realpath(realFile));
+
+        const lstatIdx = callOrder.findIndex(([op, p]) => op === 'lstat' && p === path.resolve(realFile));
+        const realIdx = callOrder.findIndex(([op, p]) => op === 'realpath' && p === path.resolve(realFile));
+        assert.ok(lstatIdx >= 0 && realIdx > lstatIdx, 'lstat must run on candidate before realpath');
+
+        const linkInside = path.join(rootDir, 'link.wav');
+        const subDir = path.join(rootDir, 'sub');
+        fs.mkdirSync(subDir);
+        const linkDir = path.join(rootDir, 'sublink');
+        try {
+            fs.symlinkSync(realFile, linkInside);
+            callOrder.length = 0;
+            const resFileLink = await resolveContainedRegularFile(linkInside, rootDir);
+            assert.equal(resFileLink, null);
+            assert.equal(
+                callOrder.some(([op, p]) => op === 'realpath' && p === path.resolve(linkInside)),
+                false,
+                'realpath must not be called on symlinked candidate'
+            );
+
+            fs.symlinkSync(subDir, linkDir, 'dir');
+            const subFile = path.join(subDir, 'nested.wav');
+            fs.writeFileSync(subFile, 'nested');
+            const resDirLink = await resolveContainedRegularFile(path.join(linkDir, 'nested.wav'), rootDir);
+            assert.equal(resDirLink, null);
+        } catch (err) {
+            if (err.code !== 'EPERM') throw err;
+        }
+    } finally {
+        fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+});
+
+test('P0 #3: separation:set-active-mode rejects cacheKey missing from index or belonging to another track', async () => {
+    const modelsDir = makeTempDir('eclipse-p03-models-');
+    const cacheRoot = makeTempDir('eclipse-p03-cache-');
+    try {
+        const modelManager = new ModelManager({ modelsDir, platform: 'linux', arch: 'x64', cpuCount: 4 });
+        const cacheManager = new StemCacheManager({ cacheRoot });
+        const ipcMain = createMockIpcMain();
+        const protocol = createMockProtocol();
+        const reg = registerStemIpc({ ipcMain, protocol, modelManager, cacheManager });
+
+        const keyA = computeCompositeCacheKey({
+            canonicalTrackId: 'track_a',
+            sourceFingerprint: 'fp_a',
+            modelArtifactId: 'm1',
+            modelVersion: '1.0.0',
+        });
+        const wav = createValidWavBuffer({ pcmData: Buffer.alloc(16, 4) });
+        cacheManager.commitStems({
+            cacheKey: keyA,
+            canonicalTrackId: 'track_a',
+            sourceFingerprint: 'fp_a',
+            modelArtifactId: 'm1',
+            modelVersion: '1.0.0',
+            vocalsBuffer: wav,
+            instrumentalBuffer: wav,
+        });
+
+        await assert.rejects(
+            () => ipcMain.invoke('separation:set-active-mode', {
+                trackId: 'track_b',
+                mode: 'vocals',
+                cacheKey: keyA,
+            }),
+            /does not belong to track/i
+        );
+        assert.equal(cacheManager.activeCacheKeys.has(keyA), false);
+
+        const missingKey = 'a'.repeat(64);
+        await assert.rejects(
+            () => ipcMain.invoke('separation:set-active-mode', {
+                trackId: 'track_a',
+                mode: 'vocals',
+                cacheKey: missingKey,
+            }),
+            /not found|does not belong to track/i
+        );
+        assert.equal(cacheManager.activeCacheKeys.has(missingKey), false);
+
+        const ok = await ipcMain.invoke('separation:set-active-mode', {
+            trackId: 'track_a',
+            mode: 'vocals',
+            cacheKey: keyA,
+        });
+        assert.equal(ok.ok, true);
+        assert.equal(ok.cacheKey, keyA);
+        assert.equal(cacheManager.activeCacheKeys.has(keyA), true);
+
+        reg.clearAllActivePins();
+        assert.equal(cacheManager.activeCacheKeys.has(keyA), false);
+        reg.dispose();
+    } finally {
+        fs.rmSync(modelsDir, { recursive: true, force: true });
+        fs.rmSync(cacheRoot, { recursive: true, force: true });
+    }
+});
+
+test('P0 #4 & P0 #5: attachWorkerPort returns WORKER_BUSY on concurrent start and skipIndexUpdate defers index.json to Main', async () => {
+    const cacheRoot = makeTempDir('eclipse-p04-cache-');
+    const workDir = makeTempDir('eclipse-p04-input-');
+    try {
+        const inputPath = path.join(workDir, 'input.wav');
+        const wav = createValidWavBuffer({ pcmData: Buffer.alloc(32, 7) });
+        fs.writeFileSync(inputPath, wav);
+
+        const messages = [];
+        const listeners = new Set();
+        const port = {
+            on(ev, fn) { if (ev === 'message') listeners.add(fn); },
+            off(ev, fn) { if (ev === 'message') listeners.delete(fn); },
+            postMessage(payload) { messages.push(payload); },
+        };
+        const dispatch = (data) => {
+            for (const fn of [...listeners]) fn(data);
+        };
+
+        let releaseJob1;
+        let job1Started;
+        const startedPromise = new Promise((resolve) => { job1Started = resolve; });
+        const blockPromise = new Promise((resolve) => { releaseJob1 = resolve; });
+
+        const attached = attachWorkerPort(port, {
+            inferFn: async () => {
+                job1Started();
+                await blockPromise;
+                return {
+                    sampleRate: 44100,
+                    channels: 2,
+                    durationSec: 1.5,
+                    vocalsBuffer: wav,
+                    instrumentalBuffer: wav,
+                    activeProvider: 'cpu',
+                };
+            },
+        });
+
+        dispatch({ type: 'init', cacheDir: cacheRoot, skipIndexUpdate: true });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(messages[0].type, 'ready');
+
+        const job1 = {
+            type: 'start',
+            jobId: 'job-1',
+            trackId: 'trk_1',
+            inputPath,
+            sourceFingerprint: 'fp_1',
+            modelArtifactId: 'm1',
+            modelVersion: '1.0.0',
+        };
+        dispatch(job1);
+        await startedPromise;
+
+        // Duplicate jobId and concurrent second job while job-1 is running
+        dispatch({ ...job1 });
+        dispatch({
+            ...job1,
+            jobId: 'job-2',
+            trackId: 'trk_2',
+        });
+        await new Promise((r) => setImmediate(r));
+
+        const dupErr = messages.find((m) => m.type === 'error' && m.code === 'DUPLICATE_JOB_ID');
+        const busyErr = messages.find((m) => m.type === 'error' && m.code === 'WORKER_BUSY' && m.jobId === 'job-2');
+        assert.ok(dupErr, 'Expected DUPLICATE_JOB_ID for duplicate active job');
+        assert.ok(busyErr, 'Expected WORKER_BUSY for concurrent start');
+
+        releaseJob1();
+        await new Promise((resolve) => {
+            const tick = () => {
+                if (messages.some((m) => m.type === 'complete' && m.jobId === 'job-1')) resolve();
+                else setTimeout(tick, 5);
+            };
+            tick();
+        });
+
+        const completeMsg = messages.find((m) => m.type === 'complete' && m.jobId === 'job-1');
+        assert.ok(completeMsg);
+        assert.ok(completeMsg.entrySizeBytes > 0);
+        assert.equal(completeMsg.entrySizeBytes, completeMsg.manifest.sizeBytes.total);
+
+        // P0 #5: worker committed files on disk without mutating index.json
+        const mainCache = new StemCacheManager({ cacheRoot });
+        assert.equal(
+            mainCache.readIndex()[completeMsg.cacheKey],
+            undefined,
+            'skipIndexUpdate: true must leave index.json untouched on worker commit'
+        );
+        assert.equal(fs.existsSync(path.join(cacheRoot, completeMsg.cacheKey, 'manifest.json')), true);
+
+        mainCache.recordCommittedEntry(completeMsg.manifest, completeMsg.entrySizeBytes);
+        const recorded = mainCache.readIndex()[completeMsg.cacheKey];
+        assert.ok(recorded, 'recordCommittedEntry must add worker-committed entry to index.json');
+        assert.equal(recorded.sizeBytes, completeMsg.entrySizeBytes);
+        assert.equal(recorded.canonicalTrackId, 'trk_1');
+
+        dispatch({ type: 'shutdown' });
+        await new Promise((r) => setImmediate(r));
+        attached.detach();
+    } finally {
+        fs.rmSync(cacheRoot, { recursive: true, force: true });
+        fs.rmSync(workDir, { recursive: true, force: true });
+    }
+});
+
+test('P0 #6: BYOM validateOrtTensorMetadata rejects rank-2, float16, and wrong dimF/dimT', async () => {
+    const modelsDir = makeTempDir('eclipse-p06-models-');
+    const sourceDir = makeTempDir('eclipse-p06-src-');
+    try {
+        const sourcePath = path.join(sourceDir, 'candidate.onnx');
+        fs.writeFileSync(sourcePath, Buffer.from('onnx-bytes-fixture'));
+        const spec = {
+            nFft: 256,
+            hopLength: 64,
+            dimF: 128,
+            dimT: 64,
+            sampleRate: 44100,
+            compensate: 1.0,
+            overlap: 0.25,
+            inputName: 'input',
+            outputName: 'output',
+            primaryStem: 'vocals',
+        };
+
+        const runImport = async (inputMeta, outputMeta) => {
+            const mgr = new ModelManager({
+                modelsDir,
+                platform: 'linux',
+                arch: 'x64',
+                cpuCount: 4,
+                ortLoader: () => ({
+                    InferenceSession: {
+                        create: async () => ({
+                            inputNames: ['input'],
+                            outputNames: ['output'],
+                            inputMetadata: { input: inputMeta },
+                            outputMetadata: { output: outputMeta },
+                            release: async () => {},
+                        }),
+                    },
+                    Tensor: function Tensor() {},
+                }),
+            });
+            return mgr.inspectAndImportUserModel(sourcePath, { acknowledgedLicense: true, spec });
+        };
+
+        const validMeta = { isTensor: true, type: 'float32', shape: ['batch', 4, 128, 64] };
+
+        const rank2 = await runImport({ isTensor: true, type: 'float32', shape: [1, 4] }, validMeta);
+        assert.equal(rank2.ok, false);
+        assert.equal(rank2.code, 'INPUT_RANK_MISMATCH');
+
+        const fp16 = await runImport({ isTensor: true, type: 'float16', shape: [1, 4, 128, 64] }, validMeta);
+        assert.equal(fp16.ok, false);
+        assert.equal(fp16.code, 'INPUT_DTYPE_MISMATCH');
+
+        const badDimF = await runImport({ isTensor: true, type: 'float32', shape: [1, 4, 64, 64] }, validMeta);
+        assert.equal(badDimF.ok, false);
+        assert.equal(badDimF.code, 'INPUT_SHAPE_MISMATCH');
+
+        const badOutDimT = await runImport(validMeta, { isTensor: true, type: 'float32', shape: [1, 4, 128, 32] });
+        assert.equal(badOutDimT.ok, false);
+        assert.equal(badOutDimT.code, 'OUTPUT_SHAPE_MISMATCH');
+
+        assert.deepEqual(
+            fs.existsSync(modelsDir) ? fs.readdirSync(modelsDir) : [],
+            [],
+            'Rejected imports must leave no orphan .onnx or .part files'
+        );
+
+        const ok = await runImport(validMeta, validMeta);
+        assert.equal(ok.ok, true);
+    } finally {
+        fs.rmSync(modelsDir, { recursive: true, force: true });
+        fs.rmSync(sourceDir, { recursive: true, force: true });
+    }
+});
+
+test('afterPack pruneOnnxRuntimeBinaries keeps only target platform/arch and removes unsupported bin/napi-v6', async () => {
+    const populateTree = (resourcesDir) => {
+        const napiDir = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6');
+        for (const rel of ['win32/x64', 'win32/arm64', 'darwin/x64', 'darwin/arm64', 'linux/x64', 'linux/arm64']) {
+            const dir = path.join(napiDir, rel);
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(path.join(dir, 'ort.node'), 'stub');
+        }
+        return napiDir;
+    };
+
+    const tempRoot = makeTempDir('eclipse-afterpack-');
+    try {
+        // win32/x64 keeps only win32/x64
+        const winX64Out = path.join(tempRoot, 'win-x64');
+        const winX64Napi = populateTree(path.join(winX64Out, 'resources'));
+        await afterPack({ electronPlatformName: 'win32', arch: 1, appOutDir: winX64Out, packager: { appInfo: { productFilename: 'Eclipse' } } });
+        assert.equal(fs.existsSync(path.join(winX64Napi, 'win32', 'x64', 'ort.node')), true);
+        assert.equal(fs.existsSync(path.join(winX64Napi, 'win32', 'arm64')), false);
+        assert.equal(fs.existsSync(path.join(winX64Napi, 'darwin')), false);
+        assert.equal(fs.existsSync(path.join(winX64Napi, 'linux')), false);
+
+        // win32/ia32 deletes entire bin/napi-v6
+        const winIa32Out = path.join(tempRoot, 'win-ia32');
+        const winIa32Napi = populateTree(path.join(winIa32Out, 'resources'));
+        await afterPack({ electronPlatformName: 'win32', arch: 0, appOutDir: winIa32Out, packager: { appInfo: { productFilename: 'Eclipse' } } });
+        assert.equal(fs.existsSync(winIa32Napi), false);
+
+        // darwin/arm64 keeps only darwin/arm64 inside .app/Contents/Resources
+        const macArmOut = path.join(tempRoot, 'darwin-arm64');
+        const macArmNapi = populateTree(path.join(macArmOut, 'Eclipse.app', 'Contents', 'Resources'));
+        await afterPack({ electronPlatformName: 'darwin', arch: 3, appOutDir: macArmOut, packager: { appInfo: { productFilename: 'Eclipse' } } });
+        assert.equal(fs.existsSync(path.join(macArmNapi, 'darwin', 'arm64', 'ort.node')), true);
+        assert.equal(fs.existsSync(path.join(macArmNapi, 'darwin', 'x64')), false);
+        assert.equal(fs.existsSync(path.join(macArmNapi, 'win32')), false);
+
+        // darwin/x64 deletes entire bin/napi-v6
+        const macX64Out = path.join(tempRoot, 'darwin-x64');
+        const macX64Napi = populateTree(path.join(macX64Out, 'Eclipse.app', 'Contents', 'Resources'));
+        await afterPack({ electronPlatformName: 'darwin', arch: 1, appOutDir: macX64Out, packager: { appInfo: { productFilename: 'Eclipse' } } });
+        assert.equal(fs.existsSync(macX64Napi), false);
+    } finally {
+        fs.rmSync(tempRoot, { recursive: true, force: true });
     }
 });
