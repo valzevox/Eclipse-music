@@ -8,7 +8,10 @@ const fs = require('node:fs');
 const MAX_FFT_PLAN_CACHE = 16;
 const MIN_MDX_NFFT = 16;
 const MAX_MDX_COMPENSATE = 4;
+const MAX_MDX_OVERLAP = 0.9;
 const MAX_WAV_CHANNELS = 16;
+const MAX_RIFF_SIZE = 0xffffffff;
+const VALID_PRIMARY_STEMS = new Set(['vocals', 'instrumental']);
 const COLA_EPSILON = 1e-8;
 const fftPlanCache = new Map();
 
@@ -62,11 +65,13 @@ function toBuffer(input) {
 }
 
 /**
- * Decode a RIFF/WAVE canonical PCM (fmt=1: 8/16/24/32-bit) or IEEE float (fmt=3: 32-bit)
- * buffer or file path into normalized [-1, 1] Float32Array channels.
+ * Strictly parse and validate a RIFF/WAVE header (PCM fmt=1: 8/16/24/32-bit, IEEE float fmt=3: 32-bit).
+ * Rejects duplicate fmt/data chunks, invalid blockAlign, and zero-length data chunks.
  */
-function readWavPcm(input) {
-  const buf = toBuffer(input);
+function parseWavHeader(buf) {
+  if (!Buffer.isBuffer(buf)) {
+    throw new Error('WAV input must be a Buffer');
+  }
   if (buf.length < 12) {
     throw new Error(`Invalid or truncated WAV data: expected at least 12 bytes, got ${buf.length}`);
   }
@@ -88,6 +93,7 @@ function readWavPcm(input) {
   let offset = 12;
   let fmt = null;
   let dataChunk = null;
+  const chunks = [];
 
   while (offset < riffEnd) {
     if (offset + 8 > riffEnd || offset + 8 > buf.length) {
@@ -103,13 +109,19 @@ function readWavPcm(input) {
       );
     }
 
+    chunks.push({ id: chunkId, offset: dataStart, size: chunkSize });
+
     if (chunkId === 'fmt ') {
+      if (fmt !== null) {
+        throw new Error('Malformed WAV file: duplicate fmt chunk');
+      }
       if (chunkSize < 16) {
         throw new Error(`Invalid WAV fmt chunk size: expected at least 16 bytes, got ${chunkSize}`);
       }
       const audioFormat = buf.readUInt16LE(dataStart);
       const channels = buf.readUInt16LE(dataStart + 2);
       const sampleRate = buf.readUInt32LE(dataStart + 4);
+      const byteRate = buf.readUInt32LE(dataStart + 8);
       const blockAlign = buf.readUInt16LE(dataStart + 12);
       const bitsPerSample = buf.readUInt16LE(dataStart + 14);
 
@@ -130,10 +142,10 @@ function readWavPcm(input) {
       }
       const bytesPerSample = bitsPerSample / 8;
       const expectedBlockAlign = channels * bytesPerSample;
-      if (blockAlign !== expectedBlockAlign) {
+      if (blockAlign < 1 || blockAlign !== expectedBlockAlign) {
         throw new Error(`Invalid WAV blockAlign: got ${blockAlign}, expected ${expectedBlockAlign}`);
       }
-      fmt = { audioFormat, channels, sampleRate, blockAlign, bitsPerSample, bytesPerSample };
+      fmt = { audioFormat, channels, sampleRate, byteRate, blockAlign, bitsPerSample, bytesPerSample };
     } else if (chunkId === 'data') {
       if (dataChunk !== null) {
         throw new Error('Malformed WAV file: duplicate data chunk');
@@ -165,8 +177,27 @@ function readWavPcm(input) {
   }
 
   const numFrames = dataChunk.size / fmt.blockAlign;
+  return {
+    valid: true,
+    riffSize,
+    ...fmt,
+    dataOffset: dataChunk.offset,
+    dataSize: dataChunk.size,
+    numFrames,
+    chunks,
+  };
+}
+
+/**
+ * Decode a RIFF/WAVE canonical PCM (fmt=1: 8/16/24/32-bit) or IEEE float (fmt=3: 32-bit)
+ * buffer or file path into normalized [-1, 1] Float32Array channels.
+ */
+function readWavPcm(input) {
+  const buf = toBuffer(input);
+  const fmt = parseWavHeader(buf);
+  const numFrames = fmt.numFrames;
   const channelData = Array.from({ length: fmt.channels }, () => new Float32Array(numFrames));
-  let pos = dataChunk.offset;
+  let pos = fmt.dataOffset;
 
   if (fmt.audioFormat === 1 && fmt.bitsPerSample === 8) {
     for (let i = 0; i < numFrames; i += 1) {
@@ -242,6 +273,12 @@ function encodeWavPcm16(channelData, sampleRate) {
   const blockAlign = channels * 2;
   const byteRate = sampleRate * blockAlign;
   const dataSize = numFrames * blockAlign;
+  if (!Number.isSafeInteger(byteRate) || byteRate > MAX_RIFF_SIZE) {
+    throw new Error(`WAV byteRate exceeds 32-bit RIFF limit (byteRate=${byteRate})`);
+  }
+  if (!Number.isSafeInteger(dataSize) || !Number.isSafeInteger(36 + dataSize) || (36 + dataSize) > MAX_RIFF_SIZE) {
+    throw new Error(`WAV data exceeds RIFF 4 GiB limit (riffSize=${36 + dataSize})`);
+  }
   const out = Buffer.alloc(44 + dataSize);
 
   out.write('RIFF', 0, 4, 'ascii');
@@ -643,6 +680,7 @@ function validateMdxSpec(spec) {
     inputName,
     outputName,
     sampleRate,
+    primaryStem,
   } = spec;
 
   if (!Number.isInteger(nFft) || nFft < MIN_MDX_NFFT || (nFft % 2) !== 0) {
@@ -657,14 +695,14 @@ function validateMdxSpec(spec) {
   if (!Number.isInteger(dimF) || dimF < 1 || dimF > numBins) {
     throw new Error(`MDX spec requires integer dimF in [1, ${numBins}] for nFft=${nFft}, got ${dimF}`);
   }
-  if (!Number.isInteger(dimT) || dimT < 1) {
-    throw new Error(`MDX spec requires integer dimT >= 1, got ${dimT}`);
+  if (!Number.isInteger(dimT) || dimT < 2) {
+    throw new Error(`MDX spec requires integer dimT >= 2, got ${dimT}`);
   }
   if (typeof compensate !== 'number' || !Number.isFinite(compensate) || compensate <= 0 || compensate > MAX_MDX_COMPENSATE) {
     throw new Error(`MDX spec requires finite compensate in (0, ${MAX_MDX_COMPENSATE}], got ${compensate}`);
   }
-  if (typeof overlap !== 'number' || !Number.isFinite(overlap) || overlap < 0 || overlap >= 1) {
-    throw new Error(`MDX spec requires finite overlap in [0, 1), got ${overlap}`);
+  if (typeof overlap !== 'number' || !Number.isFinite(overlap) || overlap < 0 || overlap > MAX_MDX_OVERLAP) {
+    throw new Error(`MDX spec requires finite overlap in [0, ${MAX_MDX_OVERLAP}], got ${overlap}`);
   }
   if (typeof inputName !== 'string' || inputName.trim().length === 0) {
     throw new Error('MDX spec requires non-empty string inputName');
@@ -675,8 +713,11 @@ function validateMdxSpec(spec) {
   if (!Number.isInteger(sampleRate) || sampleRate < 1) {
     throw new Error(`MDX spec requires positive integer sampleRate, got ${sampleRate}`);
   }
+  if (primaryStem !== undefined && !VALID_PRIMARY_STEMS.has(primaryStem)) {
+    throw new Error(`MDX spec primaryStem must be "vocals" or "instrumental", got ${String(primaryStem)}`);
+  }
 
-  return Object.freeze({
+  const normalized = {
     nFft,
     hopLength,
     dimF,
@@ -687,7 +728,11 @@ function validateMdxSpec(spec) {
     outputName: outputName.trim(),
     sampleRate,
     numBins,
-  });
+  };
+  if (primaryStem !== undefined) {
+    normalized.primaryStem = primaryStem;
+  }
+  return Object.freeze(normalized);
 }
 
 function buildChunkWindow(chunkSamples, overlap) {
@@ -789,26 +834,22 @@ async function runMdxChunkedInference({ channelData, sampleRate, spec, runChunk,
     throw new Error(`MDX chunk size (dimT - 1) * hopLength must be >= 1; got dimT=${dimT}, hopLength=${hopLength}`);
   }
 
-  const mixL = new Float32Array(originalLength);
-  const mixR = new Float32Array(originalLength);
   const srcL = channelData[0];
   const srcR = channelData.length === 2 ? channelData[1] : channelData[0];
-  for (let i = 0; i < originalLength; i += 1) {
-    mixL[i] = Number.isFinite(srcL[i]) ? srcL[i] : 0;
-    mixR[i] = Number.isFinite(srcR[i]) ? srcR[i] : 0;
-  }
-
   const step = Math.max(1, Math.floor((1 - overlap) * chunkSamples));
   const padLeft = overlap > 0 ? Math.floor(chunkSamples / 2) : 0;
   const minWorkLen = originalLength + 2 * padLeft;
   const workLen = minWorkLen < chunkSamples ? chunkSamples : minWorkLen;
 
+  // Populate paddedL/paddedR directly from caller buffers without holding a duplicate full-length mix copy
   const paddedL = new Float32Array(workLen);
   const paddedR = new Float32Array(workLen);
   for (let i = 0; i < workLen; i += 1) {
     const rIdx = reflectIndex(i - padLeft, originalLength);
-    paddedL[i] = mixL[rIdx];
-    paddedR[i] = mixR[rIdx];
+    const lSample = srcL[rIdx];
+    const rSample = srcR[rIdx];
+    paddedL[i] = Number.isFinite(lSample) ? lSample : 0;
+    paddedR[i] = Number.isFinite(rSample) ? rSample : 0;
   }
 
   const chunkStarts = computeChunkStarts(workLen, chunkSamples, step);
@@ -903,8 +944,8 @@ async function runMdxChunkedInference({ channelData, sampleRate, spec, runChunk,
     const w = weightSum[pIdx];
     const rawPL = w > COLA_EPSILON && Number.isFinite(outAccL[pIdx]) ? outAccL[pIdx] / w : 0;
     const rawPR = w > COLA_EPSILON && Number.isFinite(outAccR[pIdx]) ? outAccR[pIdx] / w : 0;
-    secondaryL[i] = clampFinite(mixL[i] - compensate * rawPL, -1, 1);
-    secondaryR[i] = clampFinite(mixR[i] - compensate * rawPR, -1, 1);
+    secondaryL[i] = clampFinite(paddedL[pIdx] - compensate * rawPL, -1, 1);
+    secondaryR[i] = clampFinite(paddedR[pIdx] - compensate * rawPR, -1, 1);
     primaryL[i] = clampFinite(rawPL, -1, 1);
     primaryR[i] = clampFinite(rawPR, -1, 1);
   }
@@ -920,6 +961,7 @@ async function runMdxChunkedInference({ channelData, sampleRate, spec, runChunk,
 }
 
 module.exports = {
+  parseWavHeader,
   readWavPcm,
   encodeWavPcm16,
   createHannWindow,

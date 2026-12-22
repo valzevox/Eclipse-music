@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {
+    parseWavHeader,
     readWavPcm,
     encodeWavPcm16,
     validateMdxSpec,
@@ -16,6 +17,8 @@ const DEFAULT_MAX_CACHE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 const SEPARATION_CONFIG_VERSION = '1.0.0';
 const CACHE_KEY_SCHEMA_VERSION = 'v2';
 const CACHE_KEY_RE = /^[a-f0-9]{64}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const UNSUPPORTED_PLATFORM_REASON = 'Requires 64-bit Windows (x64/ARM64), Apple Silicon, or Linux x64';
 const ALLOWED_FORMATS = new Set(['wav']);
 const TMP_PREFIX = '.tmp-';
 
@@ -140,7 +143,12 @@ function purgeIncompletePartFiles(cacheRoot) {
     }
 
     let removed = 0;
-    const entries = fs.readdirSync(cacheRoot, { withFileTypes: true });
+    let entries;
+    try {
+        entries = fs.readdirSync(cacheRoot, { withFileTypes: true });
+    } catch (_) {
+        return 0;
+    }
     for (const entry of entries) {
         if (entry.isSymbolicLink()) continue;
         const fullPath = path.join(cacheRoot, entry.name);
@@ -158,7 +166,12 @@ function purgeIncompletePartFiles(cacheRoot) {
                 continue;
             }
             if (!isPathContained(rootReal, dirReal)) continue;
-            const subEntries = fs.readdirSync(dirReal, { withFileTypes: true });
+            let subEntries;
+            try {
+                subEntries = fs.readdirSync(dirReal, { withFileTypes: true });
+            } catch (_) {
+                continue;
+            }
             for (const sub of subEntries) {
                 if (sub.isSymbolicLink()) continue;
                 if (sub.name.endsWith('.part') || sub.name.startsWith(TMP_PREFIX)) {
@@ -173,84 +186,11 @@ function purgeIncompletePartFiles(cacheRoot) {
 }
 
 /**
- * Parse and validate a RIFF/WAVE buffer, supporting non-44-byte headers and 2-byte chunk alignment.
+ * Strictly parse and validate a RIFF/WAVE buffer via mdx-stft's single-source validator.
  * @param {Buffer} buffer
- * @returns {{ valid: true, riffSize: number, audioFormat: number, channels: number, sampleRate: number, byteRate: number, blockAlign: number, bitsPerSample: number, dataOffset: number, dataSize: number, chunks: Array<{ id: string, offset: number, size: number }> }}
  */
 function parseWav(buffer) {
-    if (!Buffer.isBuffer(buffer)) {
-        throw new Error('WAV input must be a Buffer');
-    }
-    if (buffer.length < 12) {
-        throw new Error('WAV buffer truncated: shorter than 12-byte RIFF header');
-    }
-    if (buffer.toString('ascii', 0, 4) !== 'RIFF') {
-        throw new Error('Invalid WAV header: missing RIFF signature');
-    }
-    const riffSize = buffer.readUInt32LE(4);
-    if (riffSize < 4 || 8 + riffSize > buffer.length) {
-        throw new Error(`WAV buffer truncated: RIFF size ${riffSize} exceeds buffer length ${buffer.length}`);
-    }
-    if (buffer.toString('ascii', 8, 12) !== 'WAVE') {
-        throw new Error('Invalid WAV header: missing WAVE signature');
-    }
-
-    const riffEnd = 8 + riffSize;
-    let offset = 12;
-    let fmt = null;
-    let data = null;
-    const chunks = [];
-
-    while (offset < riffEnd) {
-        if (offset + 8 > riffEnd) {
-            throw new Error(`WAV truncated chunk header at offset ${offset}`);
-        }
-        const id = buffer.toString('ascii', offset, offset + 4);
-        const size = buffer.readUInt32LE(offset + 4);
-        const dataStart = offset + 8;
-        const dataEnd = dataStart + size;
-        if (dataEnd > riffEnd) {
-            throw new Error(`WAV truncated chunk "${id}" at offset ${offset}: size ${size} exceeds RIFF end ${riffEnd}`);
-        }
-
-        chunks.push({ id, offset: dataStart, size });
-
-        if (id === 'fmt ') {
-            if (size < 16) {
-                throw new Error(`WAV invalid "fmt " chunk size ${size}: expected >= 16`);
-            }
-            const audioFormat = buffer.readUInt16LE(dataStart);
-            const channels = buffer.readUInt16LE(dataStart + 2);
-            const sampleRate = buffer.readUInt32LE(dataStart + 4);
-            const byteRate = buffer.readUInt32LE(dataStart + 8);
-            const blockAlign = buffer.readUInt16LE(dataStart + 12);
-            const bitsPerSample = buffer.readUInt16LE(dataStart + 14);
-            if (channels < 1 || sampleRate < 1 || bitsPerSample < 8) {
-                throw new Error('WAV invalid "fmt " parameters');
-            }
-            fmt = { audioFormat, channels, sampleRate, byteRate, blockAlign, bitsPerSample };
-        } else if (id === 'data') {
-            data = { dataOffset: dataStart, dataSize: size };
-        }
-
-        // RIFF chunks are word-aligned (2-byte boundary)
-        offset = dataEnd + (size % 2);
-    }
-
-    if (!fmt) {
-        throw new Error('Invalid WAV: missing "fmt " chunk');
-    }
-    if (!data) {
-        throw new Error('Invalid WAV: missing "data" chunk');
-    }
-
-    return {
-        valid: true,
-        riffSize,
-        ...fmt,
-        ...data,
-        chunks,
-    };
+    return parseWavHeader(buffer);
 }
 
 function validateWavBuffer(buffer) {
@@ -294,8 +234,41 @@ function inspectEntryOnDisk(rootReal, cacheKey) {
         return null;
     }
     if (!manifest || typeof manifest !== 'object' || manifest.cacheKey !== cacheKey) return null;
+    if (manifest.schemaVersion !== 2) return null;
     const format = manifest.format;
     if (!ALLOWED_FORMATS.has(format)) return null;
+    const sepCfgVersion = manifest.separationConfigVersion === undefined
+        ? SEPARATION_CONFIG_VERSION
+        : manifest.separationConfigVersion;
+    if (
+        typeof manifest.canonicalTrackId !== 'string' || !manifest.canonicalTrackId.length
+        || typeof manifest.sourceFingerprint !== 'string' || !manifest.sourceFingerprint.length
+        || typeof manifest.modelArtifactId !== 'string' || !manifest.modelArtifactId.length
+        || typeof manifest.modelVersion !== 'string' || !manifest.modelVersion.length
+        || typeof sepCfgVersion !== 'string' || !sepCfgVersion.length
+    ) {
+        return null;
+    }
+    let expectedCacheKey;
+    try {
+        expectedCacheKey = computeCompositeCacheKey({
+            canonicalTrackId: manifest.canonicalTrackId,
+            sourceFingerprint: manifest.sourceFingerprint,
+            modelArtifactId: manifest.modelArtifactId,
+            modelVersion: manifest.modelVersion,
+            separationConfigVersion: sepCfgVersion,
+        });
+    } catch (_) {
+        return null;
+    }
+    if (expectedCacheKey !== cacheKey) return null;
+    if (
+        !manifest.sha256 || typeof manifest.sha256 !== 'object'
+        || typeof manifest.sha256.vocals !== 'string' || !SHA256_HEX_RE.test(manifest.sha256.vocals)
+        || typeof manifest.sha256.instrumental !== 'string' || !SHA256_HEX_RE.test(manifest.sha256.instrumental)
+    ) {
+        return null;
+    }
 
     const vocalsPath = path.join(entryReal, `vocals.${format}`);
     const instrumentalPath = path.join(entryReal, `instrumental.${format}`);
@@ -315,6 +288,15 @@ function inspectEntryOnDisk(rootReal, cacheKey) {
     if (!isPathContained(entryReal, vocalsReal) || !isPathContained(entryReal, instReal)) return null;
 
     const totalSize = vocalsStat.size + instStat.size + manifestStat.size;
+    if (!manifest.sizeBytes || typeof manifest.sizeBytes !== 'object') return null;
+    if (
+        !Number.isInteger(manifest.sizeBytes.vocals) || manifest.sizeBytes.vocals !== vocalsStat.size
+        || !Number.isInteger(manifest.sizeBytes.instrumental) || manifest.sizeBytes.instrumental !== instStat.size
+        || !Number.isInteger(manifest.sizeBytes.manifest) || manifest.sizeBytes.manifest !== manifestStat.size
+        || !Number.isInteger(manifest.sizeBytes.total) || manifest.sizeBytes.total !== totalSize
+    ) {
+        return null;
+    }
     return {
         entryDir: entryReal,
         manifestPath: manifestReal,
@@ -334,6 +316,9 @@ class StemCacheManager {
      */
     constructor({ cacheRoot, maxCacheBytes = DEFAULT_MAX_CACHE_BYTES }) {
         if (!cacheRoot) throw new Error('cacheRoot is required');
+        if (typeof maxCacheBytes !== 'number' || !Number.isFinite(maxCacheBytes) || maxCacheBytes < 0) {
+            throw new RangeError('maxCacheBytes must be a finite non-negative number');
+        }
         this.cacheRoot = cacheRoot;
         this.maxCacheBytes = maxCacheBytes;
         this.indexPath = path.join(cacheRoot, 'index.json');
@@ -611,31 +596,31 @@ class StemCacheManager {
         durationSec = 0,
         vocalsBuffer,
         instrumentalBuffer,
+        updateIndex = true,
     }) {
         if (!isValidCacheKey(cacheKey)) {
             throw new Error('Invalid cacheKey');
+        }
+        if (this.activeCacheKeys.has(cacheKey)) {
+            const err = new Error(`Cannot overwrite active cache entry ${cacheKey}`);
+            err.code = 'CACHE_ENTRY_ACTIVE';
+            throw err;
         }
         if (!ALLOWED_FORMATS.has(format)) {
             throw new Error(`Unsupported stem format "${format}"; only "wav" is allowed`);
         }
 
-        const hasAllIdentityFields = (
-            typeof canonicalTrackId === 'string' && canonicalTrackId.length > 0
-            && typeof sourceFingerprint === 'string' && sourceFingerprint.length > 0
-            && typeof modelArtifactId === 'string' && modelArtifactId.length > 0
-            && typeof modelVersion === 'string' && modelVersion.length > 0
-        );
-        if (hasAllIdentityFields) {
-            const expectedKey = computeCompositeCacheKey({
-                canonicalTrackId,
-                sourceFingerprint,
-                modelArtifactId,
-                modelVersion,
-                separationConfigVersion,
-            });
-            if (cacheKey !== expectedKey) {
-                throw new Error('cacheKey does not match composite key derived from identity fields');
-            }
+        const expectedKey = computeCompositeCacheKey({
+            canonicalTrackId,
+            sourceFingerprint,
+            modelArtifactId,
+            modelVersion,
+            separationConfigVersion,
+        });
+        if (cacheKey !== expectedKey) {
+            const err = new Error('cacheKey does not match composite key derived from identity fields');
+            err.code = 'CACHE_KEY_MISMATCH';
+            throw err;
         }
 
         const vocalsWav = validateWavBuffer(vocalsBuffer);
@@ -737,25 +722,68 @@ class StemCacheManager {
             throw err;
         }
 
-        const index = this.readIndex();
-        index[cacheKey] = {
-            canonicalTrackId,
-            sourceFingerprint,
-            modelArtifactId,
-            modelVersion,
-            separationConfigVersion,
-            executionProvider,
-            sizeBytes: totalSizeBytes,
-            lastAccessedAt: Date.now(),
-            format,
-            sampleRate: actualSampleRate,
-            channels: actualChannels,
-            durationSec,
-        };
-        this.writeIndex(index);
-        this.evictIfNeeded();
+        if (updateIndex !== false) {
+            this.recordCommittedEntry(manifest, totalSizeBytes);
+        }
 
         return manifest;
+    }
+
+    /**
+     * Record a worker-committed cache entry in index.json and enforce LRU eviction (Main-process single writer).
+     * @param {object} manifest
+     * @param {number} [entrySizeBytes]
+     */
+    recordCommittedEntry(manifest, entrySizeBytes) {
+        if (!manifest || typeof manifest !== 'object' || !isValidCacheKey(manifest.cacheKey)) {
+            throw new Error('Invalid committed stem manifest');
+        }
+        if (!ALLOWED_FORMATS.has(manifest.format)) {
+            throw new Error(`Unsupported stem format "${manifest.format}"`);
+        }
+        const sepCfgVersion = manifest.separationConfigVersion || SEPARATION_CONFIG_VERSION;
+        const expectedKey = computeCompositeCacheKey({
+            canonicalTrackId: manifest.canonicalTrackId,
+            sourceFingerprint: manifest.sourceFingerprint,
+            modelArtifactId: manifest.modelArtifactId,
+            modelVersion: manifest.modelVersion,
+            separationConfigVersion: sepCfgVersion,
+        });
+        if (manifest.cacheKey !== expectedKey) {
+            const err = new Error('Committed manifest cacheKey does not match identity fields');
+            err.code = 'CACHE_KEY_MISMATCH';
+            throw err;
+        }
+
+        let sizeBytes = 0;
+        if (Number.isInteger(entrySizeBytes) && entrySizeBytes > 0) {
+            sizeBytes = entrySizeBytes;
+        } else if (manifest.sizeBytes && Number.isInteger(manifest.sizeBytes.total) && manifest.sizeBytes.total > 0) {
+            sizeBytes = manifest.sizeBytes.total;
+        } else {
+            const info = inspectEntryOnDisk(this._rootReal(), manifest.cacheKey);
+            sizeBytes = info ? info.sizeBytes : 0;
+        }
+
+        const index = this.readIndex();
+        const entry = {
+            canonicalTrackId: manifest.canonicalTrackId,
+            sourceFingerprint: manifest.sourceFingerprint,
+            modelArtifactId: manifest.modelArtifactId,
+            modelVersion: manifest.modelVersion,
+            separationConfigVersion: sepCfgVersion,
+            executionProvider: manifest.executionProvider || 'cpu',
+            sizeBytes,
+            lastAccessedAt: Date.now(),
+            format: manifest.format,
+            sampleRate: manifest.sampleRate || 44100,
+            channels: manifest.channels || 2,
+            durationSec: manifest.durationSec || 0,
+        };
+        index[manifest.cacheKey] = entry;
+        this.writeIndex(index);
+        const eviction = this.evictIfNeeded();
+        return { entry, ...eviction };
     }
 
     /**
@@ -892,7 +920,7 @@ async function createOnnxMdxInferFn({
     }
 
     const validatedSpec = validateMdxSpec(spec);
-    const primaryStem = spec && spec.primaryStem === 'instrumental' ? 'instrumental' : 'vocals';
+    const primaryStem = validatedSpec.primaryStem || 'vocals';
     const normalizedPreferred = preferredProvider === 'cpu' ? 'cpu' : 'dml';
     const threads = Number.isInteger(intraOpNumThreads) && intraOpNumThreads > 0 ? intraOpNumThreads : 0;
 
@@ -964,8 +992,8 @@ async function createOnnxMdxInferFn({
         }
 
         const activeSpec = jobSpec ? validateMdxSpec(jobSpec) : validatedSpec;
-        const activePrimaryStem = jobSpec && jobSpec.primaryStem
-            ? (jobSpec.primaryStem === 'instrumental' ? 'instrumental' : 'vocals')
+        const activePrimaryStem = jobSpec && jobSpec.primaryStem !== undefined
+            ? activeSpec.primaryStem
             : primaryStem;
 
         const inputStat = fs.lstatSync(inputPath);
@@ -996,9 +1024,10 @@ async function createOnnxMdxInferFn({
             onProgress,
             runChunk: async (tensorData, dims) => {
                 const inputTensor = new ort.Tensor('float32', tensorData, dims);
+                let outputs = null;
                 let outTensor = null;
                 try {
-                    const outputs = await session.run({ [activeSpec.inputName]: inputTensor });
+                    outputs = await session.run({ [activeSpec.inputName]: inputTensor });
                     outTensor = outputs && outputs[activeSpec.outputName];
                     if (!outTensor || !outTensor.data) {
                         throw new Error(`ONNX session returned no output tensor "${activeSpec.outputName}"`);
@@ -1012,9 +1041,18 @@ async function createOnnxMdxInferFn({
                     try {
                         if (typeof inputTensor.dispose === 'function') inputTensor.dispose();
                     } catch (_) { /* ignore dispose error */ }
-                    try {
-                        if (outTensor && typeof outTensor.dispose === 'function') outTensor.dispose();
-                    } catch (_) { /* ignore dispose error */ }
+                    const toDispose = new Set();
+                    if (outTensor) toDispose.add(outTensor);
+                    if (outputs && typeof outputs === 'object') {
+                        for (const tensor of Object.values(outputs)) {
+                            if (tensor) toDispose.add(tensor);
+                        }
+                    }
+                    for (const tensor of toDispose) {
+                        try {
+                            if (typeof tensor.dispose === 'function') tensor.dispose();
+                        } catch (_) { /* ignore dispose error */ }
+                    }
                 }
             },
         });
@@ -1057,14 +1095,17 @@ async function createOnnxMdxInferFn({
  */
 class StemWorkerRunner {
     /**
-     * @param {{ cacheManager: StemCacheManager, inferFn?: Function, ortLoader?: () => object, logger?: object }} options
+     * @param {{ cacheManager: StemCacheManager, inferFn?: Function, ortLoader?: () => object, logger?: object, skipIndexUpdate?: boolean }} options
      */
-    constructor({ cacheManager, inferFn = null, ortLoader = null, logger = console } = {}) {
+    constructor({ cacheManager, inferFn = null, ortLoader = null, logger = console, skipIndexUpdate = false } = {}) {
         this.cacheManager = cacheManager;
         this.inferFn = inferFn || null;
         this.ortLoader = typeof ortLoader === 'function' ? ortLoader : null;
         this.logger = logger;
+        this.skipIndexUpdate = Boolean(skipIndexUpdate);
         this.activeJobs = new Map(); // jobId -> AbortController
+        this._activePromises = new Map(); // jobId -> Promise
+        this._shuttingDown = false;
         this._cachedAdapter = null;
         this._cachedAdapterKey = null;
     }
@@ -1073,12 +1114,31 @@ class StemWorkerRunner {
         return this.ortLoader ? this.ortLoader() : require('onnxruntime-node');
     }
 
-    async _ensureOnnxAdapter(job) {
+    async _waitForInFlightJobs(excludeJobId = null) {
+        while (true) {
+            const pending = [];
+            for (const [jobId, promise] of this._activePromises.entries()) {
+                if (jobId !== excludeJobId) pending.push(promise);
+            }
+            if (pending.length === 0) break;
+            await Promise.allSettled(pending);
+        }
+    }
+
+    async _ensureOnnxAdapter(job, excludeJobId = null) {
         const validatedSpec = validateMdxSpec(job.spec);
         const preferredProvider = job.preferredProvider || job.executionProvider || 'dml';
         const intraOpNumThreads = Number.isInteger(job.intraOpNumThreads) ? job.intraOpNumThreads : 0;
+        let modelSig = '';
+        try {
+            const st = fs.lstatSync(job.modelPath);
+            modelSig = `${st.size}:${st.mtimeMs}`;
+        } catch (_) {
+            modelSig = '';
+        }
         const key = JSON.stringify([
             job.modelPath,
+            modelSig,
             preferredProvider,
             intraOpNumThreads,
             validatedSpec.inputName,
@@ -1088,13 +1148,16 @@ class StemWorkerRunner {
             validatedSpec.dimF,
             validatedSpec.dimT,
             validatedSpec.sampleRate,
-            job.spec && job.spec.primaryStem === 'instrumental' ? 'instrumental' : 'vocals',
+            validatedSpec.primaryStem || 'vocals',
         ]);
 
         if (this._cachedAdapter && this._cachedAdapterKey === key) {
             return this._cachedAdapter;
         }
-        await this.disposeSession();
+        await this.disposeSession(excludeJobId);
+        if (this._shuttingDown) {
+            throw createAbortError('JOB_CANCELLED');
+        }
 
         const ort = this._loadOrt();
         const adapter = await createOnnxMdxInferFn({
@@ -1110,7 +1173,8 @@ class StemWorkerRunner {
         return adapter;
     }
 
-    async disposeSession() {
+    async disposeSession(excludeJobId = null) {
+        await this._waitForInFlightJobs(excludeJobId);
         const adapter = this._cachedAdapter;
         this._cachedAdapter = null;
         this._cachedAdapterKey = null;
@@ -1136,11 +1200,17 @@ class StemWorkerRunner {
     }
 
     async shutdown() {
+        this._shuttingDown = true;
         this.cancelAll();
         await this.disposeSession();
     }
 
     async runJob(job, emit = () => {}) {
+        if (this._shuttingDown) {
+            const err = new Error('Worker is shutting down');
+            err.code = 'WORKER_SHUTTING_DOWN';
+            throw err;
+        }
         if (!job || typeof job.jobId !== 'string' || !job.jobId.length || typeof job.inputPath !== 'string' || !job.inputPath.length) {
             const err = new Error('Invalid worker job payload');
             err.code = 'INVALID_JOB_PAYLOAD';
@@ -1162,152 +1232,195 @@ class StemWorkerRunner {
             emit({ type: 'stage', jobId: job.jobId, trackId: job.trackId, stage });
         };
 
-        try {
-            emitStage('initializing');
-            emit({
-                type: 'progress',
-                jobId: job.jobId,
-                trackId: job.trackId,
-                state: 'processing',
-                progress: 0,
-                stage: 'initializing',
-                completedChunks: 0,
-                totalChunks: 0,
-            });
-
-            if (controller.signal.aborted) {
-                throw createAbortError('JOB_CANCELLED');
-            }
-
-            if (!fs.existsSync(job.inputPath)) {
-                const err = new Error('Input WAV file does not exist');
-                err.code = 'INPUT_NOT_FOUND';
-                throw err;
-            }
-            const inputStat = fs.lstatSync(job.inputPath);
-            if (inputStat.isSymbolicLink() || !inputStat.isFile()) {
-                const err = new Error('Input WAV path must be a regular non-symlink file');
-                err.code = 'INVALID_INPUT_FILE';
-                throw err;
-            }
-
-            if (typeof job.inputSha256 === 'string' && job.inputSha256.length > 0) {
-                const { sha256 } = await computeFileSha256Stream(job.inputPath);
-                if (sha256.toLowerCase() !== job.inputSha256.toLowerCase()) {
-                    const err = new Error('Input WAV SHA-256 verification failed');
-                    err.code = 'INPUT_HASH_MISMATCH';
-                    throw err;
-                }
-            }
-
-            const cacheKey = job.cacheKey || computeCompositeCacheKey({
-                canonicalTrackId: job.trackId,
-                sourceFingerprint: job.sourceFingerprint,
-                modelArtifactId,
-                modelVersion: job.modelVersion,
-                separationConfigVersion,
-            });
-
-            let result;
-            let activeProvider = job.preferredProvider || job.executionProvider || 'cpu';
-            let fallbackReason = null;
-
-            if (this.inferFn) {
-                result = await this.inferFn(job, controller.signal, (progress, stage, etaSec, completedChunks, totalChunks) => {
-                    emit({
-                        type: 'progress',
-                        jobId: job.jobId,
-                        trackId: job.trackId,
-                        state: 'processing',
-                        progress,
-                        stage,
-                        etaSec,
-                        completedChunks,
-                        totalChunks,
-                    });
+        const taskPromise = (async () => {
+            try {
+                emitStage('initializing');
+                emit({
+                    type: 'progress',
+                    jobId: job.jobId,
+                    trackId: job.trackId,
+                    state: 'processing',
+                    progress: 0,
+                    stage: 'initializing',
+                    completedChunks: 0,
+                    totalChunks: 0,
                 });
-                if (result && result.activeProvider) activeProvider = result.activeProvider;
-                if (result && result.fallbackReason != null) fallbackReason = result.fallbackReason;
-            } else {
-                if (!job.modelPath || !job.spec) {
-                    const err = new Error('ONNX inference backend not configured (missing modelPath or spec)');
-                    err.code = 'BACKEND_NOT_CONFIGURED';
-                    throw err;
-                }
-                emitStage('loading_model');
-                const adapter = await this._ensureOnnxAdapter(job);
+
                 if (controller.signal.aborted) {
                     throw createAbortError('JOB_CANCELLED');
                 }
-                activeProvider = adapter.activeProvider;
-                fallbackReason = adapter.fallbackReason;
 
-                result = await adapter.inferFn({
-                    inputPath: job.inputPath,
-                    inputSha256: undefined, // already verified above when supplied
-                    spec: job.spec,
-                    signal: controller.signal,
-                    onStage: emitStage,
-                    onProgress: ({ stage, completedChunks, totalChunks, progress }) => {
+                if (!fs.existsSync(job.inputPath)) {
+                    const err = new Error('Input WAV file does not exist');
+                    err.code = 'INPUT_NOT_FOUND';
+                    throw err;
+                }
+                const inputStat = fs.lstatSync(job.inputPath);
+                if (inputStat.isSymbolicLink() || !inputStat.isFile()) {
+                    const err = new Error('Input WAV path must be a regular non-symlink file');
+                    err.code = 'INVALID_INPUT_FILE';
+                    throw err;
+                }
+
+                if (typeof job.inputSha256 === 'string' && job.inputSha256.length > 0) {
+                    const { sha256 } = await computeFileSha256Stream(job.inputPath);
+                    if (sha256.toLowerCase() !== job.inputSha256.toLowerCase()) {
+                        const err = new Error('Input WAV SHA-256 verification failed');
+                        err.code = 'INPUT_HASH_MISMATCH';
+                        throw err;
+                    }
+                    if (controller.signal.aborted) {
+                        throw createAbortError('JOB_CANCELLED');
+                    }
+                }
+
+                const expectedCacheKey = computeCompositeCacheKey({
+                    canonicalTrackId: job.trackId,
+                    sourceFingerprint: job.sourceFingerprint,
+                    modelArtifactId,
+                    modelVersion: job.modelVersion,
+                    separationConfigVersion,
+                });
+                if (job.cacheKey !== undefined && job.cacheKey !== null && job.cacheKey !== '') {
+                    if (!isValidCacheKey(job.cacheKey) || job.cacheKey !== expectedCacheKey) {
+                        const err = new Error('job.cacheKey does not match composite key derived from identity fields');
+                        err.code = 'CACHE_KEY_MISMATCH';
+                        throw err;
+                    }
+                }
+                const cacheKey = expectedCacheKey;
+
+                let result;
+                let activeProvider = job.preferredProvider || job.executionProvider || 'cpu';
+                let fallbackReason = null;
+
+                if (this.inferFn) {
+                    result = await this.inferFn(job, controller.signal, (progress, stage, etaSec, completedChunks, totalChunks) => {
                         emit({
                             type: 'progress',
                             jobId: job.jobId,
                             trackId: job.trackId,
                             state: 'processing',
-                            stage,
                             progress,
+                            stage,
+                            etaSec,
                             completedChunks,
                             totalChunks,
                         });
-                    },
+                    });
+                    if (result && result.activeProvider) activeProvider = result.activeProvider;
+                    if (result && result.fallbackReason != null) fallbackReason = result.fallbackReason;
+                } else {
+                    if (!job.modelPath || !job.spec) {
+                        const err = new Error('ONNX inference backend not configured (missing modelPath or spec)');
+                        err.code = 'BACKEND_NOT_CONFIGURED';
+                        throw err;
+                    }
+                    emitStage('loading_model');
+                    const adapter = await this._ensureOnnxAdapter(job, job.jobId);
+                    if (controller.signal.aborted) {
+                        throw createAbortError('JOB_CANCELLED');
+                    }
+                    activeProvider = adapter.activeProvider;
+                    fallbackReason = adapter.fallbackReason;
+
+                    result = await adapter.inferFn({
+                        inputPath: job.inputPath,
+                        inputSha256: undefined, // already verified above when supplied
+                        spec: job.spec,
+                        signal: controller.signal,
+                        onStage: emitStage,
+                        onProgress: ({ stage, completedChunks, totalChunks, progress }) => {
+                            emit({
+                                type: 'progress',
+                                jobId: job.jobId,
+                                trackId: job.trackId,
+                                state: 'processing',
+                                stage,
+                                progress,
+                                completedChunks,
+                                totalChunks,
+                            });
+                        },
+                    });
+                }
+
+                if (controller.signal.aborted) {
+                    throw createAbortError('JOB_CANCELLED');
+                }
+
+                emitStage('committing');
+                const manifest = this.cacheManager.commitStems({
+                    cacheKey,
+                    canonicalTrackId: job.trackId,
+                    sourceFingerprint: job.sourceFingerprint,
+                    modelArtifactId,
+                    modelVersion: job.modelVersion,
+                    separationConfigVersion,
+                    executionProvider: activeProvider,
+                    format: 'wav',
+                    sampleRate: result.sampleRate || 44100,
+                    channels: result.channels || 2,
+                    durationSec: result.durationSec || 0,
+                    vocalsBuffer: result.vocalsBuffer,
+                    instrumentalBuffer: result.instrumentalBuffer,
+                    updateIndex: !this.skipIndexUpdate,
                 });
+                const entrySizeBytes = manifest && manifest.sizeBytes && Number.isInteger(manifest.sizeBytes.total)
+                    ? manifest.sizeBytes.total
+                    : 0;
+
+                const durationMs = Date.now() - startedAt;
+                emit({
+                    type: 'complete',
+                    jobId: job.jobId,
+                    trackId: job.trackId,
+                    cacheKey,
+                    manifest,
+                    entrySizeBytes,
+                    activeProvider,
+                    fallbackReason,
+                    durationMs,
+                });
+                return manifest;
+            } finally {
+                this.activeJobs.delete(job.jobId);
+                this._activePromises.delete(job.jobId);
             }
+        })();
 
-            if (controller.signal.aborted) {
-                throw createAbortError('JOB_CANCELLED');
-            }
+        this._activePromises.set(job.jobId, taskPromise);
+        return taskPromise;
+    }
+}
 
-            emitStage('committing');
-            const manifest = this.cacheManager.commitStems({
-                cacheKey,
-                canonicalTrackId: job.trackId,
-                sourceFingerprint: job.sourceFingerprint,
-                modelArtifactId,
-                modelVersion: job.modelVersion,
-                separationConfigVersion,
-                executionProvider: activeProvider,
-                format: 'wav',
-                sampleRate: result.sampleRate || 44100,
-                channels: result.channels || 2,
-                durationSec: result.durationSec || 0,
-                vocalsBuffer: result.vocalsBuffer,
-                instrumentalBuffer: result.instrumentalBuffer,
-            });
-
-            const durationMs = Date.now() - startedAt;
-            emit({
-                type: 'complete',
-                jobId: job.jobId,
-                trackId: job.trackId,
-                cacheKey,
-                manifest,
-                activeProvider,
-                fallbackReason,
-                durationMs,
-            });
-            return manifest;
-        } finally {
-            this.activeJobs.delete(job.jobId);
+function checkDirectMlDllPresent(arch = process.arch) {
+    if (arch !== 'x64' && arch !== 'arm64') return false;
+    try {
+        const entryPath = require.resolve('onnxruntime-node');
+        const pkgRoot = path.resolve(path.dirname(entryPath), '..');
+        const relDll = path.join('bin', 'napi-v6', 'win32', arch, 'DirectML.dll');
+        const primary = path.join(pkgRoot, relDll);
+        if (fs.existsSync(primary)) return true;
+        if (pkgRoot.includes(`${path.sep}app.asar${path.sep}`)) {
+            const unpacked = path.join(
+                pkgRoot.replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`),
+                relDll
+            );
+            if (fs.existsSync(unpacked)) return true;
         }
+        return false;
+    } catch (_) {
+        return false;
     }
 }
 
 function probeWorkerRuntime(ortLoader) {
     if (process.platform === 'win32' && process.arch === 'ia32') {
-        return { runtimeAvailable: false, executionProviders: [], activeError: '64-bit OS required' };
+        return { runtimeAvailable: false, executionProviders: [], activeError: UNSUPPORTED_PLATFORM_REASON };
     }
     if (process.platform === 'darwin' && process.arch === 'x64') {
-        return { runtimeAvailable: false, executionProviders: [], activeError: 'No prebuilt ONNX runtime for darwin/x64' };
+        return { runtimeAvailable: false, executionProviders: [], activeError: UNSUPPORTED_PLATFORM_REASON };
     }
     try {
         const ort = typeof ortLoader === 'function' ? ortLoader() : require('onnxruntime-node');
@@ -1318,9 +1431,9 @@ function probeWorkerRuntime(ortLoader) {
                 activeError: 'onnxruntime-node missing InferenceSession/Tensor exports',
             };
         }
-        const executionProviders = process.platform === 'win32' && process.arch === 'x64'
-            ? ['dml', 'cpu']
-            : ['cpu'];
+        const isDmlArch = process.platform === 'win32' && (process.arch === 'x64' || process.arch === 'arm64');
+        const hasDml = isDmlArch && (typeof ortLoader === 'function' ? true : checkDirectMlDllPresent(process.arch));
+        const executionProviders = hasDml ? ['dml', 'cpu'] : ['cpu'];
         return { runtimeAvailable: true, executionProviders, activeError: null };
     } catch (err) {
         return {
@@ -1341,6 +1454,7 @@ function attachWorkerPort(port, { inferFn = null, ortLoader = null, logger = con
     }
 
     let runner = null;
+    let shuttingDown = false;
     let defaultPreferredProvider = 'dml';
     const send = (payload) => {
         try {
@@ -1362,9 +1476,13 @@ function attachWorkerPort(port, { inferFn = null, ortLoader = null, logger = con
                 if (!cacheRoot || typeof cacheRoot !== 'string') {
                     throw new Error('init requires cacheDir');
                 }
+                const resolvedMaxBytes = msg.maxCacheBytes === undefined || msg.maxCacheBytes === null
+                    ? DEFAULT_MAX_CACHE_BYTES
+                    : msg.maxCacheBytes;
+                const skipIndexUpdate = Boolean(msg.skipIndexUpdate);
                 const cacheManager = new StemCacheManager({
                     cacheRoot,
-                    maxCacheBytes: msg.maxCacheBytes || DEFAULT_MAX_CACHE_BYTES,
+                    maxCacheBytes: resolvedMaxBytes,
                 });
                 cacheManager.initialize();
                 defaultPreferredProvider = msg.preferredProvider || 'dml';
@@ -1373,6 +1491,7 @@ function attachWorkerPort(port, { inferFn = null, ortLoader = null, logger = con
                     inferFn,
                     ortLoader,
                     logger,
+                    skipIndexUpdate,
                 });
                 const runtime = probeWorkerRuntime(ortLoader);
                 send({
@@ -1409,6 +1528,39 @@ function attachWorkerPort(port, { inferFn = null, ortLoader = null, logger = con
                 });
                 return;
             }
+            if (shuttingDown) {
+                send({
+                    type: 'error',
+                    jobId: job.jobId,
+                    trackId: job.trackId,
+                    code: 'WORKER_SHUTTING_DOWN',
+                    message: 'Worker is shutting down',
+                    recoverable: true,
+                });
+                return;
+            }
+            if (runner.activeJobs.has(job.jobId)) {
+                send({
+                    type: 'error',
+                    jobId: job.jobId,
+                    trackId: job.trackId,
+                    code: 'DUPLICATE_JOB_ID',
+                    message: `Job ${job.jobId} is already active`,
+                    recoverable: true,
+                });
+                return;
+            }
+            if (runner.activeJobs.size > 0) {
+                send({
+                    type: 'error',
+                    jobId: job.jobId,
+                    trackId: job.trackId,
+                    code: 'WORKER_BUSY',
+                    message: 'Worker is already processing another job',
+                    recoverable: true,
+                });
+                return;
+            }
             try {
                 await runner.runJob(job, send);
             } catch (err) {
@@ -1419,7 +1571,7 @@ function attachWorkerPort(port, { inferFn = null, ortLoader = null, logger = con
                         trackId: job.trackId,
                     });
                 } else {
-                    const code = (err && err.code) || 'WORKER_ERROR';
+                    const code = String((err && err.code) || 'WORKER_ERROR');
                     send({
                         type: 'error',
                         jobId: job.jobId,
@@ -1441,6 +1593,7 @@ function attachWorkerPort(port, { inferFn = null, ortLoader = null, logger = con
         }
 
         if (msg.type === 'shutdown') {
+            shuttingDown = true;
             if (runner) {
                 await runner.shutdown();
             }

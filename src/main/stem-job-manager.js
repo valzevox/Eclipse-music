@@ -12,6 +12,7 @@ const DEFAULT_JOB_TIMEOUT_MS = 600000;
 const DEFAULT_WORKER_INIT_TIMEOUT_MS = 15000;
 const WORKER_KILL_GRACE_MS = 1500;
 const MAX_STATUS_HISTORY = 200;
+const TERMINAL_STATES = new Set(['complete', 'cancelled', 'error']);
 
 function generateJobId() {
     return `stem_${crypto.randomBytes(12).toString('hex')}`;
@@ -240,6 +241,25 @@ class StemJobManager {
         if (byJob) return { ...byJob };
         const byTrack = this._statusByTrackId.get(trackIdOrJobId);
         if (byTrack) return { ...byTrack };
+        if (this.cacheManager && typeof this.cacheManager.findEntryByTrackId === 'function') {
+            try {
+                const cachedEntry = this.cacheManager.findEntryByTrackId(trackIdOrJobId);
+                if (cachedEntry && cachedEntry.cacheKey) {
+                    return {
+                        trackId: trackIdOrJobId,
+                        jobId: '',
+                        modelId: cachedEntry.modelArtifactId || cachedEntry.modelId || null,
+                        state: 'idle',
+                        stage: 'idle',
+                        progress: 1,
+                        activeMode: 'original',
+                        cached: true,
+                        cacheKey: cachedEntry.cacheKey,
+                        activeProvider: cachedEntry.executionProvider || null,
+                    };
+                }
+            } catch (_) {}
+        }
         return {
             trackId: trackIdOrJobId,
             jobId: '',
@@ -399,6 +419,7 @@ class StemJobManager {
                     cacheRoot: this.cacheDir,
                     maxCacheBytes: this.maxCacheBytes,
                     preferredProvider: this.preferredProvider,
+                    skipIndexUpdate: true,
                 });
             } catch (sendErr) {
                 this._killWorkerImmediate(worker);
@@ -671,6 +692,9 @@ class StemJobManager {
             abortController: new AbortController(),
             settleWorker: null,
             staged: null,
+            cleanupPromise: null,
+            finalizing: false,
+            terminalEmitted: false,
         };
 
         this._clearIdleTimer();
@@ -728,11 +752,44 @@ class StemJobManager {
             });
     }
 
+    async _cleanupJobStaging(job, stagedRef = null) {
+        if (job && job.cleanupPromise) {
+            return job.cleanupPromise;
+        }
+        const target = (job && job.staged) || stagedRef;
+        if (!target || typeof target.cleanup !== 'function') {
+            if (job) job.staged = null;
+            return true;
+        }
+        const promise = (async () => {
+            try {
+                await target.cleanup();
+                return true;
+            } catch (cleanupErr) {
+                this._logWarn(
+                    `[stem-job-manager] staging cleanup failed for ${job ? job.jobId : 'unknown'}:`,
+                    cleanupErr && cleanupErr.message ? cleanupErr.message : cleanupErr
+                );
+                return false;
+            } finally {
+                if (job && job.staged === target) {
+                    job.staged = null;
+                }
+            }
+        })();
+        if (job) {
+            job.cleanupPromise = promise;
+        }
+        return promise;
+    }
+
     async _runJob(job) {
         let staged = null;
         let pinnedCacheKey = null;
         let jobTimer = null;
+        let forceKillTimer = null;
         let timedOut = false;
+        let terminalOutcome = null;
         const startedAt = Date.now();
 
         const abortForTimeout = () => {
@@ -746,7 +803,9 @@ class StemJobManager {
                 try {
                     workerRef.postMessage({ type: 'cancel', jobId: job.jobId });
                 } catch (_) {}
-                const forceKill = setTimeout(() => {
+                if (forceKillTimer) clearTimeout(forceKillTimer);
+                forceKillTimer = setTimeout(() => {
+                    forceKillTimer = null;
                     if (job.settleWorker) {
                         this._killWorkerImmediate(workerRef);
                         if (job.settleWorker) {
@@ -761,13 +820,13 @@ class StemJobManager {
                         }
                     }
                 }, WORKER_KILL_GRACE_MS);
-                if (typeof forceKill.unref === 'function') forceKill.unref();
+                if (typeof forceKillTimer.unref === 'function') forceKillTimer.unref();
             }
         };
 
         try {
             if (job.cancelled || job.abortController.signal.aborted) {
-                this._finishCancelled(job);
+                terminalOutcome = { type: 'cancelled' };
                 return;
             }
 
@@ -777,11 +836,14 @@ class StemJobManager {
             // 1. Re-verify model fail-closed gate right before inference
             const gate = await this.modelManager.verifyAndCheckInference(job.modelId);
             if (!gate || !gate.allowed) {
-                this._finishError(job, {
-                    code: (gate && gate.code) || 'MODEL_BLOCKED',
-                    message: (gate && gate.reason) || `Model ${job.modelId} verification failed`,
-                    recoverable: false,
-                });
+                terminalOutcome = {
+                    type: 'error',
+                    error: {
+                        code: (gate && gate.code) || 'MODEL_BLOCKED',
+                        message: (gate && gate.reason) || `Model ${job.modelId} verification failed`,
+                        recoverable: false,
+                    },
+                };
                 return;
             }
 
@@ -789,11 +851,14 @@ class StemJobManager {
                 ? this.modelManager.getModel(job.modelId)
                 : gate.model;
             if (!model) {
-                this._finishError(job, {
-                    code: 'MODEL_NOT_FOUND',
-                    message: `Model entry ${job.modelId} not found`,
-                    recoverable: false,
-                });
+                terminalOutcome = {
+                    type: 'error',
+                    error: {
+                        code: 'MODEL_NOT_FOUND',
+                        message: `Model entry ${job.modelId} not found`,
+                        recoverable: false,
+                    },
+                };
                 return;
             }
 
@@ -809,11 +874,14 @@ class StemJobManager {
 
             // 2. Stage canonical track in main process (no cookies/tokens/renderer paths ever leave main)
             if (!this.sourceResolver || typeof this.sourceResolver.resolveAndStage !== 'function') {
-                this._finishError(job, {
-                    code: 'SOURCE_RESOLVER_MISSING',
-                    message: 'Track source resolver is unavailable',
-                    recoverable: false,
-                });
+                terminalOutcome = {
+                    type: 'error',
+                    error: {
+                        code: 'SOURCE_RESOLVER_MISSING',
+                        message: 'Track source resolver is unavailable',
+                        recoverable: false,
+                    },
+                };
                 return;
             }
 
@@ -837,15 +905,16 @@ class StemJobManager {
             job.staged = staged;
 
             if (job.cancelled || job.abortController.signal.aborted) {
-                if (timedOut) {
-                    this._finishError(job, {
-                        code: 'JOB_TIMEOUT',
-                        message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
-                        recoverable: true,
-                    });
-                } else {
-                    this._finishCancelled(job);
-                }
+                terminalOutcome = timedOut
+                    ? {
+                        type: 'error',
+                        error: {
+                            code: 'JOB_TIMEOUT',
+                            message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
+                            recoverable: true,
+                        },
+                    }
+                    : { type: 'cancelled' };
                 return;
             }
 
@@ -865,31 +934,34 @@ class StemJobManager {
                     if (typeof this.cacheManager.touchEntry === 'function') {
                         try { this.cacheManager.touchEntry(cacheKey); } catch (_) {}
                     }
-                    const completePayload = {
-                        jobId: job.jobId,
-                        trackId: job.trackId,
-                        modelId: job.modelId,
-                        cacheKey,
-                        cached: true,
-                        state: 'complete',
-                        stage: 'complete',
-                        progress: 1,
-                        manifest,
-                        activeProvider: (manifest && manifest.executionProvider) || null,
-                        fallbackReason: null,
-                        durationMs: Date.now() - startedAt,
+                    const activeProvider = (manifest && manifest.executionProvider) || null;
+                    terminalOutcome = {
+                        type: 'complete',
+                        statusPatch: {
+                            state: 'complete',
+                            stage: 'complete',
+                            progress: 1,
+                            cached: true,
+                            cacheKey,
+                            activeProvider,
+                            error: null,
+                            code: null,
+                        },
+                        payload: {
+                            jobId: job.jobId,
+                            trackId: job.trackId,
+                            modelId: job.modelId,
+                            cacheKey,
+                            cached: true,
+                            state: 'complete',
+                            stage: 'complete',
+                            progress: 1,
+                            manifest,
+                            activeProvider,
+                            fallbackReason: null,
+                            durationMs: Date.now() - startedAt,
+                        },
                     };
-                    this._setJobStatus(job, {
-                        state: 'complete',
-                        stage: 'complete',
-                        progress: 1,
-                        cached: true,
-                        cacheKey,
-                        activeProvider: completePayload.activeProvider,
-                        error: null,
-                        code: null,
-                    });
-                    this._emit('complete', completePayload);
                     return;
                 }
             }
@@ -915,15 +987,16 @@ class StemJobManager {
 
             const worker = await this.ensureWorker();
             if (job.cancelled || job.abortController.signal.aborted) {
-                if (timedOut) {
-                    this._finishError(job, {
-                        code: 'JOB_TIMEOUT',
-                        message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
-                        recoverable: true,
-                    });
-                } else {
-                    this._finishCancelled(job);
-                }
+                terminalOutcome = timedOut
+                    ? {
+                        type: 'error',
+                        error: {
+                            code: 'JOB_TIMEOUT',
+                            message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
+                            recoverable: true,
+                        },
+                    }
+                    : { type: 'cancelled' };
                 return;
             }
 
@@ -975,123 +1048,232 @@ class StemJobManager {
 
             if (workerResult && workerResult.ok) {
                 const msg = workerResult.msg || {};
-                const completePayload = {
-                    jobId: job.jobId,
-                    trackId: job.trackId,
-                    modelId: job.modelId,
-                    cacheKey: msg.cacheKey || cacheKey,
-                    cached: false,
-                    state: 'complete',
-                    stage: 'complete',
-                    progress: 1,
-                    manifest: msg.manifest || null,
-                    activeProvider: msg.activeProvider || (msg.manifest && msg.manifest.executionProvider) || null,
-                    fallbackReason: msg.fallbackReason || null,
-                    durationMs: Number.isFinite(msg.durationMs) ? msg.durationMs : (Date.now() - startedAt),
+                const resolvedCacheKey = msg.cacheKey || cacheKey;
+                const activeProvider = msg.activeProvider || (msg.manifest && msg.manifest.executionProvider) || null;
+                const fallbackReason = msg.fallbackReason || null;
+                // Main is the single writer of index.json and runs LRU eviction while cacheKey is still pinned.
+                if (msg.manifest && this.cacheManager) {
+                    try {
+                        this.cacheManager.recordCommittedEntry?.(msg.manifest, msg.entrySizeBytes);
+                    } catch (idxErr) {
+                        this._logWarn(
+                            `[stem-job-manager] recordCommittedEntry failed for ${job.jobId}:`,
+                            idxErr && idxErr.message ? idxErr.message : idxErr
+                        );
+                    }
+                    try {
+                        this.cacheManager.evictIfNeeded?.();
+                    } catch (evictErr) {
+                        this._logWarn(
+                            `[stem-job-manager] evictIfNeeded failed for ${job.jobId}:`,
+                            evictErr && evictErr.message ? evictErr.message : evictErr
+                        );
+                    }
+                }
+                terminalOutcome = {
+                    type: 'complete',
+                    statusPatch: {
+                        state: 'complete',
+                        stage: 'complete',
+                        progress: 1,
+                        cached: false,
+                        cacheKey: resolvedCacheKey,
+                        activeProvider,
+                        fallbackReason,
+                        error: null,
+                        code: null,
+                    },
+                    payload: {
+                        jobId: job.jobId,
+                        trackId: job.trackId,
+                        modelId: job.modelId,
+                        cacheKey: resolvedCacheKey,
+                        cached: false,
+                        state: 'complete',
+                        stage: 'complete',
+                        progress: 1,
+                        manifest: msg.manifest || null,
+                        activeProvider,
+                        fallbackReason,
+                        durationMs: Number.isFinite(msg.durationMs) ? msg.durationMs : (Date.now() - startedAt),
+                    },
                 };
-                this._setJobStatus(job, {
-                    state: 'complete',
-                    stage: 'complete',
-                    progress: 1,
-                    cached: false,
-                    cacheKey: completePayload.cacheKey,
-                    activeProvider: completePayload.activeProvider,
-                    fallbackReason: completePayload.fallbackReason,
-                    error: null,
-                    code: null,
-                });
-                this._emit('complete', completePayload);
                 return;
             }
 
             if (workerResult && workerResult.cancelled) {
-                if (timedOut) {
-                    this._finishError(job, {
+                terminalOutcome = timedOut
+                    ? {
+                        type: 'error',
+                        error: {
+                            code: 'JOB_TIMEOUT',
+                            message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
+                            recoverable: true,
+                        },
+                    }
+                    : { type: 'cancelled' };
+                return;
+            }
+
+            if (timedOut) {
+                terminalOutcome = {
+                    type: 'error',
+                    error: {
                         code: 'JOB_TIMEOUT',
                         message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
                         recoverable: true,
-                    });
-                } else {
-                    this._finishCancelled(job);
-                }
+                    },
+                };
                 return;
             }
 
-            if (timedOut) {
-                this._finishError(job, {
-                    code: 'JOB_TIMEOUT',
-                    message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
+            terminalOutcome = {
+                type: 'error',
+                error: (workerResult && workerResult.error) || {
+                    code: 'WORKER_ERROR',
+                    message: 'Stem worker failed without details',
                     recoverable: true,
-                });
-                return;
-            }
-
-            this._finishError(job, (workerResult && workerResult.error) || {
-                code: 'WORKER_ERROR',
-                message: 'Stem worker failed without details',
-                recoverable: true,
-            });
+                },
+            };
         } catch (err) {
             if (timedOut) {
-                this._finishError(job, {
-                    code: 'JOB_TIMEOUT',
-                    message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
-                    recoverable: true,
-                });
+                terminalOutcome = {
+                    type: 'error',
+                    error: {
+                        code: 'JOB_TIMEOUT',
+                        message: `Stem separation timed out after ${this.jobTimeoutMs}ms`,
+                        recoverable: true,
+                    },
+                };
             } else if (job.cancelled || (err && (err.code === 'ABORTED' || err.name === 'AbortError'))) {
-                this._finishCancelled(job);
+                terminalOutcome = { type: 'cancelled' };
             } else {
-                this._finishError(job, normalizeJobError(err, 'JOB_ERROR', true));
+                terminalOutcome = {
+                    type: 'error',
+                    error: normalizeJobError(err, 'JOB_ERROR', true),
+                };
             }
         } finally {
+            job.finalizing = true;
             if (jobTimer) clearTimeout(jobTimer);
+            if (forceKillTimer) clearTimeout(forceKillTimer);
             job.settleWorker = null;
             job.dispatchedToWorker = false;
             if (pinnedCacheKey && this.cacheManager && typeof this.cacheManager.unmarkActive === 'function') {
-                try { this.cacheManager.unmarkActive(pinnedCacheKey); } catch (_) {}
+                try {
+                    this.cacheManager.unmarkActive(pinnedCacheKey);
+                } catch (unmarkErr) {
+                    this._logWarn(
+                        `[stem-job-manager] unmarkActive failed for ${job.jobId}:`,
+                        unmarkErr && unmarkErr.message ? unmarkErr.message : unmarkErr
+                    );
+                }
+                pinnedCacheKey = null;
             }
-            if (staged && typeof staged.cleanup === 'function') {
-                try { await staged.cleanup(); } catch (_) {}
+            const stagingCleanupOk = await this._cleanupJobStaging(job, staged);
+            staged = null;
+
+            if (!terminalOutcome) {
+                terminalOutcome = job.cancelled
+                    ? { type: 'cancelled' }
+                    : {
+                        type: 'error',
+                        error: {
+                            code: 'JOB_ERROR',
+                            message: 'Stem job exited without a terminal outcome',
+                            recoverable: true,
+                        },
+                    };
             }
-            job.staged = null;
+
+            if (terminalOutcome.type === 'complete') {
+                this._finishComplete(job, terminalOutcome, { stagingCleanupOk });
+            } else if (terminalOutcome.type === 'cancelled') {
+                this._finishCancelled(job, { stagingCleanupOk });
+            } else {
+                this._finishError(job, terminalOutcome.error, { stagingCleanupOk });
+            }
         }
     }
 
-    _finishCancelled(job) {
-        this._setJobStatus(job, {
-            state: 'cancelled',
-            stage: 'cancelled',
-            error: null,
-            code: 'CANCELLED',
-        });
-        this._emit('cancelled', {
-            jobId: job.jobId,
-            trackId: job.trackId,
-            modelId: job.modelId,
-            state: 'cancelled',
-            stage: 'cancelled',
-        });
+    _emitTerminalOnce(job, type, statusPatch, eventPayload) {
+        if (job.terminalEmitted) return false;
+        const prev = this._statusByJobId.get(job.jobId);
+        if (prev && TERMINAL_STATES.has(prev.state)) {
+            job.terminalEmitted = true;
+            return false;
+        }
+        job.terminalEmitted = true;
+        this._setJobStatus(job, statusPatch);
+        if (this._activeJob === job) {
+            this._activeJob = null;
+        }
+        this._emit(type, eventPayload);
+        return true;
     }
 
-    _finishError(job, errInfo) {
+    _finishComplete(job, completeData, { stagingCleanupOk = true } = {}) {
+        return this._emitTerminalOnce(
+            job,
+            'complete',
+            {
+                ...completeData.statusPatch,
+                stagingCleanupOk,
+            },
+            {
+                ...completeData.payload,
+                stagingCleanupOk,
+            }
+        );
+    }
+
+    _finishCancelled(job, { stagingCleanupOk = true } = {}) {
+        return this._emitTerminalOnce(
+            job,
+            'cancelled',
+            {
+                state: 'cancelled',
+                stage: 'cancelled',
+                error: null,
+                code: 'CANCELLED',
+                stagingCleanupOk,
+            },
+            {
+                jobId: job.jobId,
+                trackId: job.trackId,
+                modelId: job.modelId,
+                state: 'cancelled',
+                stage: 'cancelled',
+                stagingCleanupOk,
+            }
+        );
+    }
+
+    _finishError(job, errInfo, { stagingCleanupOk = true } = {}) {
         const norm = normalizeJobError(errInfo, 'JOB_ERROR', true);
-        this._setJobStatus(job, {
-            state: 'error',
-            stage: 'error',
-            error: norm.message,
-            code: norm.code,
-        });
-        this._emit('error', {
-            jobId: job.jobId,
-            trackId: job.trackId,
-            modelId: job.modelId,
-            state: 'error',
-            stage: 'error',
-            code: norm.code,
-            message: norm.message,
-            error: norm.message,
-            recoverable: norm.recoverable,
-        });
+        return this._emitTerminalOnce(
+            job,
+            'error',
+            {
+                state: 'error',
+                stage: 'error',
+                error: norm.message,
+                code: norm.code,
+                stagingCleanupOk,
+            },
+            {
+                jobId: job.jobId,
+                trackId: job.trackId,
+                modelId: job.modelId,
+                state: 'error',
+                stage: 'error',
+                code: norm.code,
+                message: norm.message,
+                error: norm.message,
+                recoverable: norm.recoverable,
+                stagingCleanupOk,
+            }
+        );
     }
 
     cancelJob(payloadOrJobId) {
@@ -1116,7 +1298,7 @@ class StemJobManager {
 
         // Check active job
         const active = this._activeJob;
-        if (active && ((jobId && active.jobId === jobId) || (trackId && active.trackId === trackId))) {
+        if (active && !active.finalizing && !active.terminalEmitted && ((jobId && active.jobId === jobId) || (trackId && active.trackId === trackId))) {
             active.cancelled = true;
             try { active.abortController.abort(); } catch (_) {}
             if (active.dispatchedToWorker && this._worker) {
@@ -1153,10 +1335,7 @@ class StemJobManager {
             if (typeof active.settleWorker === 'function') {
                 active.settleWorker({ ok: false, cancelled: true });
             }
-            if (active.staged && typeof active.staged.cleanup === 'function') {
-                try { await active.staged.cleanup(); } catch (_) {}
-                active.staged = null;
-            }
+            await this._cleanupJobStaging(active, active.staged);
         }
 
         await this._stopWorkerGracefully();

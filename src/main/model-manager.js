@@ -47,17 +47,21 @@ const VALID_MODEL_STATUSES = new Set(['BLOCKED', 'VERIFIED', 'READY', 'USER_VERI
 const USER_MODELS_FILENAME = 'user-models.json';
 const MAX_USER_MODEL_BYTES = 1024 * 1024 * 1024; // 1 GiB
 const MAX_MODEL_ID_LEN = 80;
+const MAX_ONNX_FILENAME_LEN = 128;
 const MODEL_ID_RE = /^[a-z0-9-]+$/;
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 const SAFE_ONNX_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.onnx$/i;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const UNSUPPORTED_PLATFORM_REASON = 'Requires 64-bit Windows (x64/ARM64), Apple Silicon, or Linux x64';
 
 let cachedDefaultOrtProbe = null;
 
 function isSafeOnnxFilename(filename) {
-    if (typeof filename !== 'string' || !filename.length) return false;
+    if (typeof filename !== 'string' || !filename.length || filename.length > MAX_ONNX_FILENAME_LEN) return false;
     if (filename.includes('\0') || filename.includes('/') || filename.includes('\\')) return false;
     if (filename.includes('..')) return false;
     if (path.basename(filename) !== filename) return false;
+    if (WINDOWS_RESERVED_NAME_RE.test(filename)) return false;
     return SAFE_ONNX_FILENAME_RE.test(filename);
 }
 
@@ -124,12 +128,19 @@ function copyFileAndHashStream(srcPath, dstPartPath, maxBytes) {
         const fail = (err) => {
             if (settled) return;
             settled = true;
+            const cleanup = () => {
+                try {
+                    if (fs.existsSync(dstPartPath)) fs.rmSync(dstPartPath, { force: true });
+                } catch (_) { /* ignore cleanup failure */ }
+                reject(err);
+            };
             readStream.destroy();
-            writeStream.destroy();
-            try {
-                if (fs.existsSync(dstPartPath)) fs.rmSync(dstPartPath, { force: true });
-            } catch (_) { /* ignore cleanup failure */ }
-            reject(err);
+            if (writeStream.closed || writeStream.destroyed) {
+                cleanup();
+            } else {
+                writeStream.once('close', cleanup);
+                writeStream.destroy();
+            }
         };
 
         readStream.on('data', (chunk) => {
@@ -171,11 +182,12 @@ function extractSessionMetadata(session) {
     return { inputNames, outputNames, inputMetadata, outputMetadata };
 }
 
-function checkDirectMlDllPresent() {
+function checkDirectMlDllPresent(arch = process.arch) {
+    if (arch !== 'x64' && arch !== 'arm64') return false;
     try {
         const entryPath = require.resolve('onnxruntime-node');
         const pkgRoot = path.resolve(path.dirname(entryPath), '..');
-        const relDll = path.join('bin', 'napi-v6', 'win32', 'x64', 'DirectML.dll');
+        const relDll = path.join('bin', 'napi-v6', 'win32', arch, 'DirectML.dll');
         const primary = path.join(pkgRoot, relDll);
         if (fs.existsSync(primary)) return true;
         if (pkgRoot.includes(`${path.sep}app.asar${path.sep}`)) {
@@ -189,6 +201,90 @@ function checkDirectMlDllPresent() {
     } catch (_) {
         return false;
     }
+}
+
+function validateMdxPreprocessing(preprocessing) {
+    if (!preprocessing || typeof preprocessing !== 'object' || Array.isArray(preprocessing)) {
+        throw new Error('Missing preprocessing config');
+    }
+    return validateMdxSpec({
+        nFft: preprocessing.nFft,
+        hopLength: preprocessing.hopLength,
+        dimF: preprocessing.dimF,
+        dimT: preprocessing.dimT,
+        compensate: preprocessing.compensate,
+        overlap: preprocessing.overlap,
+        inputName: preprocessing.inputTensorName,
+        outputName: preprocessing.outputTensorName,
+        sampleRate: preprocessing.sampleRate,
+        ...(preprocessing.primaryStem !== undefined ? { primaryStem: preprocessing.primaryStem } : {}),
+    });
+}
+
+function findTensorMetadataEntry(metaContainer, name) {
+    if (!metaContainer || typeof metaContainer !== 'object') return { present: false, entry: null };
+    if (Array.isArray(metaContainer)) {
+        if (metaContainer.length === 0) return { present: false, entry: null };
+        return { present: true, entry: metaContainer.find((m) => m && m.name === name) || null };
+    }
+    const keys = Object.keys(metaContainer);
+    if (keys.length === 0) return { present: false, entry: null };
+    return { present: true, entry: metaContainer[name] || null };
+}
+
+function validateOrtTensorMetadata(metaContainer, names, expectedName, expectedShape, role) {
+    const label = role === 'input' ? 'input' : 'output';
+    const upper = label.toUpperCase();
+    if (!names.includes(expectedName)) {
+        return {
+            ok: false,
+            code: `${upper}_NAME_MISMATCH`,
+            error: `Model ${label}s [${names.join(', ')}] do not contain "${expectedName}"`,
+        };
+    }
+
+    const { present, entry } = findTensorMetadataEntry(metaContainer, expectedName);
+    if (!present) {
+        return { ok: true };
+    }
+    if (!entry || typeof entry !== 'object') {
+        return {
+            ok: false,
+            code: `${upper}_METADATA_MISSING`,
+            error: `Model ${label} "${expectedName}" is missing tensor metadata`,
+        };
+    }
+    if (entry.isTensor !== true) {
+        return {
+            ok: false,
+            code: `${upper}_NOT_TENSOR`,
+            error: `Model ${label} "${expectedName}" must be a tensor`,
+        };
+    }
+    if (entry.type !== 'float32') {
+        return {
+            ok: false,
+            code: `${upper}_DTYPE_MISMATCH`,
+            error: `Model ${label} "${expectedName}" must have type "float32", got "${String(entry.type)}"`,
+        };
+    }
+    if (!Array.isArray(entry.shape) || entry.shape.length !== 4) {
+        return {
+            ok: false,
+            code: `${upper}_RANK_MISMATCH`,
+            error: `Model ${label} "${expectedName}" must be rank-4 [batch, 4, ${expectedShape[2]}, ${expectedShape[3]}], got ${JSON.stringify(entry.shape)}`,
+        };
+    }
+    const batchDim = entry.shape[0];
+    const validBatch = batchDim === 1 || (typeof batchDim === 'string' && batchDim.trim().length > 0);
+    if (!validBatch || entry.shape[1] !== 4 || entry.shape[2] !== expectedShape[2] || entry.shape[3] !== expectedShape[3]) {
+        return {
+            ok: false,
+            code: `${upper}_SHAPE_MISMATCH`,
+            error: `Model ${label} "${expectedName}" shape ${JSON.stringify(entry.shape)} does not match [1|symbolic, 4, ${expectedShape[2]}, ${expectedShape[3]}]`,
+        };
+    }
+    return { ok: true };
 }
 
 function readOrtPackageVersion(ort) {
@@ -210,13 +306,13 @@ function probeRuntimeForPlatform({ platform, arch, ortLoader }) {
             supported: false,
             runtimeAvailable: false,
             runtimeVersion: null,
-            runtimeError: '64-bit OS required',
+            runtimeError: UNSUPPORTED_PLATFORM_REASON,
             executionProviders: [],
             defaultProvider: 'none',
             dmlSupported: false,
             cpuSupported: false,
             nodeAbi,
-            reason: '64-bit OS required',
+            reason: UNSUPPORTED_PLATFORM_REASON,
         };
     }
     if (platform === 'darwin' && arch === 'x64') {
@@ -224,13 +320,13 @@ function probeRuntimeForPlatform({ platform, arch, ortLoader }) {
             supported: false,
             runtimeAvailable: false,
             runtimeVersion: null,
-            runtimeError: 'No prebuilt ONNX runtime for darwin/x64',
+            runtimeError: UNSUPPORTED_PLATFORM_REASON,
             executionProviders: [],
             defaultProvider: 'none',
             dmlSupported: false,
             cpuSupported: false,
             nodeAbi,
-            reason: 'No prebuilt ONNX runtime for darwin/x64',
+            reason: UNSUPPORTED_PLATFORM_REASON,
         };
     }
 
@@ -270,9 +366,10 @@ function probeRuntimeForPlatform({ platform, arch, ortLoader }) {
     }
 
     const runtimeVersion = readOrtPackageVersion(ort);
+    const isDmlArch = platform === 'win32' && (arch === 'x64' || arch === 'arm64');
     const hasDmlBinary = ortLoader
-        ? platform === 'win32' && arch === 'x64'
-        : platform === 'win32' && arch === 'x64' && checkDirectMlDllPresent();
+        ? isDmlArch
+        : isDmlArch && checkDirectMlDllPresent(arch);
     const dmlSupported = hasDmlBinary;
     const cpuSupported = true;
     const executionProviders = dmlSupported ? ['dml', 'cpu'] : ['cpu'];
@@ -311,6 +408,7 @@ function validateManifest(manifest) {
         errors.push('Manifest models must be an array');
         return { valid: false, errors };
     }
+    const seenIds = new Set();
     for (let i = 0; i < manifest.models.length; i += 1) {
         const m = manifest.models[i];
         const prefix = `models[${i}]`;
@@ -320,6 +418,10 @@ function validateManifest(manifest) {
         }
         if (typeof m.id !== 'string' || !MODEL_ID_RE.test(m.id) || m.id.length > MAX_MODEL_ID_LEN) {
             errors.push(`${prefix}.id: invalid model id`);
+        } else if (seenIds.has(m.id)) {
+            errors.push(`${prefix}.id: duplicate model id "${m.id}"`);
+        } else {
+            seenIds.add(m.id);
         }
         if (typeof m.name !== 'string' || !m.name.trim()) {
             errors.push(`${prefix}.name: required`);
@@ -337,6 +439,22 @@ function validateManifest(manifest) {
         }
         if (!m.preprocessing || typeof m.preprocessing !== 'object' || Array.isArray(m.preprocessing)) {
             errors.push(`${prefix}.preprocessing: missing preprocessing config`);
+        }
+        if (m.status === 'READY') {
+            if (!m.license || typeof m.license !== 'string' || m.license === 'NOT_VERIFIED' || m.license === 'NOT VERIFIED') {
+                errors.push(`${prefix}.license: READY models require a verified license`);
+            }
+            if (!m.artifact || typeof m.artifact.sha256 !== 'string' || !SHA256_RE.test(m.artifact.sha256)) {
+                errors.push(`${prefix}.artifact.sha256: READY models require pinned 64-hex SHA-256`);
+            }
+            if (!m.artifact || !Number.isInteger(m.artifact.sizeBytes) || m.artifact.sizeBytes <= 0) {
+                errors.push(`${prefix}.artifact.sizeBytes: READY models require positive integer sizeBytes`);
+            }
+            try {
+                validateMdxPreprocessing(m.preprocessing);
+            } catch (err) {
+                errors.push(`${prefix}.preprocessing: READY model invalid spec (${err.message})`);
+            }
         }
         if (m.status === 'USER_VERIFIED') {
             if (m.source !== 'user-imported') {
@@ -464,6 +582,13 @@ function isInferenceAllowed(model, { installed = false } = {}) {
             reason: `Model ${model.id} status is ${model.status}; READY or USER_VERIFIED required`,
         };
     }
+    if (!model.artifact || !Number.isInteger(model.artifact.sizeBytes) || model.artifact.sizeBytes <= 0) {
+        return {
+            allowed: false,
+            code: 'MODEL_SIZE_NOT_PINNED',
+            reason: `Model ${model.id} exact sizeBytes is not pinned`,
+        };
+    }
     if (!installed) {
         return {
             allowed: false,
@@ -529,18 +654,42 @@ class ModelManager {
 
     _loadUserModels() {
         const registryPath = this._userModelsPath();
+        let realRegistry = null;
         try {
             if (!fs.existsSync(registryPath)) return [];
             const stat = fs.lstatSync(registryPath);
             if (stat.isSymbolicLink() || !stat.isFile()) return [];
             const rootReal = fs.realpathSync(this.modelsDir);
-            const realRegistry = fs.realpathSync(registryPath);
+            realRegistry = fs.realpathSync(registryPath);
             if (!isPathContained(rootReal, realRegistry)) return [];
 
-            const parsed = JSON.parse(fs.readFileSync(realRegistry, 'utf8'));
-            const entries = Array.isArray(parsed)
-                ? parsed
-                : (parsed && Array.isArray(parsed.models) ? parsed.models : []);
+            const raw = fs.readFileSync(realRegistry, 'utf8');
+            let parsed;
+            try {
+                parsed = JSON.parse(raw);
+            } catch (parseErr) {
+                const backupPath = `${realRegistry}.corrupt.${Date.now()}`;
+                try {
+                    fs.renameSync(realRegistry, backupPath);
+                    console.warn(`[model-manager] Backed up corrupt ${USER_MODELS_FILENAME} to ${path.basename(backupPath)}: ${parseErr.message}`);
+                } catch (_) {
+                    console.warn(`[model-manager] Failed to back up corrupt ${USER_MODELS_FILENAME}: ${parseErr.message}`);
+                }
+                return [];
+            }
+
+            if (!Array.isArray(parsed) && !(parsed && typeof parsed === 'object' && Array.isArray(parsed.models))) {
+                const backupPath = `${realRegistry}.corrupt.${Date.now()}`;
+                try {
+                    fs.renameSync(realRegistry, backupPath);
+                    console.warn(`[model-manager] Backed up invalid ${USER_MODELS_FILENAME} structure to ${path.basename(backupPath)}`);
+                } catch (_) {
+                    console.warn(`[model-manager] Invalid ${USER_MODELS_FILENAME} structure`);
+                }
+                return [];
+            }
+
+            const entries = Array.isArray(parsed) ? parsed : parsed.models;
             const defaultIds = new Set(this.manifest.models.map((m) => m.id));
             const validModels = [];
             for (const entry of entries) {
@@ -549,24 +698,15 @@ class ModelManager {
                 const check = validateManifest({ schemaVersion: 1, models: [entry] });
                 if (!check.valid) continue;
                 try {
-                    validateMdxSpec({
-                        nFft: entry.preprocessing.nFft,
-                        hopLength: entry.preprocessing.hopLength,
-                        dimF: entry.preprocessing.dimF,
-                        dimT: entry.preprocessing.dimT,
-                        compensate: entry.preprocessing.compensate,
-                        overlap: entry.preprocessing.overlap,
-                        inputName: entry.preprocessing.inputTensorName,
-                        outputName: entry.preprocessing.outputTensorName,
-                        sampleRate: entry.preprocessing.sampleRate,
-                    });
+                    validateMdxPreprocessing(entry.preprocessing);
                 } catch (_) {
                     continue;
                 }
                 validModels.push(entry);
             }
             return validModels;
-        } catch (_) {
+        } catch (err) {
+            console.warn(`[model-manager] Failed to read ${USER_MODELS_FILENAME}: ${err && err.message ? err.message : String(err)}`);
             return [];
         }
     }
@@ -706,6 +846,16 @@ class ModelManager {
             };
         }
 
+        try {
+            validateMdxPreprocessing(model.preprocessing);
+        } catch (err) {
+            return {
+                allowed: false,
+                code: 'INVALID_MODEL_SPEC',
+                reason: `Model ${model.id} preprocessing spec is invalid: ${err.message}`,
+            };
+        }
+
         const resolved = resolveContainedRegularFile(this.modelsDir, model.artifact && model.artifact.filename);
         if (!resolved) {
             return {
@@ -777,7 +927,7 @@ class ModelManager {
         } catch (err) {
             return { ok: false, code: 'INVALID_MODEL_SPEC', error: err.message };
         }
-        const primaryStem = spec && spec.primaryStem === 'instrumental' ? 'instrumental' : 'vocals';
+        const primaryStem = validatedSpec.primaryStem || 'vocals';
 
         let sourceStat;
         try {
@@ -833,12 +983,44 @@ class ModelManager {
             };
         }
 
+        fs.mkdirSync(this.modelsDir, { recursive: true });
+        const rootReal = fs.realpathSync(this.modelsDir);
+        const tempPartPath = path.join(this.modelsDir, `.import-${crypto.randomBytes(8).toString('hex')}.onnx.part`);
+        const cleanupTempPart = () => {
+            try {
+                if (fs.existsSync(tempPartPath)) fs.rmSync(tempPartPath, { force: true });
+            } catch (_) { /* ignore cleanup failure */ }
+        };
+
+        // Stage copy FIRST so hashing and ORT validation run on the exact staged artifact (no TOCTOU)
+        let copyResult;
+        try {
+            copyResult = await copyFileAndHashStream(realSource, tempPartPath, MAX_USER_MODEL_BYTES);
+        } catch (err) {
+            cleanupTempPart();
+            return {
+                ok: false,
+                code: err && err.code ? err.code : 'IMPORT_COPY_FAILED',
+                error: `Failed to copy model file: ${err && err.message ? err.message : String(err)}`,
+            };
+        }
+
+        if (copyResult.sizeBytes <= 0 || copyResult.sizeBytes !== sourceStat.size) {
+            cleanupTempPart();
+            return {
+                ok: false,
+                code: 'SOURCE_MODIFIED_DURING_IMPORT',
+                error: 'Model file size changed during import; please retry',
+            };
+        }
+
         let session = null;
         let sessionMeta;
         try {
-            session = await ort.InferenceSession.create(realSource, { executionProviders: ['cpu'] });
+            session = await ort.InferenceSession.create(tempPartPath, { executionProviders: ['cpu'] });
             sessionMeta = extractSessionMetadata(session);
         } catch (err) {
+            cleanupTempPart();
             return {
                 ok: false,
                 code: 'ONNX_LOAD_FAILED',
@@ -852,78 +1034,35 @@ class ModelManager {
             }
         }
 
-        if (!sessionMeta.inputNames.includes(validatedSpec.inputName)) {
-            return {
-                ok: false,
-                code: 'INPUT_NAME_MISMATCH',
-                error: `Model inputs [${sessionMeta.inputNames.join(', ')}] do not contain "${validatedSpec.inputName}"`,
-            };
+        const expectedShape = [1, 4, validatedSpec.dimF, validatedSpec.dimT];
+        const inputCheck = validateOrtTensorMetadata(
+            sessionMeta.inputMetadata,
+            sessionMeta.inputNames,
+            validatedSpec.inputName,
+            expectedShape,
+            'input'
+        );
+        if (!inputCheck.ok) {
+            cleanupTempPart();
+            return { ok: false, code: inputCheck.code, error: inputCheck.error };
         }
-        if (!sessionMeta.outputNames.includes(validatedSpec.outputName)) {
-            return {
-                ok: false,
-                code: 'OUTPUT_NAME_MISMATCH',
-                error: `Model outputs [${sessionMeta.outputNames.join(', ')}] do not contain "${validatedSpec.outputName}"`,
-            };
-        }
-
-        fs.mkdirSync(this.modelsDir, { recursive: true });
-        const rootReal = fs.realpathSync(this.modelsDir);
-        const tempPartPath = path.join(this.modelsDir, `.import-${crypto.randomBytes(8).toString('hex')}.onnx.part`);
-
-        let copyResult;
-        try {
-            copyResult = await copyFileAndHashStream(realSource, tempPartPath, MAX_USER_MODEL_BYTES);
-        } catch (err) {
-            return {
-                ok: false,
-                code: err && err.code ? err.code : 'IMPORT_COPY_FAILED',
-                error: `Failed to copy model file: ${err && err.message ? err.message : String(err)}`,
-            };
-        }
-
-        if (copyResult.sizeBytes <= 0 || copyResult.sizeBytes !== sourceStat.size) {
-            try {
-                if (fs.existsSync(tempPartPath)) fs.rmSync(tempPartPath, { force: true });
-            } catch (_) { /* ignore cleanup failure */ }
-            return {
-                ok: false,
-                code: 'SOURCE_MODIFIED_DURING_IMPORT',
-                error: 'Model file size changed during import; please retry',
-            };
+        const outputCheck = validateOrtTensorMetadata(
+            sessionMeta.outputMetadata,
+            sessionMeta.outputNames,
+            validatedSpec.outputName,
+            expectedShape,
+            'output'
+        );
+        if (!outputCheck.ok) {
+            cleanupTempPart();
+            return { ok: false, code: outputCheck.code, error: outputCheck.error };
         }
 
         const modelId = `user-${copyResult.sha256.slice(0, 12)}`;
         const filename = `${modelId}.onnx`;
         if (!isSafeOnnxFilename(filename)) {
-            try {
-                if (fs.existsSync(tempPartPath)) fs.rmSync(tempPartPath, { force: true });
-            } catch (_) { /* ignore cleanup failure */ }
+            cleanupTempPart();
             return { ok: false, code: 'INVALID_TARGET_FILENAME', error: 'Derived model filename is unsafe' };
-        }
-
-        const targetPath = path.join(this.modelsDir, filename);
-        try {
-            if (fs.existsSync(targetPath)) {
-                const existingStat = fs.lstatSync(targetPath);
-                if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
-                    throw new Error('Target path exists and is not a regular file');
-                }
-                const existingReal = fs.realpathSync(targetPath);
-                if (!isPathContained(rootReal, existingReal)) {
-                    throw new Error('Target path escapes modelsDir');
-                }
-            }
-            fs.renameSync(tempPartPath, targetPath);
-        } catch (err) {
-            try {
-                if (fs.existsSync(tempPartPath)) fs.rmSync(tempPartPath, { force: true });
-            } catch (_) { /* ignore cleanup failure */ }
-            return {
-                ok: false,
-                code: 'IMPORT_COMMIT_FAILED',
-                error: `Failed to commit imported model: ${err && err.message ? err.message : String(err)}`,
-            };
         }
 
         const rawLabel = typeof label === 'string' && label.trim()
@@ -961,7 +1100,7 @@ class ModelManager {
                 window: 'hann',
                 inputTensorName: validatedSpec.inputName,
                 outputTensorName: validatedSpec.outputName,
-                primaryStem: primaryStem,
+                primaryStem,
             },
             tensorNames: {
                 input: sessionMeta.inputNames,
@@ -978,6 +1117,7 @@ class ModelManager {
 
         const check = validateManifest({ schemaVersion: 1, models: [modelEntry] });
         if (!check.valid) {
+            cleanupTempPart();
             return {
                 ok: false,
                 code: 'INVALID_USER_MANIFEST',
@@ -985,9 +1125,62 @@ class ModelManager {
             };
         }
 
-        const existingModels = this._loadUserModels().filter((m) => m.id !== modelId);
-        existingModels.push(modelEntry);
-        this._saveUserModels(existingModels);
+        const targetPath = path.join(this.modelsDir, filename);
+        let backupPath = null;
+        let createdNewTarget = false;
+        try {
+            if (fs.existsSync(targetPath)) {
+                const existingStat = fs.lstatSync(targetPath);
+                if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+                    throw new Error('Target path exists and is not a regular file');
+                }
+                const existingReal = fs.realpathSync(targetPath);
+                if (!isPathContained(rootReal, existingReal)) {
+                    throw new Error('Target path escapes modelsDir');
+                }
+                backupPath = path.join(this.modelsDir, `.backup-${crypto.randomBytes(6).toString('hex')}.onnx.bak`);
+                fs.renameSync(targetPath, backupPath);
+            } else {
+                createdNewTarget = true;
+            }
+            fs.renameSync(tempPartPath, targetPath);
+        } catch (err) {
+            if (backupPath && fs.existsSync(backupPath) && !fs.existsSync(targetPath)) {
+                try {
+                    fs.renameSync(backupPath, targetPath);
+                } catch (_) { /* ignore rollback error */ }
+            }
+            cleanupTempPart();
+            return {
+                ok: false,
+                code: 'IMPORT_COMMIT_FAILED',
+                error: `Failed to commit imported model: ${err && err.message ? err.message : String(err)}`,
+            };
+        }
+
+        try {
+            const existingModels = this._loadUserModels().filter((m) => m.id !== modelId);
+            existingModels.push(modelEntry);
+            this._saveUserModels(existingModels);
+            if (backupPath && fs.existsSync(backupPath)) {
+                try {
+                    fs.rmSync(backupPath, { force: true });
+                } catch (_) { /* ignore backup cleanup failure */ }
+            }
+        } catch (err) {
+            try {
+                if (backupPath && fs.existsSync(backupPath)) {
+                    fs.renameSync(backupPath, targetPath);
+                } else if (createdNewTarget && fs.existsSync(targetPath)) {
+                    fs.rmSync(targetPath, { force: true });
+                }
+            } catch (_) { /* ignore rollback failure */ }
+            return {
+                ok: false,
+                code: 'IMPORT_SAVE_FAILED',
+                error: `Failed to save imported model registry: ${err && err.message ? err.message : String(err)}`,
+            };
+        }
 
         return { ok: true, model: modelEntry };
     }
