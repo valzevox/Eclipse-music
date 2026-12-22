@@ -2306,24 +2306,63 @@ async function cacheResolvedStreamToDisk(rawStreamUrl, primaryCleanId, secondary
 }
 
 async function downloadTrackToDisk(trackUrl, trackId, platform, meta = {}) {
+  const strictStem = Boolean(meta && meta.strictStem);
+  const callerSignal = meta && meta.signal ? meta.signal : null;
+  const maxInputBytes = Number.isFinite(meta && meta.maxInputBytes) && meta.maxInputBytes > 0
+    ? Math.floor(meta.maxInputBytes)
+    : 0;
+  const allowInsecureTls = meta && meta.allowInsecureTls === false ? false : true;
+  const makeDlErr = (code, message) => {
+    const err = new Error(message);
+    err.code = code;
+    return err;
+  };
+  if (strictStem && callerSignal && callerSignal.aborted) {
+    throw makeDlErr('ABORTED', 'Track download aborted');
+  }
   const cleanId = cleanTrackId(trackId);
   if (!networkScheduler.canRunBackgroundDownload({ explicitOptIn: Boolean(meta && meta.explicitOptIn) })) {
+    if (strictStem) {
+      throw makeDlErr('DOWNLOAD_SCHEDULER_DENIED', 'Background download denied by network scheduler');
+    }
     return;
   }
-  if (downloadingSet.has(cleanId) || await findCachedFile(cleanId)) return;
+  const existingCached = await findCachedFile(cleanId);
+  if (existingCached) return strictStem ? existingCached : undefined;
+  if (downloadingSet.has(cleanId)) {
+    if (strictStem) {
+      throw makeDlErr('DOWNLOAD_IN_PROGRESS', 'Track download already in progress');
+    }
+    return;
+  }
   downloadingSet.add(cleanId);
 
   const tempBase = path.join(CACHE_DIR, `${cleanId}.temp`);
+  const cleanupTempFiles = async () => {
+    try {
+      const files = await fs.promises.readdir(CACHE_DIR);
+      for (const f of files) {
+        if (f.startsWith(`${cleanId}.temp`)) {
+          try { await fs.promises.unlink(path.join(CACHE_DIR, f)); } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  };
 
   const args = [
     '--no-config',
     '--no-playlist',
-    '--no-check-certificates',
     '--no-warnings',
     '-x',
     '--audio-format', 'best',
     '-o', `${tempBase}.%(ext)s`
   ];
+  if (allowInsecureTls) {
+    args.push('--no-check-certificates');
+  }
+  if (maxInputBytes > 0) {
+    args.push('--max-filesize', String(maxInputBytes));
+  }
 
   if (platform === 'youtube') {
     args.push('--extractor-args', 'youtube:player_client=android');
@@ -2336,35 +2375,96 @@ async function downloadTrackToDisk(trackUrl, trackId, platform, meta = {}) {
   }
 
   let cmd;
-  try { cmd = ytDlpCommand(args); } catch (e) { downloadingSet.delete(cleanId); try { logger.error('Download command error: ' + (meta.title || trackId), e); } catch (_) {} return; }
+  try {
+    cmd = ytDlpCommand(args);
+  } catch (e) {
+    downloadingSet.delete(cleanId);
+    try { logger.error('Download command error: ' + (meta.title || trackId), e); } catch (_) {}
+    if (strictStem) throw makeDlErr('DOWNLOAD_COMMAND_ERROR', e && e.message ? e.message : String(e));
+    return;
+  }
 
-  return networkScheduler.schedule({
+  const schedPromise = networkScheduler.schedule({
     priority: Priority.BACKGROUND_DOWNLOAD,
     key: `bg:${cleanId}`,
     explicitOptIn: Boolean(meta && meta.explicitOptIn),
-    fn: (signal) => bgYtDlp(() => new Promise((done) => {
+    signal: callerSignal,
+    fn: (signal) => bgYtDlp(() => new Promise((done, fail) => {
+      const finishErr = (err) => {
+        if (strictStem) fail(err);
+        else done();
+      };
       if (signal && signal.aborted) {
         downloadingSet.delete(cleanId);
-        return done();
+        return finishErr(makeDlErr('ABORTED', 'Track download aborted'));
       }
-      const proc = spawn(cmd.bin, cmd.args, { windowsHide: true });
-      const onAbort = () => {
+      const proc = spawn(cmd.bin, cmd.args, { windowsHide: true, shell: false });
+      let aborted = false;
+      let oversized = false;
+      let timedOut = false;
+      let settled = false;
+      const killProc = () => {
         try { proc.kill('SIGKILL'); } catch (_) {}
+      };
+      const onAbort = () => {
+        aborted = true;
+        killProc();
       };
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
       let downloadTimer = null;
       if (DOWNLOAD_TIMEOUT_MS > 0) {
         downloadTimer = setTimeout(() => {
-          try { proc.kill('SIGKILL'); } catch (e) {}
+          timedOut = true;
+          killProc();
         }, DOWNLOAD_TIMEOUT_MS);
+        if (typeof downloadTimer.unref === 'function') downloadTimer.unref();
       }
+      let sizeCheckTimer = null;
+      if (maxInputBytes > 0) {
+        sizeCheckTimer = setInterval(async () => {
+          if (oversized || settled) return;
+          try {
+            const files = await fs.promises.readdir(CACHE_DIR);
+            let total = 0;
+            for (const f of files) {
+              if (!f.startsWith(`${cleanId}.temp`)) continue;
+              const st = await fs.promises.stat(path.join(CACHE_DIR, f));
+              total += st.size;
+              if (st.size > maxInputBytes || total > maxInputBytes) {
+                oversized = true;
+                killProc();
+                return;
+              }
+            }
+          } catch (_) {}
+        }, 500);
+        if (typeof sizeCheckTimer.unref === 'function') sizeCheckTimer.unref();
+      }
+      const cleanupTimers = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        if (downloadTimer) clearTimeout(downloadTimer);
+        if (sizeCheckTimer) clearInterval(sizeCheckTimer);
+      };
       let downloadStderr = '';
       if (proc.stdout) proc.stdout.resume();
       if (proc.stderr) proc.stderr.on('data', (d) => { downloadStderr += d.toString(); });
       proc.on('close', async (code) => {
-        if (signal) signal.removeEventListener('abort', onAbort);
-        if (downloadTimer) clearTimeout(downloadTimer);
+        if (settled) return;
+        settled = true;
+        cleanupTimers();
         downloadingSet.delete(cleanId);
+        if (aborted || (signal && signal.aborted)) {
+          await cleanupTempFiles();
+          return finishErr(makeDlErr('ABORTED', 'Track download aborted'));
+        }
+        if (oversized) {
+          await cleanupTempFiles();
+          return finishErr(makeDlErr('INPUT_TOO_LARGE', `Downloaded audio exceeds maxInputBytes (${maxInputBytes})`));
+        }
+        if (timedOut) {
+          await cleanupTempFiles();
+          return finishErr(makeDlErr('DOWNLOAD_TIMEOUT', 'Track download timed out'));
+        }
         if (code !== 0 && downloadStderr) console.error('download failed:', downloadStderr.slice(0, 500));
         if (code === 0) {
           try {
@@ -2372,6 +2472,10 @@ async function downloadTrackToDisk(trackUrl, trackId, platform, meta = {}) {
             const tempFile = files.map(f => path.join(CACHE_DIR, f)).find(f => f.startsWith(tempBase + '.') && !f.endsWith('.part'));
             if (tempFile) {
               const stat = await fs.promises.stat(tempFile);
+              if (maxInputBytes > 0 && stat.size > maxInputBytes) {
+                try { await fs.promises.unlink(tempFile); } catch (_) {}
+                return finishErr(makeDlErr('INPUT_TOO_LARGE', `Downloaded audio exceeds maxInputBytes (${maxInputBytes})`));
+              }
               if (stat.size > 60000) {
                 const ext = path.extname(tempFile);
                 const outputPath = path.join(CACHE_DIR, `${cleanId}${ext}`);
@@ -2409,33 +2513,46 @@ async function downloadTrackToDisk(trackUrl, trackId, platform, meta = {}) {
                     }
                   } catch (_) {}
                 }
+                return done(strictStem ? outputPath : undefined);
               } else {
-              try { await fs.promises.unlink(tempFile); } catch (e) {}
+                try { await fs.promises.unlink(tempFile); } catch (e) {}
+                if (strictStem) return finishErr(makeDlErr('DOWNLOAD_EMPTY', 'Downloaded audio file is too small'));
+              }
+            } else if (strictStem) {
+              return finishErr(makeDlErr('DOWNLOAD_FAILED', 'Downloader exited cleanly without creating an audio file'));
             }
+          } catch (e) {
+            if (strictStem) return finishErr(e);
           }
-        } catch (e) {}
-      } else {
-        try { logger.error('Download failure: ' + (meta.title || trackId) + ' (exit code ' + code + ')'); } catch (_) {}
-        try {
-          const files = await fs.promises.readdir(CACHE_DIR);
-          for (const f of files) {
-            if (f.startsWith(`${cleanId}.temp`)) {
-              try { await fs.promises.unlink(path.join(CACHE_DIR, f)); } catch (e) {}
-            }
+        } else {
+          try { logger.error('Download failure: ' + (meta.title || trackId) + ' (exit code ' + code + ')'); } catch (_) {}
+          await cleanupTempFiles();
+          if (strictStem) {
+            return finishErr(makeDlErr('DOWNLOAD_FAILED', `Downloader exited with code ${code}`));
           }
-        } catch (e) {}
+        }
+        done();
+      });
+      proc.on('error', async (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupTimers();
+        downloadingSet.delete(cleanId);
+        await cleanupTempFiles();
+        try { logger.error('Download spawn error: ' + (meta.title || trackId), err); } catch (_) {}
+        finishErr(err);
+      });
+    }))
+  });
+  return schedPromise.catch((err) => {
+    downloadingSet.delete(cleanId);
+    if (strictStem) {
+      if (callerSignal && callerSignal.aborted) {
+        throw makeDlErr('ABORTED', 'Track download aborted');
       }
-      done();
-    });
-    proc.on('error', (err) => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      if (downloadTimer) clearTimeout(downloadTimer);
-      downloadingSet.delete(cleanId);
-      try { logger.error('Download spawn error: ' + (meta.title || trackId), err); } catch (_) {}
-      done();
-    });
-  }))
-  }).catch(() => { downloadingSet.delete(cleanId); });
+      throw err;
+    }
+  });
 }
 
 async function prefetchTrack(trackUrl, trackId, platform) {
@@ -13693,9 +13810,29 @@ function isSafeCanonicalTrackId(trackId) {
 }
 
 async function resolveContainedRegularFile(candidatePath, rootDir) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim() || candidatePath.includes('\0')) {
+    return null;
+  }
   try {
-    const rootReal = await fs.promises.realpath(rootDir);
-    const targetReal = await fs.promises.realpath(candidatePath);
+    const rootResolved = path.resolve(rootDir);
+    const candidateResolved = path.resolve(candidatePath);
+    const rootReal = await fs.promises.realpath(rootResolved);
+    // Reject symlinks on the original un-dereferenced path before calling realpathSync/realpath
+    const lst = await fs.promises.lstat(candidateResolved);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+
+    // Also reject symlinked intermediate directories inside rootDir
+    const relFromRoot = path.relative(rootResolved, candidateResolved);
+    if (relFromRoot && relFromRoot !== '..' && !relFromRoot.startsWith('..' + path.sep) && !path.isAbsolute(relFromRoot)) {
+      let cur = rootResolved;
+      for (const seg of relFromRoot.split(path.sep)) {
+        cur = path.join(cur, seg);
+        const segLst = await fs.promises.lstat(cur);
+        if (segLst.isSymbolicLink()) return null;
+      }
+    }
+
+    const targetReal = await fs.promises.realpath(candidateResolved);
     const rel = path.relative(rootReal, targetReal);
     if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
       return null;
@@ -13706,6 +13843,37 @@ async function resolveContainedRegularFile(candidatePath, rootDir) {
   } catch (_) {
     return null;
   }
+}
+
+async function findExactDownloadedFile(title, artist, trackId = '') {
+  if (!downloadsIndex || Date.now() - downloadsIndexBuiltAt > DOWNLOADS_INDEX_TTL) {
+    await buildDownloadsIndex();
+  }
+  if (!downloadsIndex || downloadsIndex.size === 0) return null;
+
+  const safeId = typeof trackId === 'string' && isSafeCanonicalTrackId(trackId)
+    ? sanitizeFilename(trackId).toLowerCase()
+    : '';
+  if (safeId) {
+    const byExactId = downloadsIndex.get(safeId);
+    if (byExactId) return byExactId;
+    const idSuffix = ` [${safeId}]`;
+    for (const [k, v] of downloadsIndex.entries()) {
+      if (k.endsWith(idSuffix)) return v;
+    }
+  }
+
+  const normArtist = sanitizeFilename(artist || '').toLowerCase();
+  const normTitle = sanitizeFilename(title || '').toLowerCase();
+  if (normArtist && normTitle) {
+    const exactPair = downloadsIndex.get(`${normArtist} - ${normTitle}`);
+    if (exactPair) return exactPair;
+  }
+  if (normTitle) {
+    const unknownPair = downloadsIndex.get(`${sanitizeFilename('unknown artist').toLowerCase()} - ${normTitle}`);
+    if (unknownPair) return unknownPair;
+  }
+  return null;
 }
 
 async function getLibraryItemPath(trackId) {
@@ -13729,8 +13897,7 @@ async function findDownloadedFileById(trackId) {
   const meta = (Object.prototype.hasOwnProperty.call(trackMetadataIndex, cleanId) && trackMetadataIndex[cleanId])
     || (Object.prototype.hasOwnProperty.call(libraryIndex, trackId) && libraryIndex[trackId])
     || null;
-  if (!meta || (!meta.title && !meta.artist)) return null;
-  const filename = await findDownloadedFile(meta.title, meta.artist);
+  const filename = await findExactDownloadedFile(meta && meta.title, meta && meta.artist, trackId);
   if (!filename || typeof filename !== 'string' || filename.includes('\0') || path.basename(filename) !== filename) {
     return null;
   }
@@ -13816,6 +13983,8 @@ async function resolveAndDownloadTrack(trackId, options = {}) {
         if (resp.ok && resp.body) {
           const contentLen = Number(resp.headers.get('content-length') || 0);
           if (Number.isFinite(contentLen) && contentLen > maxInputBytes) {
+            try { await resp.body.cancel(); } catch (_) {}
+            controller.abort();
             const err = new Error('Remote audio exceeds max allowed input size');
             err.code = 'INPUT_TOO_LARGE';
             throw err;
@@ -13864,32 +14033,26 @@ async function resolveAndDownloadTrack(trackId, options = {}) {
   }
 
   throwIfAborted();
-  const dlPromise = downloadTrackToDisk(
+  await downloadTrackToDisk(
     `https://www.youtube.com/watch?v=${videoId}`,
     cleanId,
     'youtube',
-    { ...(meta || {}), explicitOptIn: true }
+    {
+      ...(meta || {}),
+      explicitOptIn: true,
+      strictStem: true,
+      allowInsecureTls: false,
+      signal,
+      maxInputBytes,
+    }
   );
-  if (signal) {
-    await new Promise((resolve, reject) => {
-      const onAbort = () => {
-        const err = new Error('Track download aborted');
-        err.code = 'ABORTED';
-        reject(err);
-      };
-      if (signal.aborted) return onAbort();
-      signal.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve(dlPromise).then(
-        () => { signal.removeEventListener('abort', onAbort); resolve(); },
-        () => { signal.removeEventListener('abort', onAbort); resolve(); }
-      );
-    });
-  } else {
-    await dlPromise.catch(() => {});
-  }
   throwIfAborted();
   const fallbackCached = await findCachedFile(cleanId);
-  if (!fallbackCached) return null;
+  if (!fallbackCached) {
+    const err = new Error('Track download completed without a cached audio file');
+    err.code = 'SOURCE_NOT_FOUND';
+    throw err;
+  }
   return await resolveContainedRegularFile(fallbackCached, CACHE_DIR);
 }
 

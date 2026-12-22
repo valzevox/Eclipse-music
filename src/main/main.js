@@ -320,7 +320,7 @@ function runGUI() {
         return false;
       }
     },
-    stopBackgroundWork: () => {
+    stopBackgroundWork: async () => {
       isQuitting = true;
       if (storageFlushTimer) {
         clearTimeout(storageFlushTimer);
@@ -335,6 +335,9 @@ function runGUI() {
         libraryDb = null;
       }
       try { discordRPC.destroyRPC(); } catch (_) {}
+      if (typeof cleanupStemSubsystem === 'function') {
+        await cleanupStemSubsystem(2000);
+      }
     },
     timeoutMs: 300
   });
@@ -696,6 +699,25 @@ function runGUI() {
       isQuitting = true;
       shutdownCoordinator.shutdown({ reason: 'window-close' });
     });
+
+    mainWindow.on('closed', () => {
+      if (stemIpcRegistration && typeof stemIpcRegistration.clearAllActivePins === 'function') {
+        try { stemIpcRegistration.clearAllActivePins(); } catch (_) {}
+      }
+    });
+    if (mainWindow.webContents && typeof mainWindow.webContents.on === 'function') {
+      const clearStemPins = () => {
+        if (stemIpcRegistration && typeof stemIpcRegistration.clearAllActivePins === 'function') {
+          try { stemIpcRegistration.clearAllActivePins(); } catch (_) {}
+        }
+      };
+      mainWindow.webContents.on('render-process-gone', clearStemPins);
+      mainWindow.webContents.on('did-start-navigation', (detailsOrEvent, _url, isInPlace, isMainFrame) => {
+        const mainFrame = typeof detailsOrEvent?.isMainFrame === 'boolean' ? detailsOrEvent.isMainFrame : Boolean(isMainFrame);
+        const sameDoc = typeof detailsOrEvent?.isSameDocument === 'boolean' ? detailsOrEvent.isSameDocument : Boolean(isInPlace);
+        if (mainFrame && !sameDoc) clearStemPins();
+      });
+    }
 
     discordRPC.initRPC();
   }
@@ -1714,8 +1736,32 @@ ipcMain.on('window-minimize', () => {
       powerMonitor.on('resume', registerMediaKeys);
       powerMonitor.on('unlock-screen', registerMediaKeys);
       let stemJobManager = null;
+      let stemIpcRegistration = null;
+      let stemShutdownPromise = null;
+      let stemWillQuitDone = false;
       let stemInitStatus = { initialized: false, error: null, stemProtocolRegistered: false };
-      app.on('will-quit', () => {
+      function cleanupStemSubsystem(timeoutMs = 2000) {
+        if (stemIpcRegistration) {
+          try { stemIpcRegistration.clearAllActivePins?.(); } catch (_) {}
+          try { stemIpcRegistration.dispose?.(); } catch (_) {}
+          stemIpcRegistration = null;
+        }
+        if (stemShutdownPromise) return stemShutdownPromise;
+        if (!stemJobManager || typeof stemJobManager.shutdown !== 'function') {
+          stemShutdownPromise = Promise.resolve();
+          return stemShutdownPromise;
+        }
+        const mgr = stemJobManager;
+        stemShutdownPromise = Promise.race([
+          Promise.resolve().then(() => mgr.shutdown()).catch(() => {}),
+          new Promise((resolve) => {
+            const t = setTimeout(resolve, timeoutMs);
+            if (typeof t.unref === 'function') t.unref();
+          }),
+        ]);
+        return stemShutdownPromise;
+      }
+      app.on('will-quit', (event) => {
         try {
           globalShortcut.unregister('MediaPlayPause');
           globalShortcut.unregister('MediaNextTrack');
@@ -1723,11 +1769,22 @@ ipcMain.on('window-minimize', () => {
         } catch (e) {}
         globalShortcut.unregisterAll();
         try { require('./lan-sync').stop(); } catch (_) {}
-        try {
-          if (stemJobManager && typeof stemJobManager.shutdown === 'function') {
-            stemJobManager.shutdown().catch(() => {});
+        if (!stemWillQuitDone && stemJobManager && typeof stemJobManager.shutdown === 'function') {
+          let pendingUpdater = false;
+          try { pendingUpdater = Boolean(require('./updater').hasPendingQuitInstall?.()); } catch (_) {}
+          if (pendingUpdater) {
+            stemWillQuitDone = true;
+            cleanupStemSubsystem(2000);
+          } else {
+            event.preventDefault();
+            cleanupStemSubsystem(2000).finally(() => {
+              stemWillQuitDone = true;
+              app.quit();
+            });
           }
-        } catch (_) {}
+        } else {
+          cleanupStemSubsystem(2000);
+        }
       });
 
       let preMiniLyricsH = null;
@@ -3218,86 +3275,92 @@ ipcMain.on('window-minimize', () => {
       app.whenReady().then(() => {
         if (!stemIpcInitialized) {
           stemIpcInitialized = true;
-          try {
-            const { ModelManager } = require('./model-manager');
-            const { StemCacheManager } = require('../server/stem-worker');
-            const { StemSourceResolver } = require('./stem-source-resolver');
-            const { StemJobManager } = require('./stem-job-manager');
-            const { registerStemIpc } = require('./stem-ipc');
-            const serverExports = require('../server/server');
-            const { CACHE_DIR } = require('../shared/platform');
+          (async () => {
+            try {
+              const { ModelManager } = require('./model-manager');
+              const { StemCacheManager } = require('../server/stem-worker');
+              const { StemSourceResolver } = require('./stem-source-resolver');
+              const { StemJobManager } = require('./stem-job-manager');
+              const { registerStemIpc } = require('./stem-ipc');
+              const serverExports = require('../server/server');
+              const { CACHE_DIR } = require('../shared/platform');
 
-            const stemUserData = app.getPath('userData');
-            const stemModelsDir = path.join(stemUserData, 'stem-models');
-            const stemCacheDir = path.join(stemUserData, 'stem-cache');
-            const stemStagingDir = path.join(stemUserData, 'stem-staging');
+              const stemUserData = app.getPath('userData');
+              const stemModelsDir = path.join(stemUserData, 'stem-models');
+              const stemCacheDir = path.join(stemUserData, 'stem-cache');
+              const stemStagingDir = path.join(stemUserData, 'stem-staging');
 
-            const modelManager = new ModelManager({ modelsDir: stemModelsDir });
-            const cacheManager = new StemCacheManager({ cacheRoot: stemCacheDir });
-            if (typeof cacheManager.initialize === 'function') {
-              try { cacheManager.initialize(); } catch (cacheInitErr) {
-                console.error('[stem] cache init failed:', cacheInitErr && cacheInitErr.message ? cacheInitErr.message : cacheInitErr);
+              const modelManager = new ModelManager({ modelsDir: stemModelsDir });
+              const cacheManager = new StemCacheManager({ cacheRoot: stemCacheDir });
+              if (typeof cacheManager.initialize === 'function') {
+                try { cacheManager.initialize(); } catch (cacheInitErr) {
+                  console.error('[stem] cache init failed:', cacheInitErr && cacheInitErr.message ? cacheInitErr.message : cacheInitErr);
+                }
               }
+
+              const sourceResolver = new StemSourceResolver({
+                stagingDir: stemStagingDir,
+                cacheDir: CACHE_DIR,
+                libraryDir: LIBRARY_DIR,
+                ffmpegPath: resolveBinary('ffmpeg'),
+                serverHelpers: {
+                  getLibraryItemPath: serverExports.getLibraryItemPath,
+                  findCachedFile: serverExports.findCachedFile,
+                  findDownloadedFileById: serverExports.findDownloadedFileById,
+                  findDownloadedFile: serverExports.findDownloadedFile,
+                  getDownloadsDir: serverExports.getDownloadsDir,
+                  resolveAndDownloadTrack: serverExports.resolveAndDownloadTrack,
+                },
+              });
+              try {
+                await sourceResolver.sweepStagingDir();
+              } catch (sweepErr) {
+                console.error('[stem] staging sweep failed:', sweepErr && sweepErr.message ? sweepErr.message : sweepErr);
+              }
+              if (isQuitting) return;
+
+              let emitStemProgress = () => {};
+              stemJobManager = new StemJobManager({
+                workerPath: path.join(__dirname, '..', 'server', 'stem-worker.js'),
+                forkFn: (workerPath) => utilityProcess.fork(workerPath, [], { serviceName: 'Eclipse Stem Worker' }),
+                modelManager,
+                cacheManager,
+                sourceResolver,
+                cacheDir: stemCacheDir,
+                maxCacheBytes: cacheManager.maxCacheBytes,
+                onEvent: (eventName, payload) => {
+                  emitStemProgress({ event: eventName, ...payload });
+                },
+                logger,
+              });
+
+              const registration = registerStemIpc({
+                ipcMain,
+                protocol,
+                dialog,
+                modelManager,
+                cacheManager,
+                jobManager: stemJobManager,
+                getInitStatus: () => stemInitStatus,
+                getTargetWindow: () => mainWindow,
+              });
+              stemIpcRegistration = registration;
+              emitStemProgress = registration.emitProgress;
+              stemInitStatus = {
+                initialized: true,
+                error: null,
+                stemProtocolRegistered: Boolean(registration.stemProtocolRegistered),
+              };
+            } catch (stemErr) {
+              const msg = stemErr && stemErr.message ? stemErr.message : String(stemErr);
+              stemInitStatus = {
+                initialized: false,
+                error: msg,
+                stemProtocolRegistered: false,
+              };
+              console.error('[stem] init failed:', stemErr);
             }
-
-            const sourceResolver = new StemSourceResolver({
-              stagingDir: stemStagingDir,
-              cacheDir: CACHE_DIR,
-              libraryDir: LIBRARY_DIR,
-              ffmpegPath: resolveBinary('ffmpeg'),
-              serverHelpers: {
-                getLibraryItemPath: serverExports.getLibraryItemPath,
-                findCachedFile: serverExports.findCachedFile,
-                findDownloadedFileById: serverExports.findDownloadedFileById,
-                findDownloadedFile: serverExports.findDownloadedFile,
-                getDownloadsDir: serverExports.getDownloadsDir,
-                resolveAndDownloadTrack: serverExports.resolveAndDownloadTrack,
-              },
-            });
-            sourceResolver.sweepStagingDir().catch((sweepErr) => {
-              console.error('[stem] staging sweep failed:', sweepErr && sweepErr.message ? sweepErr.message : sweepErr);
-            });
-
-            let emitStemProgress = () => {};
-            stemJobManager = new StemJobManager({
-              workerPath: path.join(__dirname, '..', 'server', 'stem-worker.js'),
-              forkFn: (workerPath) => utilityProcess.fork(workerPath, [], { serviceName: 'Eclipse Stem Worker' }),
-              modelManager,
-              cacheManager,
-              sourceResolver,
-              cacheDir: stemCacheDir,
-              maxCacheBytes: cacheManager.maxCacheBytes,
-              onEvent: (eventName, payload) => {
-                emitStemProgress({ event: eventName, ...payload });
-              },
-              logger,
-            });
-
-            const registration = registerStemIpc({
-              ipcMain,
-              protocol,
-              dialog,
-              modelManager,
-              cacheManager,
-              jobManager: stemJobManager,
-              getInitStatus: () => stemInitStatus,
-              getTargetWindow: () => mainWindow,
-            });
-            emitStemProgress = registration.emitProgress;
-            stemInitStatus = {
-              initialized: true,
-              error: null,
-              stemProtocolRegistered: Boolean(registration.stemProtocolRegistered),
-            };
-          } catch (stemErr) {
-            const msg = stemErr && stemErr.message ? stemErr.message : String(stemErr);
-            stemInitStatus = {
-              initialized: false,
-              error: msg,
-              stemProtocolRegistered: false,
-            };
-            console.error('[stem] init failed:', stemErr);
-          }
+          })();
         }
         const sessionFetchFn = (urlStr, opts) => session.defaultSession.fetch(urlStr, opts);
         global.eclipseSessionFetch = sessionFetchFn;

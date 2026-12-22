@@ -47,6 +47,19 @@ const STEM_IPC_CHANNELS = Object.freeze([
 // Bounded metadata cache avoiding synchronous full-file WAV reads on Range requests.
 const wavHeaderCache = new Map();
 
+function invalidateWavHeaderCache(cacheKey) {
+    if (!cacheKey) {
+        wavHeaderCache.clear();
+        return;
+    }
+    const prefix = `${cacheKey}:`;
+    for (const key of wavHeaderCache.keys()) {
+        if (key.startsWith(prefix)) {
+            wavHeaderCache.delete(key);
+        }
+    }
+}
+
 function validateTrackId(trackId) {
     if (typeof trackId !== 'string' || !TRACK_ID_RE.test(trackId)) {
         throw new Error('Invalid trackId: must match ^[a-zA-Z0-9_-]{1,128}$');
@@ -539,6 +552,7 @@ function registerStemIpc({
             channels: [],
             stemProtocolRegistered,
             emitProgress: () => {},
+            clearAllActivePins: () => {},
             dispose: () => {
                 if (protocol && typeof protocol.unhandle === 'function' && stemProtocolRegistered) {
                     try { protocol.unhandle('eclipse-stem'); } catch (_) {}
@@ -554,6 +568,15 @@ function registerStemIpc({
     }
 
     const activeKeyByTrack = new Map();
+
+    const clearAllActivePins = () => {
+        for (const key of activeKeyByTrack.values()) {
+            if (cacheManager && typeof cacheManager.unmarkActive === 'function') {
+                try { cacheManager.unmarkActive(key); } catch (_) {}
+            }
+        }
+        activeKeyByTrack.clear();
+    };
 
     const releaseTrackPin = (trackId) => {
         const prevKey = activeKeyByTrack.get(trackId);
@@ -773,18 +796,38 @@ function registerStemIpc({
     });
 
     ipcMain.handle('separation:delete-cache', (_event, trackIdOrPayload) => {
+        const collectTrackKeys = (validId) => {
+            if (!cacheManager || typeof cacheManager.readIndex !== 'function') return [];
+            const index = cacheManager.readIndex() || {};
+            return Object.entries(index)
+                .filter(([, meta]) => meta && meta.canonicalTrackId === validId)
+                .map(([key]) => key);
+        };
+        const deleteTrackWithInvalidate = (validId) => {
+            const candidateKeys = collectTrackKeys(validId);
+            const result = normalizeDeleteResult(cacheManager.deleteByTrackId(validId));
+            if (result.deletedCount > 0) {
+                for (const key of candidateKeys) {
+                    if (!(cacheManager.activeCacheKeys && cacheManager.activeCacheKeys.has(key))) {
+                        invalidateWavHeaderCache(key);
+                    }
+                }
+            }
+            return result;
+        };
         if (typeof trackIdOrPayload === 'string') {
-            const validId = validateTrackId(trackIdOrPayload);
-            return normalizeDeleteResult(cacheManager.deleteByTrackId(validId));
+            return deleteTrackWithInvalidate(validateTrackId(trackIdOrPayload));
         }
         const payload = (trackIdOrPayload && typeof trackIdOrPayload === 'object' && !Array.isArray(trackIdOrPayload))
             ? trackIdOrPayload
             : {};
         if (payload.all) {
-            return normalizeDeleteResult(cacheManager.deleteAll());
+            const result = normalizeDeleteResult(cacheManager.deleteAll());
+            invalidateWavHeaderCache();
+            return result;
         }
         if (payload.trackId) {
-            return normalizeDeleteResult(cacheManager.deleteByTrackId(validateTrackId(payload.trackId)));
+            return deleteTrackWithInvalidate(validateTrackId(payload.trackId));
         }
         return { deletedCount: 0, freedBytes: 0, skippedActiveCount: 0 };
     });
@@ -804,7 +847,16 @@ function registerStemIpc({
             releaseTrackPin(validId);
         } else {
             if (typeof payload.cacheKey === 'string' && CACHE_KEY_RE.test(payload.cacheKey)) {
-                pinnedCacheKey = payload.cacheKey;
+                const candidateKey = payload.cacheKey;
+                let meta = null;
+                if (cacheManager && typeof cacheManager.readIndex === 'function') {
+                    const index = cacheManager.readIndex() || {};
+                    meta = index[candidateKey] || null;
+                }
+                if (!meta || meta.canonicalTrackId !== validId) {
+                    throw new Error('Cache key not found or does not belong to track');
+                }
+                pinnedCacheKey = candidateKey;
             } else {
                 const entry = await resolveLatestVerifiedEntry(validId, payload.modelId ? validateModelId(payload.modelId) : null);
                 if (entry) pinnedCacheKey = entry.cacheKey;
@@ -896,12 +948,7 @@ function registerStemIpc({
     });
 
     const dispose = () => {
-        for (const key of activeKeyByTrack.values()) {
-            if (cacheManager && typeof cacheManager.unmarkActive === 'function') {
-                try { cacheManager.unmarkActive(key); } catch (_) {}
-            }
-        }
-        activeKeyByTrack.clear();
+        clearAllActivePins();
         for (const channel of STEM_IPC_CHANNELS) {
             if (typeof ipcMain.removeHandler === 'function') {
                 try { ipcMain.removeHandler(channel); } catch (_) {}
@@ -916,6 +963,7 @@ function registerStemIpc({
         channels: STEM_IPC_CHANNELS,
         stemProtocolRegistered,
         emitProgress,
+        clearAllActivePins,
         dispose,
     };
 }
@@ -927,6 +975,7 @@ module.exports = {
     validateStartOptions,
     validateGains,
     parseByteRange,
+    invalidateWavHeaderCache,
     handleStemProtocolRequest,
     registerStemIpc,
 };
