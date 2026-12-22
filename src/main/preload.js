@@ -191,12 +191,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   separation: {
     getCapabilities: () => ipcRenderer.invoke('separation:get-capabilities'),
-    getStatus: (trackId) => ipcRenderer.invoke('separation:get-status', trackId),
+    getModels: () => ipcRenderer.invoke('separation:get-models'),
+    getCacheStats: () => ipcRenderer.invoke('separation:get-cache-stats'),
+    getInitStatus: () => ipcRenderer.invoke('separation:get-init-status'),
+    importModel: (opts) => ipcRenderer.invoke('separation:import-model', opts || {}),
+    downloadModel: (modelId) => ipcRenderer.invoke('separation:download-model', modelId),
+    getStatus: (trackIdOrJobId) => ipcRenderer.invoke('separation:get-status', trackIdOrJobId),
     start: (trackId, modelId, options) => ipcRenderer.invoke('separation:start', trackId, modelId, options),
-    cancel: (jobId) => ipcRenderer.invoke('separation:cancel', jobId),
-    getStemFiles: (trackId) => ipcRenderer.invoke('separation:get-stem-files', trackId),
-    setActiveMode: (trackId, mode) => ipcRenderer.invoke('separation:set-active-mode', trackId, mode),
-    deleteCache: (trackId) => ipcRenderer.invoke('separation:delete-cache', trackId),
+    cancel: (payload) => ipcRenderer.invoke('separation:cancel', payload),
+    getStemFiles: (trackIdOrPayload) => ipcRenderer.invoke('separation:get-stem-files', trackIdOrPayload),
+    setActiveMode: (trackIdOrPayload, mode, gains) => {
+      const payload = (trackIdOrPayload && typeof trackIdOrPayload === 'object')
+        ? trackIdOrPayload
+        : { trackId: trackIdOrPayload, mode, gains };
+      return ipcRenderer.invoke('separation:set-active-mode', payload);
+    },
+    deleteCache: (trackIdOrPayload) => ipcRenderer.invoke('separation:delete-cache', trackIdOrPayload),
     onProgress: (callback) => {
       if (typeof callback !== 'function') return () => {};
       const handler = (_event, payload) => callback(payload);

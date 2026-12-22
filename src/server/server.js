@@ -13683,9 +13683,219 @@ async function handleInterceptCookie(req, res, deps = {}) {
 }
 
   
+function isSafeCanonicalTrackId(trackId) {
+  if (typeof trackId !== 'string') return false;
+  if (trackId.length < 1 || trackId.length > 128) return false;
+  if (trackId !== trackId.trim()) return false;
+  if (/[\x00-\x1f\x7f/\\:?#]/.test(trackId)) return false;
+  if (trackId === '.' || trackId.includes('..')) return false;
+  return true;
+}
+
+async function resolveContainedRegularFile(candidatePath, rootDir) {
+  try {
+    const rootReal = await fs.promises.realpath(rootDir);
+    const targetReal = await fs.promises.realpath(candidatePath);
+    const rel = path.relative(rootReal, targetReal);
+    if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+      return null;
+    }
+    const stat = await fs.promises.stat(targetReal);
+    if (!stat.isFile()) return null;
+    return targetReal;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function getLibraryItemPath(trackId) {
+  if (!isSafeCanonicalTrackId(trackId)) return null;
+  if (!Object.prototype.hasOwnProperty.call(libraryIndex, trackId)) return null;
+  const item = libraryIndex[trackId];
+  if (!item || typeof item.file !== 'string' || !item.file.trim() || item.file.includes('\0')) return null;
+  if (path.isAbsolute(item.file)) return null;
+  try {
+    const rootReal = await fs.promises.realpath(LIBRARY_DIR);
+    const candidate = path.resolve(rootReal, item.file);
+    return await resolveContainedRegularFile(candidate, rootReal);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function findDownloadedFileById(trackId) {
+  if (!isSafeCanonicalTrackId(trackId)) return null;
+  const cleanId = cleanTrackId(trackId);
+  const meta = (Object.prototype.hasOwnProperty.call(trackMetadataIndex, cleanId) && trackMetadataIndex[cleanId])
+    || (Object.prototype.hasOwnProperty.call(libraryIndex, trackId) && libraryIndex[trackId])
+    || null;
+  if (!meta || (!meta.title && !meta.artist)) return null;
+  const filename = await findDownloadedFile(meta.title, meta.artist);
+  if (!filename || typeof filename !== 'string' || filename.includes('\0') || path.basename(filename) !== filename) {
+    return null;
+  }
+  const dir = getDownloadsDir();
+  return await resolveContainedRegularFile(path.join(dir, filename), dir);
+}
+
+async function resolveAndDownloadTrack(trackId, options = {}) {
+  if (!isSafeCanonicalTrackId(trackId)) return null;
+  const signal = options && options.signal ? options.signal : null;
+  const maxInputBytes = Number.isFinite(options.maxInputBytes) && options.maxInputBytes > 0
+    ? options.maxInputBytes
+    : 300 * 1024 * 1024;
+  const throwIfAborted = () => {
+    if (signal && signal.aborted) {
+      const err = new Error('Track download aborted');
+      err.code = 'ABORTED';
+      throw err;
+    }
+  };
+  throwIfAborted();
+
+  const cachedDirect = await findCachedFile(trackId);
+  if (cachedDirect) {
+    const contained = await resolveContainedRegularFile(cachedDirect, CACHE_DIR);
+    if (contained) return contained;
+  }
+
+  const cleanId = cleanTrackId(trackId);
+  const meta = Object.prototype.hasOwnProperty.call(trackMetadataIndex, cleanId)
+    ? trackMetadataIndex[cleanId]
+    : null;
+  if (meta && (meta.title || meta.artist)) {
+    const cachedByMeta = findCachedFileByMeta(meta.title, meta.artist);
+    if (cachedByMeta) {
+      const contained = await resolveContainedRegularFile(cachedByMeta, CACHE_DIR);
+      if (contained) return contained;
+    }
+  }
+
+  const extractCanonicalVideoId = (val) => {
+    if (typeof val !== 'string') return null;
+    if (/^[a-zA-Z0-9_-]{11}$/.test(val)) return val;
+    const prefixed = /^(?:yt|ytm)[_-]([a-zA-Z0-9_-]{11})$/.exec(val);
+    return prefixed ? prefixed[1] : null;
+  };
+  const videoId = extractCanonicalVideoId(trackId) || (meta ? extractCanonicalVideoId(meta.id) : null);
+  if (!videoId) return null;
+
+  throwIfAborted();
+  let streamUrl = null;
+  try {
+    streamUrl = await fetchDirectYoutubeStreamServer(videoId, 'high', { signal });
+  } catch (_) {
+    streamUrl = null;
+  }
+  throwIfAborted();
+
+  if (typeof streamUrl === 'string' && streamUrl && !streamUrl.includes('.m3u8')) {
+    let parsed = null;
+    try { parsed = new URL(streamUrl); } catch (_) { parsed = null; }
+    if (parsed && parsed.protocol === 'https:') {
+      const ext = (streamUrl.includes('mime=audio%2Fwebm') || streamUrl.includes('mime=audio/webm')) ? '.webm'
+        : (streamUrl.includes('mime=audio%2Fopus') || streamUrl.includes('mime=audio/opus')) ? '.opus'
+        : (streamUrl.includes('.mp3') ? '.mp3' : '.m4a');
+      const finalPath = path.join(CACHE_DIR, `${cleanId}${ext}`);
+      const tempPath = path.join(CACHE_DIR, `${cleanId}.temp.${process.pid}.${crypto.randomBytes(4).toString('hex')}${ext}`);
+      const controller = new AbortController();
+      const onCallerAbort = () => controller.abort();
+      const timer = setTimeout(() => controller.abort(), 60000);
+      if (signal) signal.addEventListener('abort', onCallerAbort, { once: true });
+      let fh = null;
+      let bytesWritten = 0;
+      try {
+        const headers = {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        };
+        if (parsed.hostname.endsWith('googlevideo.com')) {
+          headers['User-Agent'] = googleVideoUserAgent(parsed);
+          headers['Range'] = 'bytes=0-';
+        }
+        const resp = await fetch(streamUrl, { headers, signal: controller.signal });
+        if (resp.ok && resp.body) {
+          const contentLen = Number(resp.headers.get('content-length') || 0);
+          if (Number.isFinite(contentLen) && contentLen > maxInputBytes) {
+            const err = new Error('Remote audio exceeds max allowed input size');
+            err.code = 'INPUT_TOO_LARGE';
+            throw err;
+          }
+          await fs.promises.mkdir(CACHE_DIR, { recursive: true });
+          fh = await fs.promises.open(tempPath, 'w');
+          const reader = resp.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || !value.byteLength) continue;
+            bytesWritten += value.byteLength;
+            if (bytesWritten > maxInputBytes) {
+              try { await reader.cancel(); } catch (_) {}
+              const err = new Error('Remote audio exceeds max allowed input size');
+              err.code = 'INPUT_TOO_LARGE';
+              throw err;
+            }
+            await fh.write(value);
+          }
+          await fh.close();
+          fh = null;
+          if (bytesWritten > 16000) {
+            await fs.promises.rename(tempPath, finalPath);
+            saveTrackMetadata(cleanId, {
+              ...(meta || {}),
+              id: cleanId,
+              platform: (meta && meta.platform) || 'youtube',
+              fileSize: bytesWritten
+            });
+            return await resolveContainedRegularFile(finalPath, CACHE_DIR);
+          }
+        }
+      } catch (err) {
+        if (err && err.code === 'INPUT_TOO_LARGE') throw err;
+        if (signal && signal.aborted) throwIfAborted();
+      } finally {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onCallerAbort);
+        if (fh) { try { await fh.close(); } catch (_) {} }
+        try {
+          if (fs.existsSync(tempPath)) await fs.promises.unlink(tempPath);
+        } catch (_) {}
+      }
+    }
+  }
+
+  throwIfAborted();
+  const dlPromise = downloadTrackToDisk(
+    `https://www.youtube.com/watch?v=${videoId}`,
+    cleanId,
+    'youtube',
+    { ...(meta || {}), explicitOptIn: true }
+  );
+  if (signal) {
+    await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const err = new Error('Track download aborted');
+        err.code = 'ABORTED';
+        reject(err);
+      };
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve(dlPromise).then(
+        () => { signal.removeEventListener('abort', onAbort); resolve(); },
+        () => { signal.removeEventListener('abort', onAbort); resolve(); }
+      );
+    });
+  } else {
+    await dlPromise.catch(() => {});
+  }
+  throwIfAborted();
+  const fallbackCached = await findCachedFile(cleanId);
+  if (!fallbackCached) return null;
+  return await resolveContainedRegularFile(fallbackCached, CACHE_DIR);
+}
+
 function stopServer() { ytmAuth.stopRotationTimer(); return new Promise((resolve) => { if (!server || !server.listening) return resolve(); server.close(() => resolve()); }); }
 
-module.exports = { stopServer, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl };
+module.exports = { stopServer, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl, findCachedFile, findCachedFileByMeta, findDownloadedFile, findDownloadedFileById, getDownloadsDir, getLibraryItemPath, downloadTrackToDisk, cacheResolvedStreamToDisk, resolveAndDownloadTrack };
 
 if (require.main === module) {
   startServer();
