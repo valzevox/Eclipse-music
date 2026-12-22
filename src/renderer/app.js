@@ -2180,10 +2180,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     currentTime: el.nativeAudio && Number.isFinite(el.nativeAudio.currentTime) ? el.nativeAudio.currentTime : 0,
     playbackRate: el.nativeAudio && Number.isFinite(el.nativeAudio.playbackRate) && el.nativeAudio.playbackRate > 0 ? el.nativeAudio.playbackRate : 1.0,
     paused: !(el.nativeAudio && !el.nativeAudio.paused),
+    seeking: Boolean(el.nativeAudio && el.nativeAudio.seeking),
     preservesPitch: el.nativeAudio ? el.nativeAudio.preservesPitch : undefined,
     webkitPreservesPitch: el.nativeAudio ? el.nativeAudio.webkitPreservesPitch : undefined,
     mozPreservesPitch: el.nativeAudio ? el.nativeAudio.mozPreservesPitch : undefined,
   });
+  const unpinStemTrack = (trackId) => {
+    try {
+      if (!trackId) return;
+      const fn = window.electronAPI && window.electronAPI.separation && window.electronAPI.separation.setActiveMode;
+      if (typeof fn === 'function') {
+        Promise.resolve(fn({ trackId: String(trackId), mode: 'original' })).catch(() => {});
+      }
+    } catch (_) {}
+  };
+  const releaseActiveStemsForTrack = (fallbackTrackId = null) => {
+    const mixer = window.stemMixer;
+    const ui = window.stemUI;
+    const prevTrackId = (mixer && mixer._activeTrackId)
+      || (ui && ui.state && ui.state.trackId)
+      || fallbackTrackId
+      || null;
+    const hadPinnedStem = Boolean(
+      (mixer && (mixer._activeTrackId || mixer._activeCacheKey || mixer.mode !== 'original'))
+      || (ui && ui.state && ui.state.activeMode !== 'original')
+    );
+    if (prevTrackId && hadPinnedStem) {
+      unpinStemTrack(prevTrackId);
+    }
+  };
   const syncActiveStems = (targetTime) => {
     try {
       if (window.stemMixer && window.stemMixer.mode !== 'original' && window.stemMixer.stemsReady && Number.isFinite(targetTime)) {
@@ -3484,7 +3509,10 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (el.nativeAudio && !el.nativeAudio.paused) {
       try { el.nativeAudio.pause(); } catch (_) {}
     }
-    try { window.stemMixer?.teardown?.(); } catch (_) {}
+    try {
+      releaseActiveStemsForTrack(state.currentTrack && state.currentTrack.id);
+      window.stemMixer?.teardown?.();
+    } catch (_) {}
     resetLevelWatcher();
     vizPrev = null;
     if (state.currentTrack && state.currentTrack.id !== track.id && !navigatingBack) pushPlayHistory(state.currentTrack);
@@ -3522,7 +3550,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     if (isHandoverTarget) {
       try {
-        window.stemMixer?.resetToOriginal?.('automix_transition');
+        releaseActiveStemsForTrack(state.currentTrack && state.currentTrack.id);
+        window.stemMixer?.resetToOriginal?.('automix_transition', null, window.stemMixer?.mode === 'original' ? { silent: true } : undefined);
         window.stemMixer?.teardown?.();
       } catch (_) {}
     } else {
@@ -3668,7 +3697,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
       if (handoverResult && handoverResult.status === 'handled') {
         try {
-          window.stemMixer?.resetToOriginal?.('automix_transition');
+          releaseActiveStemsForTrack(state.currentTrack && state.currentTrack.id);
+          window.stemMixer?.resetToOriginal?.('automix_transition', null, window.stemMixer?.mode === 'original' ? { silent: true } : undefined);
           window.stemMixer?.teardown?.();
         } catch (_) {}
         if (hlsInstance) { try { hlsInstance.destroy(); } catch (_) {} hlsInstance = null; }

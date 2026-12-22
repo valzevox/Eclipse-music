@@ -124,10 +124,14 @@ class StemMixer {
     this._activeDuration = null;
     this._activeSampleRate = null;
     this._loadGeneration = 0;
+    this._playGen = 0;
     this._loadAbortController = null;
     this._syncTimer = null;
     this._getMasterState = null;
     this._lastSyncStats = { vocals: null, instrumental: null, timestamp: 0 };
+    this._stallDebounceMs = clamp(options.stallDebounceMs ?? 2500, 200, 15000);
+    this._stallTimers = new Map();
+    this._playInFlight = new WeakMap();
 
     this._elementListeners = [];
     this._bindElementListeners();
@@ -154,6 +158,49 @@ class StemMixer {
     return parsed.href;
   }
 
+  _safeGetMasterState() {
+    if (typeof this._getMasterState !== 'function') return null;
+    try {
+      return this._getMasterState() || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _clearStallTimer(el = null) {
+    if (el) {
+      const timer = this._stallTimers.get(el);
+      if (timer) {
+        clearTimeout(timer);
+        this._stallTimers.delete(el);
+      }
+      return;
+    }
+    for (const timer of this._stallTimers.values()) {
+      clearTimeout(timer);
+    }
+    this._stallTimers.clear();
+  }
+
+  _invokeElementPlay(el) {
+    if (!el || typeof el.play !== 'function') return Promise.resolve();
+    const existing = this._playInFlight.get(el);
+    if (existing) return existing;
+    let promise;
+    try {
+      promise = Promise.resolve(el.play());
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    const tracked = promise.finally(() => {
+      if (this._playInFlight.get(el) === tracked) {
+        this._playInFlight.delete(el);
+      }
+    });
+    this._playInFlight.set(el, tracked);
+    return tracked;
+  }
+
   _bindElementListeners() {
     this._unbindElementListeners();
     for (const [label, el] of [
@@ -162,24 +209,46 @@ class StemMixer {
     ]) {
       if (!el || typeof el.addEventListener !== 'function') continue;
 
+      const clearStall = () => this._clearStallTimer(el);
       const onError = (err) => {
+        clearStall();
         const mediaErr = (el.error && el.error.message) ? el.error : err;
         this.resetToOriginal('stem_media_error', mediaErr || new Error(`stem-element-error:${label}`));
       };
       const onStalled = () => {
-        if (this.stemsReady && this.mode !== STEM_MODES.ORIGINAL) {
+        if (!this.stemsReady || this.mode === STEM_MODES.ORIGINAL || this._disposed) return;
+        if (typeof el.readyState === 'number' && el.readyState >= 3) return;
+        if (this._stallTimers.has(el)) return;
+        const master = this._safeGetMasterState();
+        if (master && (master.paused || master.seeking)) return;
+        const timer = setTimeout(() => {
+          this._stallTimers.delete(el);
+          if (this._disposed || !this.stemsReady || this.mode === STEM_MODES.ORIGINAL) return;
+          if (el !== this.vocalsEl && el !== this.instrumentalEl) return;
+          if (typeof el.readyState === 'number' && el.readyState >= 3) return;
+          const curMaster = this._safeGetMasterState();
+          if (curMaster && (curMaster.paused || curMaster.seeking)) return;
           this.resetToOriginal('stem_media_error', new Error(`stem-element-stalled:${label}`));
-        }
+        }, this._stallDebounceMs);
+        if (timer && typeof timer.unref === 'function') timer.unref();
+        this._stallTimers.set(el, timer);
       };
 
-      el.addEventListener('error', onError);
-      el.addEventListener('stalled', onStalled);
-      this._elementListeners.push({ el, type: 'error', handler: onError });
-      this._elementListeners.push({ el, type: 'stalled', handler: onStalled });
+      for (const [type, handler] of [
+        ['error', onError],
+        ['stalled', onStalled],
+        ['canplay', clearStall],
+        ['playing', clearStall],
+        ['progress', clearStall],
+      ]) {
+        el.addEventListener(type, handler);
+        this._elementListeners.push({ el, type, handler });
+      }
     }
   }
 
   _unbindElementListeners() {
+    this._clearStallTimer();
     for (const { el, type, handler } of this._elementListeners) {
       if (el && typeof el.removeEventListener === 'function') {
         el.removeEventListener(type, handler);
@@ -234,6 +303,7 @@ class StemMixer {
 
     if (
       useCrossfade &&
+      (!ctx || ctx.state !== 'suspended') &&
       typeof param.cancelScheduledValues === 'function' &&
       typeof param.setValueAtTime === 'function' &&
       typeof param.linearRampToValueAtTime === 'function'
@@ -265,6 +335,12 @@ class StemMixer {
     }
     const prevMode = this.mode;
     this.mode = mode;
+
+    if (mode === STEM_MODES.ORIGINAL) {
+      this.stemsReady = false;
+      this._playGen += 1;
+      this._clearStallTimer();
+    }
 
     // Never ramp original to 0 while stemsReady === false.
     const targets = this._applyGains(true);
@@ -637,9 +713,11 @@ class StemMixer {
         return;
       }
 
+      const loopPlayGen = this._playGen;
       for (const el of [this.vocalsEl, this.instrumentalEl]) {
-        if (el && el.paused === true && typeof el.play === 'function') {
-          Promise.resolve(el.play()).catch((err) => {
+        if (el && el.paused === true && typeof el.play === 'function' && !this._playInFlight.has(el)) {
+          this._invokeElementPlay(el).catch((err) => {
+            if (this._disposed || loopPlayGen !== this._playGen || this.mode === STEM_MODES.ORIGINAL) return;
             this.resetToOriginal('stem-play-rejected', err);
           });
         }
@@ -688,15 +766,13 @@ class StemMixer {
       this.syncStems(masterTime, safeRate);
     }
 
+    const playGen = ++this._playGen;
     try {
-      await Promise.all(
-        els.map((el) => {
-          if (typeof el.play === 'function') {
-            return Promise.resolve(el.play());
-          }
-          return Promise.resolve();
-        })
-      );
+      await Promise.all(els.map((el) => this._invokeElementPlay(el)));
+
+      if (this._disposed || playGen !== this._playGen || this.mode === STEM_MODES.ORIGINAL) {
+        return { ok: false, rolledBack: false, reason: 'stale-play' };
+      }
 
       for (const el of els) {
         if (el.error) {
@@ -712,12 +788,17 @@ class StemMixer {
       this._applyGains(true);
       return { ok: true, rolledBack: false };
     } catch (err) {
+      if (this._disposed || playGen !== this._playGen) {
+        return { ok: false, rolledBack: false, reason: 'stale-play', error: err };
+      }
       this.rollbackToOriginal('stem-play-rejected', err);
       return { ok: false, rolledBack: true, error: err };
     }
   }
 
   pauseStems() {
+    this._playGen += 1;
+    this._clearStallTimer();
     this._isPlaying = false;
     for (const el of [this.vocalsEl, this.instrumentalEl]) {
       if (el && typeof el.pause === 'function') {
@@ -728,12 +809,15 @@ class StemMixer {
     }
   }
 
-  resetToOriginal(reason = 'stem-reset', error = null) {
-    return this.rollbackToOriginal(reason, error);
+  resetToOriginal(reason = 'stem-reset', error = null, options = undefined) {
+    return this.rollbackToOriginal(reason, error, options);
   }
 
-  rollbackToOriginal(reason = 'stem-error', error = null) {
+  rollbackToOriginal(reason = 'stem-error', error = null, options = undefined) {
+    const silent = Boolean(options && options.silent);
     const previousMode = this.mode;
+    this._playGen += 1;
+    this._clearStallTimer();
     this.stopSyncLoop();
     this.lastError = error || new Error(reason);
     this.stemsReady = false;
@@ -745,17 +829,21 @@ class StemMixer {
     if (previousMode !== STEM_MODES.ORIGINAL && this.onModeChange) {
       this.onModeChange(STEM_MODES.ORIGINAL, previousMode);
     }
-    if (this.onRollback) {
-      this.onRollback({ reason, error: this.lastError, previousMode });
-    }
-    if (this.onFallback) {
-      this.onFallback({ reason, error: this.lastError, previousMode });
+    if (!silent && previousMode !== STEM_MODES.ORIGINAL) {
+      if (this.onRollback) {
+        this.onRollback({ reason, error: this.lastError, previousMode });
+      }
+      if (this.onFallback) {
+        this.onFallback({ reason, error: this.lastError, previousMode });
+      }
     }
     return { mode: this.mode, previousMode, reason };
   }
 
   teardown() {
     this._loadGeneration += 1;
+    this._playGen += 1;
+    this._clearStallTimer();
     if (this._loadAbortController) {
       try { this._loadAbortController.abort(); } catch (_) {}
       this._loadAbortController = null;

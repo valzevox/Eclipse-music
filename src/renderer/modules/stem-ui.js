@@ -202,13 +202,15 @@ class StemUIController {
     this._unsubscribeProgress = null;
     this._pendingTrackRefreshGen = 0;
 
+    this._ownedModeChangeHandler = null;
     if (this.mixer && typeof this.mixer.onModeChange !== 'function') {
-      this.mixer.onModeChange = (mode) => {
+      this._ownedModeChangeHandler = (mode) => {
         if (this.state.activeMode !== mode) {
           this.state.activeMode = mode;
           this._emit();
         }
       };
+      this.mixer.onModeChange = this._ownedModeChangeHandler;
     }
 
     if (this.api && typeof this.api.onProgress === 'function') {
@@ -650,7 +652,9 @@ class StemUIController {
         stage: 'error',
         errorMessage: String(msg),
       });
-      this.setFallbackNotice('Original playback kept active', msg);
+      if (this.state.activeMode !== 'original') {
+        this.setFallbackNotice('Original playback kept active', msg);
+      }
       return this.getState();
     }
 
@@ -791,13 +795,15 @@ class StemUIController {
           trackId: this.state.trackId,
           modelId: this.state.selectedModelId || undefined,
         });
-        if (!files || !files.vocalsUrl || !files.instrumentalUrl) {
+        const vocalsUrl = (files && files.stems && files.stems.vocals) || (files && files.vocalsUrl) || null;
+        const instrumentalUrl = (files && files.stems && files.stems.instrumental) || (files && files.instrumentalUrl) || null;
+        if (!vocalsUrl || !instrumentalUrl) {
           throw new Error('Cached stem files are missing or unavailable.');
         }
         if (files.activeProvider) this.state.activeProvider = String(files.activeProvider);
         const loadRes = await this.mixer.loadStems({
-          vocalsUrl: files.vocalsUrl,
-          instrumentalUrl: files.instrumentalUrl,
+          vocalsUrl,
+          instrumentalUrl,
           trackId: this.state.trackId,
           cacheKey: files.cacheKey || null,
           duration: files.durationSec ?? files.duration ?? null,
@@ -852,10 +858,17 @@ class StemUIController {
       this._emit();
       return { ok: true, mode };
     } catch (err) {
+      const hadActiveStemMode = this.state.activeMode !== 'original' || Boolean(this.mixer && this.mixer.mode !== 'original');
       if (this.mixer && typeof this.mixer.resetToOriginal === 'function') {
         this.mixer.resetToOriginal('stem_mode_failed', err);
       }
-      this.setFallbackNotice('Reverted to Original playback', err);
+      if (!hadActiveStemMode) {
+        this.state.activeMode = 'original';
+        this.state.errorMessage = String(err && err.message ? err.message : err);
+        this._emit();
+      } else if (!this.mixer || typeof this.mixer.onFallback !== 'function') {
+        this.setFallbackNotice('Reverted to Original playback', err);
+      }
       return { ok: false, reason: 'stem_mode_failed', error: err, mode: 'original' };
     }
   }
@@ -969,6 +982,9 @@ class StemUIController {
       }
       const dimT = parseStrictPositiveInt(this._importForm.dimT, 'dimT');
       const sampleRate = parseStrictPositiveInt(this._importForm.sampleRate, 'sampleRate');
+      if (sampleRate < 8000 || sampleRate > 192000) {
+        throw new Error('sampleRate must be between 8000 and 192000.');
+      }
       const compensate = parseStrictFinite(this._importForm.compensate, 'compensate');
       if (compensate <= 0 || compensate > 4) {
         throw new Error('compensate must be > 0 and <= 4.');
@@ -1050,6 +1066,10 @@ class StemUIController {
       try { this._unsubscribeProgress(); } catch (_) {}
       this._unsubscribeProgress = null;
     }
+    if (this.mixer && this._ownedModeChangeHandler && this.mixer.onModeChange === this._ownedModeChangeHandler) {
+      this.mixer.onModeChange = null;
+    }
+    this._ownedModeChangeHandler = null;
     this._listeners.clear();
     this._container = null;
   }
@@ -1102,7 +1122,7 @@ class StemUIController {
       const titleAttr = disabled && stemModeDisabledReason
         ? ` title="${escapeHtml(stemModeDisabledReason)}"`
         : '';
-      return `<button type="button" data-stem-mode="${escapeHtml(id)}" aria-pressed="${isSelected ? 'true' : 'false'}"${disabled ? ' disabled' : ''}${titleAttr} style="flex:1; min-width:0; padding:6px 8px; border-radius:999px; border:1px solid; font-size:11.5px; font-weight:600; transition:all 160ms ease; ${activeStyle} ${disStyle}">${escapeHtml(label)}</button>`;
+      return `<button type="button" data-stem-mode="${escapeHtml(id)}" aria-pressed="${isSelected ? 'true' : 'false'}"${disabled ? ' disabled' : ''}${titleAttr} style="width:100%; min-width:0; box-sizing:border-box; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:6px 8px; border-radius:999px; border:1px solid; font-size:11.5px; font-weight:600; transition:all 160ms ease; ${activeStyle} ${disStyle}">${escapeHtml(label)}</button>`;
     }).join('');
 
     const providerBadgesHtml = [];
@@ -1120,7 +1140,7 @@ class StemUIController {
       : '';
 
     this._container.innerHTML = `
-      <div class="eclipse-stem-panel setting-item" style="backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); background:rgba(18,16,28,0.72); border:1px solid rgba(255,255,255,0.1); border-radius:14px; padding:14px; color:#f4f3ff; margin-top:12px; display:flex; flex-direction:column; gap:10px;">
+      <div class="eclipse-stem-panel setting-item" style="box-sizing:border-box; min-width:0; backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); background:rgba(18,16,28,0.72); border:1px solid rgba(255,255,255,0.1); border-radius:14px; padding:14px; color:#f4f3ff; margin-top:12px; display:flex; flex-direction:column; gap:10px;">
         <div class="eclipse-stem-header" style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
           <span style="font-weight:600; font-size:13px; letter-spacing:0.01em;">AI Vocal / Instrumental Separation</span>
           <div style="display:flex; align-items:center; gap:6px;">
@@ -1131,7 +1151,7 @@ class StemUIController {
           </div>
         </div>
 
-        <div class="eclipse-stem-modes" role="group" aria-label="Stem playback mode" style="display:flex; gap:6px; flex-wrap:nowrap;">
+        <div class="eclipse-stem-modes" role="group" aria-label="Stem playback mode" style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px;">
           ${modeButtonsHtml}
         </div>
         ${stemsLocked && stemModeDisabledReason ? `<div style="font-size:11px; color:rgba(244,243,255,0.58);">${escapeHtml(stemModeDisabledReason)}</div>` : ''}
@@ -1164,7 +1184,7 @@ class StemUIController {
         <div class="eclipse-stem-model-panel" style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:9px 10px; display:flex; flex-direction:column; gap:6px; font-size:11.5px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
             <span style="opacity:0.75;">Model &amp; License</span>
-            <select data-stem-action="select-model" aria-label="Separation model" style="max-width:250px; background:rgba(12,10,20,0.85); color:#f4f3ff; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:3px 7px; font-size:11px;">
+            <select data-stem-action="select-model" aria-label="Separation model" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(12,10,20,0.85); color:#f4f3ff; border:1px solid rgba(255,255,255,0.14); border-radius:8px; padding:3px 7px; font-size:11px;">
               ${modelOptionsHtml}
             </select>
           </div>
@@ -1185,42 +1205,42 @@ class StemUIController {
           <form class="eclipse-stem-import-form" data-stem-import-form style="background:rgba(12,10,20,0.72); border:1px solid rgba(168,85,247,0.3); border-radius:10px; padding:10px; display:flex; flex-direction:column; gap:7px; font-size:11px;">
             <div style="font-weight:600; font-size:12px;">Import Local ONNX Model</div>
             <div style="opacity:0.72;">Confirm the exact model tensor and STFT geometry below. A native file dialog will open on submit.</div>
-            <label style="display:flex; flex-direction:column; gap:2px;">Label (optional)
-              <input type="text" data-import-field="label" value="${escapeHtml(form.label)}" placeholder="Local vocal model" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+            <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">Label (optional)
+              <input type="text" data-import-field="label" value="${escapeHtml(form.label)}" placeholder="Local vocal model" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
             </label>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-              <label style="display:flex; flex-direction:column; gap:2px;">nFft (even, required)
-                <input type="number" min="16" step="2" data-import-field="nFft" value="${escapeHtml(form.nFft)}" placeholder="e.g. 6144 or 7680" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+            <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px;">
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">nFft (even, required)
+                <input type="number" min="16" step="2" data-import-field="nFft" value="${escapeHtml(form.nFft)}" placeholder="e.g. 6144 or 7680" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">hopLength
-                <input type="number" min="1" step="1" data-import-field="hopLength" value="${escapeHtml(form.hopLength)}" placeholder="e.g. 1024" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">hopLength
+                <input type="number" min="1" step="1" data-import-field="hopLength" value="${escapeHtml(form.hopLength)}" placeholder="e.g. 1024" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">dimF
-                <input type="number" min="1" step="1" data-import-field="dimF" value="${escapeHtml(form.dimF)}" placeholder="e.g. 3072" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">dimF
+                <input type="number" min="1" step="1" data-import-field="dimF" value="${escapeHtml(form.dimF)}" placeholder="e.g. 3072" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">dimT
-                <input type="number" min="1" step="1" data-import-field="dimT" value="${escapeHtml(form.dimT)}" placeholder="e.g. 256" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">dimT
+                <input type="number" min="1" step="1" data-import-field="dimT" value="${escapeHtml(form.dimT)}" placeholder="e.g. 256" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">sampleRate
-                <input type="number" min="8000" step="1" data-import-field="sampleRate" value="${escapeHtml(form.sampleRate)}" placeholder="44100" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">sampleRate
+                <input type="number" min="8000" max="192000" step="1" data-import-field="sampleRate" value="${escapeHtml(form.sampleRate)}" placeholder="44100" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">compensate
-                <input type="number" min="0.01" max="4" step="0.01" data-import-field="compensate" value="${escapeHtml(form.compensate)}" placeholder="e.g. 1.035" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">compensate
+                <input type="number" min="0.01" max="4" step="0.01" data-import-field="compensate" value="${escapeHtml(form.compensate)}" placeholder="e.g. 1.035" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">overlap (0..&lt;1)
-                <input type="number" min="0" max="0.99" step="0.05" data-import-field="overlap" value="${escapeHtml(form.overlap)}" placeholder="0.25" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">overlap (0..&lt;1)
+                <input type="number" min="0" max="0.99" step="0.05" data-import-field="overlap" value="${escapeHtml(form.overlap)}" placeholder="0.25" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">primaryStem
-                <select data-import-field="primaryStem" style="background:rgba(18,16,28,0.92); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;">
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">primaryStem
+                <select data-import-field="primaryStem" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(18,16,28,0.92); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;">
                   <option value="vocals"${form.primaryStem === 'vocals' ? ' selected' : ''}>vocals</option>
                   <option value="instrumental"${form.primaryStem === 'instrumental' ? ' selected' : ''}>instrumental</option>
                 </select>
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">inputName
-                <input type="text" data-import-field="inputName" value="${escapeHtml(form.inputName)}" placeholder="input" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">inputName
+                <input type="text" data-import-field="inputName" value="${escapeHtml(form.inputName)}" placeholder="input" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
-              <label style="display:flex; flex-direction:column; gap:2px;">outputName
-                <input type="text" data-import-field="outputName" value="${escapeHtml(form.outputName)}" placeholder="output" style="background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
+              <label style="display:flex; flex-direction:column; gap:2px; min-width:0;">outputName
+                <input type="text" data-import-field="outputName" value="${escapeHtml(form.outputName)}" placeholder="output" style="width:100%; min-width:0; box-sizing:border-box; background:rgba(255,255,255,0.06); color:#fff; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:4px 6px; font-size:11px;" />
               </label>
             </div>
             <label style="display:flex; align-items:flex-start; gap:7px; margin-top:2px; cursor:pointer; line-height:1.35;">
@@ -1252,7 +1272,7 @@ class StemUIController {
           ${!isActive && !isRetryable ? `<button type="button" class="btn-outline-pill" data-action="start"${separateDisabled ? ' disabled' : ''}${separateDisabledReason ? ` title="${escapeHtml(separateDisabledReason)}"` : ''} style="font-size:11.5px; padding:5px 12px;">Separate Track</button>` : ''}
           ${isActive ? '<button type="button" class="btn-outline-pill" data-action="cancel" style="font-size:11.5px; padding:5px 12px;">Cancel</button>' : ''}
           ${isRetryable ? `<button type="button" class="btn-outline-pill" data-action="retry"${separateDisabled ? ' disabled' : ''}${separateDisabledReason ? ` title="${escapeHtml(separateDisabledReason)}"` : ''} style="font-size:11.5px; padding:5px 12px;">Retry</button>` : ''}
-          <button type="button" class="btn-outline-pill" data-action="clear-cache"${s.cacheBusy || s.cacheSizeBytes <= 0 ? ' disabled' : ''} style="margin-left:auto; font-size:11px; padding:5px 10px;">${s.cacheBusy ? 'Clearing...' : 'Clear Cache'}</button>
+          <button type="button" class="btn-outline-pill" data-action="clear-cache"${s.cacheBusy || (s.cacheSizeBytes <= 0 && s.cacheEntryCount <= 0) ? ' disabled' : ''} style="margin-left:auto; font-size:11px; padding:5px 10px;">${s.cacheBusy ? 'Clearing...' : 'Clear Cache'}</button>
         </div>
       </div>
     `;
