@@ -9,6 +9,11 @@
   'use strict';
 
   const VALID_TYPES = new Set(['PK', 'LSC', 'HSC', 'HP', 'LP']);
+  const PEQ_STATE_KEY = 'eclipse_peq_state_v1';
+  const PEQ_PRESETS_KEY = 'eclipse_peq_presets_v1';
+  let memoryPeqState = { enabled: false, preamp: 0, autoPreamp: false, bands: [] };
+  let memoryPeqPresets = [];
+  let bandSeq = 1;
   const TYPE_ALIASES = {
     PK: 'PK',
     PEQ: 'PK',
@@ -95,18 +100,19 @@
     };
   }
 
-  function computeBandMagnitudeDb(band, freq, sampleRate) {
-    if (!band || !band.enabled) return 0;
-    const f0 = band.frequency;
-    const fs = sampleRate || 48000;
-    if (f0 <= 0 || f0 >= fs / 2) return 0;
+  function computeBandGainDb(band, freq, sampleRate) {
+    if (!band || band.enabled === false) return 0;
+    const f0 = Number(band.frequency);
+    const f = Number(freq);
+    const fs = Number.isFinite(Number(sampleRate)) && Number(sampleRate) > 0 ? Number(sampleRate) : 48000;
+    if (!Number.isFinite(f0) || !Number.isFinite(f) || f0 <= 0 || f <= 0 || f0 >= fs / 2 || f >= fs / 2) return 0;
 
     const w0 = (2 * Math.PI * f0) / fs;
     const cosW0 = Math.cos(w0);
     const sinW0 = Math.sin(w0);
-    const q = Math.max(0.05, band.q || 1.41);
+    const q = Math.max(0.05, Number(band.q) || (band.type === 'HP' || band.type === 'LP' ? 0.707 : 1.41));
     const alpha = sinW0 / (2 * q);
-    const A = Math.pow(10, (band.gain || 0) / 40);
+    const A = Math.pow(10, (Number(band.gain) || 0) / 40);
 
     let b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
 
@@ -133,11 +139,25 @@
       a0 = (A + 1) - (A - 1) * cosW0 + sqrtA2Alpha;
       a1 = 2 * ((A - 1) - (A + 1) * cosW0);
       a2 = (A + 1) - (A - 1) * cosW0 - sqrtA2Alpha;
+    } else if (band.type === 'HP') {
+      b0 = (1 + cosW0) / 2;
+      b1 = -(1 + cosW0);
+      b2 = (1 + cosW0) / 2;
+      a0 = 1 + alpha;
+      a1 = -2 * cosW0;
+      a2 = 1 - alpha;
+    } else if (band.type === 'LP') {
+      b0 = (1 - cosW0) / 2;
+      b1 = 1 - cosW0;
+      b2 = (1 - cosW0) / 2;
+      a0 = 1 + alpha;
+      a1 = -2 * cosW0;
+      a2 = 1 - alpha;
     } else {
       return 0;
     }
 
-    const w = (2 * Math.PI * freq) / fs;
+    const w = (2 * Math.PI * f) / fs;
     const cosW = Math.cos(w);
     const sinW = Math.sin(w);
     const cos2W = Math.cos(2 * w);
@@ -150,8 +170,201 @@
 
     const numMag2 = numRe * numRe + numIm * numIm;
     const denMag2 = denRe * denRe + denIm * denIm;
-    if (denMag2 <= 0 || numMag2 <= 0) return 0;
+    if (denMag2 <= 0) return 0;
+    if (numMag2 <= 1e-18) return -60;
     return 10 * Math.log10(numMag2 / denMag2);
+  }
+
+  function computeBandMagnitudeDb(band, freq, sampleRate) {
+    if (!band || band.type === 'HP' || band.type === 'LP') return 0;
+    return computeBandGainDb(band, freq, sampleRate);
+  }
+
+  function computeFrequencyResponse(freqs, bands, preampDb, sampleRate) {
+    const fs = Number.isFinite(Number(sampleRate)) && Number(sampleRate) > 0 ? Number(sampleRate) : 48000;
+    const pre = clamp(preampDb, -24, 24, 0);
+    const list = Array.isArray(bands) ? bands : [];
+    const arr = Array.isArray(freqs) ? freqs : [];
+    const out = new Array(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      const freq = Number(arr[i]);
+      let total = pre;
+      if (Number.isFinite(freq) && freq > 0) {
+        for (let j = 0; j < list.length; j++) {
+          total += computeBandGainDb(list[j], freq, fs);
+        }
+      }
+      out[i] = Number.isFinite(total) ? total : pre;
+    }
+    return out;
+  }
+
+  function widestGapFrequency(bands) {
+    const pts = [20];
+    if (Array.isArray(bands)) {
+      for (let i = 0; i < bands.length; i++) {
+        const f = Number(bands[i] && bands[i].frequency);
+        if (Number.isFinite(f)) {
+          pts.push(Math.min(20000, Math.max(20, f)));
+        }
+      }
+    }
+    pts.push(20000);
+    pts.sort((a, b) => a - b);
+    let bestRatio = 1;
+    let bestLo = 20;
+    let bestHi = 20000;
+    for (let i = 1; i < pts.length; i++) {
+      const lo = pts[i - 1];
+      const hi = pts[i];
+      if (lo <= 0 || hi <= lo) continue;
+      const ratio = hi / lo;
+      if (ratio > bestRatio) {
+        bestRatio = ratio;
+        bestLo = lo;
+        bestHi = hi;
+      }
+    }
+    return Math.min(20000, Math.max(20, Math.round(Math.sqrt(bestLo * bestHi))));
+  }
+
+  function getStorage() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.getItem === 'function') {
+        return localStorage;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function cloneState(st) {
+    return {
+      enabled: Boolean(st && st.enabled),
+      preamp: clamp(st && st.preamp, -24, 24, 0),
+      autoPreamp: Boolean(st && st.autoPreamp),
+      bands: Array.isArray(st && st.bands) ? st.bands.map((b, i) => normalizeBand(b, i)) : []
+    };
+  }
+
+  function getState() {
+    const ls = getStorage();
+    if (!ls) return cloneState(memoryPeqState);
+    try {
+      const raw = ls.getItem(PEQ_STATE_KEY);
+      if (!raw) return { enabled: false, preamp: 0, autoPreamp: false, bands: [] };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') {
+        return { enabled: false, preamp: 0, autoPreamp: false, bands: [] };
+      }
+      return cloneState(parsed);
+    } catch (_) {
+      return { enabled: false, preamp: 0, autoPreamp: false, bands: [] };
+    }
+  }
+
+  function writeState(next) {
+    const normalized = cloneState(next);
+    memoryPeqState = normalized;
+    const ls = getStorage();
+    if (ls) {
+      try { ls.setItem(PEQ_STATE_KEY, JSON.stringify(normalized)); } catch (_) {}
+    }
+    return cloneState(normalized);
+  }
+
+  function isEnabled() {
+    return getState().enabled;
+  }
+
+  function setEnabled(on) {
+    const cur = getState();
+    cur.enabled = Boolean(on);
+    return writeState(cur);
+  }
+
+  function setPreamp(db) {
+    const cur = getState();
+    cur.preamp = clamp(db, -24, 24, 0);
+    cur.autoPreamp = false;
+    return writeState(cur);
+  }
+
+  function addBand(band) {
+    const cur = getState();
+    const raw = band && typeof band === 'object' ? { ...band } : {};
+    if (raw.frequency == null && raw.fc == null) {
+      raw.frequency = widestGapFrequency(cur.bands);
+    }
+    if (raw.id == null || String(raw.id).trim() === '') {
+      raw.id = `peq_${Date.now()}_${bandSeq++}`;
+    }
+    cur.bands.push(normalizeBand(raw, cur.bands.length));
+    return writeState(cur);
+  }
+
+  function deleteBand(id) {
+    const cur = getState();
+    const key = String(id == null ? '' : id);
+    cur.bands = cur.bands.filter((b) => String(b.id) !== key);
+    return writeState(cur);
+  }
+
+  function updateBand(id, patch) {
+    const cur = getState();
+    const key = String(id == null ? '' : id);
+    const p = patch && typeof patch === 'object' ? patch : {};
+    cur.bands = cur.bands.map((b, i) => {
+      if (String(b.id) !== key) return b;
+      return normalizeBand({ ...b, ...p, id: b.id }, i);
+    });
+    return writeState(cur);
+  }
+
+  function reset() {
+    return writeState({ enabled: false, preamp: 0, autoPreamp: false, bands: [] });
+  }
+
+  function getPresets() {
+    const ls = getStorage();
+    if (!ls) return memoryPeqPresets.map((p) => ({ name: p.name, state: cloneState(p.state) }));
+    try {
+      const raw = ls.getItem(PEQ_PRESETS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((p) => p && typeof p.name === 'string' && p.name.trim())
+        .map((p) => ({ name: p.name.trim(), state: cloneState(p.state || p) }));
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function writePresets(list) {
+    const clean = (Array.isArray(list) ? list : [])
+      .filter((p) => p && typeof p.name === 'string' && p.name.trim())
+      .map((p) => ({ name: p.name.trim(), state: cloneState(p.state) }));
+    memoryPeqPresets = clean;
+    const ls = getStorage();
+    if (ls) {
+      try { ls.setItem(PEQ_PRESETS_KEY, JSON.stringify(clean)); } catch (_) {}
+    }
+    return clean.map((p) => ({ name: p.name, state: cloneState(p.state) }));
+  }
+
+  function savePreset(name) {
+    const trimmed = String(name == null ? '' : name).trim();
+    if (!trimmed) return getPresets();
+    const state = getState();
+    const list = getPresets().filter((p) => p.name.toLowerCase() !== trimmed.toLowerCase());
+    list.push({ name: trimmed, state });
+    return writePresets(list);
+  }
+
+  function deletePreset(name) {
+    const trimmed = String(name == null ? '' : name).trim().toLowerCase();
+    const list = getPresets().filter((p) => p.name.toLowerCase() !== trimmed);
+    return writePresets(list);
   }
 
   function computeAutoPreamp(bands) {
@@ -396,6 +609,20 @@
     normalizeBand,
     normalizeConfig,
     computeAutoPreamp,
+    computeBandGainDb,
+    computeFrequencyResponse,
+    widestGapFrequency,
+    isEnabled,
+    setEnabled,
+    getState,
+    setPreamp,
+    addBand,
+    deleteBand,
+    updateBand,
+    reset,
+    getPresets,
+    savePreset,
+    deletePreset,
     parseApoText,
     exportApoText,
     fromLegacy10Band,
