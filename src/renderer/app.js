@@ -3497,17 +3497,33 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (!track || !el.nativeAudio) return;
     try {
       if (typeof SkipSilenceDetector === 'function' && audioEngine && typeof audioEngine.getPreDspAnalyser === 'function' && !window._eclipseSkipSilenceDetector) {
-        const preAnalyser = audioEngine.getPreDspAnalyser();
+        const preAnalyser = audioEngine.getPreDspAnalyser('A');
         if (preAnalyser) {
-          window._eclipseSkipSilenceDetector = new SkipSilenceDetector({ analyser: preAnalyser });
+          const skipRaw = localStorage.getItem('eclipse_skip_silence_enabled');
+          window._eclipseSkipSilenceDetector = new SkipSilenceDetector({
+            enabled: skipRaw === '1' || skipRaw === 'true',
+            analyser: preAnalyser
+          });
         }
       }
       if (typeof EclipsePerTrackAudioConfig !== 'undefined' && EclipsePerTrackAudioConfig) {
         if (typeof EclipsePerTrackAudioConfig.resolveEffectiveConfig === 'function') {
-          const cfg = EclipsePerTrackAudioConfig.resolveEffectiveConfig(track);
+          const ptcStore = typeof loadPerTrackConfigStore === 'function' ? loadPerTrackConfigStore() : null;
+          const peqState = (typeof window !== 'undefined' && window.EclipsePeqCore && typeof window.EclipsePeqCore.getState === 'function')
+            ? window.EclipsePeqCore.getState()
+            : null;
+          const globalCfg = peqState ? { peq: peqState } : {};
+          const provider = track.platform || track.source || 'youtube';
+          const canonicalId = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(track) : '') || track.videoId || track.id;
+          const cfg = EclipsePerTrackAudioConfig.resolveEffectiveConfig(ptcStore, globalCfg, provider, canonicalId);
           if (cfg) {
             if (cfg.peq && audioEngine && typeof audioEngine.setParametricEq === 'function') {
-              audioEngine.setParametricEq(cfg.peq);
+              const peqPayload = {
+                ...cfg.peq,
+                bands: Array.isArray(cfg.peq.bands) ? cfg.peq.bands.filter((b) => b && b.enabled !== false) : []
+              };
+              audioEngine.setParametricEq('A', peqPayload);
+              audioEngine.setParametricEq('B', peqPayload);
             }
             if (Number.isFinite(cfg.replayGainDb) && audioEngine && typeof audioEngine.setReplayGainDb === 'function') {
               audioEngine.setReplayGainDb(cfg.replayGainDb);
@@ -5986,24 +6002,53 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         }
       } catch (_) {}
       try {
-        const skipSilenceOn = localStorage.getItem('eclipse_skip_silence_enabled') === 'true' || localStorage.getItem('eclipse_skip_silence_enabled') === '1';
+        const rawSkip = localStorage.getItem('eclipse_skip_silence_enabled');
+        const skipSilenceOn = rawSkip === 'true' || rawSkip === '1';
         const autoMixRunning = typeof state !== 'undefined' && state && state._autoMixActive;
         if (skipSilenceOn && audioEngine && el.nativeAudio && !el.nativeAudio.paused && !el.nativeAudio.seeking && !isDraggingScrubber && !autoMixRunning) {
-          if (window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.evaluateFrame === 'function') {
-            const res = window._eclipseSkipSilenceDetector.evaluateFrame();
-            if (res && res.shouldSkip && Number.isFinite(res.skipSeconds) && res.skipSeconds > 0) {
-              el.nativeAudio.currentTime += res.skipSeconds;
+          const detector = window._eclipseSkipSilenceDetector;
+          const analyser = typeof audioEngine.getPreDspAnalyser === 'function' ? audioEngine.getPreDspAnalyser('A') : null;
+          if (detector && typeof detector.evaluateFrame === 'function' && analyser && typeof analyser.getFloatTimeDomainData === 'function') {
+            if (typeof detector.setEnabled === 'function') detector.setEnabled(true);
+            const bufLen = analyser.fftSize || 1024;
+            if (!window._eclipseSkipSilenceBuf || window._eclipseSkipSilenceBuf.length !== bufLen) {
+              window._eclipseSkipSilenceBuf = new Float32Array(bufLen);
+            }
+            analyser.getFloatTimeDomainData(window._eclipseSkipSilenceBuf);
+            let sumSq = 0;
+            for (let i = 0; i < window._eclipseSkipSilenceBuf.length; i++) {
+              const s = window._eclipseSkipSilenceBuf[i];
+              if (Number.isFinite(s)) sumSq += s * s;
+            }
+            const rms = Math.sqrt(sumSq / Math.max(1, window._eclipseSkipSilenceBuf.length));
+            const rmsDb = rms <= 1e-6 ? -120 : 20 * Math.log10(rms);
+            const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            const currentTimeSec = el.nativeAudio.currentTime || 0;
+            const res = detector.evaluateFrame({
+              rmsDb,
+              nowMs,
+              currentTimeSec,
+              context: {
+                paused: !!el.nativeAudio.paused,
+                seeking: !!el.nativeAudio.seeking,
+                autoMixActive: !!autoMixRunning,
+                isCrossfading: !!autoMixRunning,
+                isDraggingScrubber: typeof isDraggingScrubber !== 'undefined' ? !!isDraggingScrubber : false,
+                audio: el.nativeAudio
+              }
+            });
+            if (res && res.action === 'seek' && Number.isFinite(res.seekToSec) && res.seekToSec > currentTimeSec) {
+              el.nativeAudio.currentTime = res.seekToSec;
             }
           } else {
             const cur = el.nativeAudio.currentTime;
-            if (cur >= 0.5 && cur < 12.0 && audioEngine.isSilent(-52)) {
+            if (cur >= 0.5 && cur < 12.0 && typeof audioEngine.isSilent === 'function' && audioEngine.isSilent(-52)) {
               el.nativeAudio.currentTime += 0.5;
             }
           }
         }
       } catch (_) {}
       try {
-        try { window.EclipseABLoop && window.EclipseABLoop.onTimeUpdate(el.nativeAudio, isDraggingScrubber); } catch (_) {}
         if (localStorage.getItem('eclipse_sponsorblock_enabled') !== '0' && currentTrackSponsorSegments.length > 0 && el.nativeAudio && !isDraggingScrubber) {
           const curTime = el.nativeAudio.currentTime;
           const enabledCats = typeof getEnabledSponsorBlockCategories === 'function' ? getEnabledSponsorBlockCategories() : null;
@@ -8814,7 +8859,15 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   document.addEventListener('click', (e) => {
-    if (audioCard?.classList.contains('connected-editor') && !audioCard.contains(e.target) && !el.btnOpenSettings?.contains(e.target)) toggleConnectedAudio(false);
+    if (!audioCard?.classList.contains('connected-editor')) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+    const clickedInsideCard = path
+      ? path.includes(audioCard)
+      : (e.target && e.target.isConnected === false ? true : audioCard.contains(e.target));
+    const clickedToggle = path
+      ? Boolean(el.btnOpenSettings && path.includes(el.btnOpenSettings))
+      : Boolean(el.btnOpenSettings?.contains(e.target));
+    if (!clickedInsideCard && !clickedToggle) toggleConnectedAudio(false);
   });
 
   if (el.audioSettingsModal) {
@@ -11209,7 +11262,8 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   const btnResetAudio = el.btnResetAudio || document.getElementById('btn-reset-audio');
-  if (btnResetAudio) {
+  if (btnResetAudio && btnResetAudio.dataset.fxResetBound !== 'true') {
+    btnResetAudio.dataset.fxResetBound = 'true';
     btnResetAudio.addEventListener('click', () => {
       state.activePresetId = 'p_default';
       state.audioSettings = { speed: 1.0, speedPitch: 1.0, pitch: 0, reverb: 0, distortion: 0, volume: 1.0, echo: 0, eq: { low: 0, mid: 0, high: 0 }, eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
@@ -11226,6 +11280,12 @@ function bindCoverHoldZoom(wrapEl) {
         audioEngine.setNormalizeGainDb(0);
       }
       document.querySelectorAll('#audio-settings-modal .effect-switch-btn').forEach(btn => btn.classList.remove('active'));
+
+      if (typeof resetAudioFxControls === 'function') {
+        resetAudioFxControls();
+      } else if (window.EclipseCenterVocal && typeof window.EclipseCenterVocal.reset === 'function') {
+        window.EclipseCenterVocal.reset();
+      }
 
       syncSettingsSlidersToState();
 
@@ -11987,12 +12047,19 @@ function bindCoverHoldZoom(wrapEl) {
 
   const btnSkipSilence = document.getElementById('btn-skip-silence');
   if (btnSkipSilence) {
-    const on = localStorage.getItem('eclipse_skip_silence_enabled') === '1';
+    const rawSkipInit = localStorage.getItem('eclipse_skip_silence_enabled');
+    const on = rawSkipInit === '1' || rawSkipInit === 'true';
     btnSkipSilence.classList.toggle('active', on);
+    if (window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.setEnabled === 'function') {
+      window._eclipseSkipSilenceDetector.setEnabled(on);
+    }
     btnSkipSilence.addEventListener('click', () => {
       const next = !btnSkipSilence.classList.contains('active');
       btnSkipSilence.classList.toggle('active', next);
       localStorage.setItem('eclipse_skip_silence_enabled', next ? '1' : '0');
+      if (window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.setEnabled === 'function') {
+        window._eclipseSkipSilenceDetector.setEnabled(next);
+      }
       showToast(next ? 'Skip silences enabled' : 'Skip silences disabled', 'info');
     });
   }

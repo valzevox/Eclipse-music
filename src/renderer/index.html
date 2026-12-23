@@ -3036,109 +3036,314 @@
         </div>
 
         <div class="audio-panel" data-audio-panel="effects">
-          <div class="setting-item">
-            <div class="setting-item-top">
-              <span class="setting-name">Reverb</span>
-              <span class="setting-value" id="val-reverb">0%</span>
+          <!-- Sound Effects Responsive Card Grid -->
+          <section class="fx-section" id="fx-sound-effects-section">
+            <button type="button" class="fx-section-header" id="fx-section-toggle" aria-expanded="true" aria-controls="fx-section-body">
+              <span class="fx-section-title-group">
+                <span class="fx-section-title">Sound Effects</span>
+                <span class="fx-section-summary" id="fx-active-summary">Off</span>
+              </span>
+              <svg class="fx-section-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+
+            <div class="fx-section-body" id="fx-section-body">
+              <div class="fx-card-grid" id="fx-card-grid">
+                <div class="fx-card" data-fx-id="crossfeed" role="group" aria-label="Crossfeed effect">
+                  <div class="fx-card-fill" aria-hidden="true"></div>
+                  <div class="fx-card-content">
+                    <div class="fx-card-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3"/><path d="M8.5 13.5c1-1 2.2-1.5 3.5-1.5s2.5.5 3.5 1.5"/></svg>
+                      </span>
+                      <button type="button" class="effect-switch-btn fx-switch" id="toggle-crossfeed" aria-pressed="false" aria-label="Toggle Crossfeed"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-title-row">
+                      <span class="fx-card-title">Crossfeed</span>
+                    </div>
+                    <div class="fx-card-bottom">
+                      <span class="fx-card-val" id="fx-val-crossfeed">Off</span>
+                      <button type="button" class="fx-tune-btn" data-fx-tune="crossfeed" aria-expanded="false" aria-controls="fx-advanced-panel" title="Tune Crossfeed" aria-label="Tune Crossfeed">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-card" data-fx-id="tube-warmth" role="group" aria-label="Tube Warmth effect">
+                  <div class="fx-card-fill" aria-hidden="true"></div>
+                  <div class="fx-card-content">
+                    <div class="fx-card-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4" width="10" height="13" rx="5"/><path d="M10 10.5c0-1.4 2-2.5 2-2.5s2 1.1 2 2.5a2 2 0 1 1-4 0z"/><path d="M9 17v3"/><path d="M12 17v3"/><path d="M15 17v3"/></svg>
+                      </span>
+                      <button type="button" class="effect-switch-btn fx-switch" id="toggle-tube-warmth" aria-pressed="false" aria-label="Toggle Tube Warmth"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-title-row">
+                      <span class="fx-card-title">Tube Warmth</span>
+                    </div>
+                    <div class="fx-card-bottom">
+                      <span class="fx-card-val" id="fx-val-tube-warmth">Off</span>
+                      <button type="button" class="fx-tune-btn" data-fx-tune="tube-warmth" aria-expanded="false" aria-controls="fx-advanced-panel" title="Tune Tube Warmth" aria-label="Tune Tube Warmth">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-card" data-fx-id="bass-enhancer" role="group" aria-label="Bass Enhancer effect">
+                  <div class="fx-card-fill" aria-hidden="true"></div>
+                  <div class="fx-card-content">
+                    <div class="fx-card-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="3"/><circle cx="12" cy="14" r="4.2"/><circle cx="12" cy="14" r="1.2"/><circle cx="12" cy="6.5" r="1.2"/></svg>
+                      </span>
+                      <button type="button" class="effect-switch-btn fx-switch" id="toggle-bass-enhancer" aria-pressed="false" aria-label="Toggle Bass Enhancer"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-title-row">
+                      <span class="fx-card-title">Bass Enhancer</span>
+                    </div>
+                    <div class="fx-card-bottom">
+                      <span class="fx-card-val" id="fx-val-bass-enhancer">Off</span>
+                      <button type="button" class="fx-tune-btn" data-fx-tune="bass-enhancer" aria-expanded="false" aria-controls="fx-advanced-panel" title="Tune Bass Enhancer" aria-label="Tune Bass Enhancer">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-card" data-fx-id="compressor" role="group" aria-label="Compressor effect">
+                  <div class="fx-card-fill" aria-hidden="true"></div>
+                  <div class="fx-card-content">
+                    <div class="fx-card-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17h4l3-9 4 12 3-7 2 4h2"/><line x1="3" y1="7" x2="21" y2="7" stroke-dasharray="2 2.5"/></svg>
+                      </span>
+                      <button type="button" class="effect-switch-btn fx-switch" id="toggle-compressor" aria-pressed="false" aria-label="Toggle Compressor"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-title-row">
+                      <span class="fx-card-title">Compressor</span>
+                    </div>
+                    <div class="fx-card-bottom">
+                      <span class="fx-card-val" id="fx-val-compressor">Off</span>
+                      <button type="button" class="fx-tune-btn" data-fx-tune="compressor" aria-expanded="false" aria-controls="fx-advanced-panel" title="Tune Compressor" aria-label="Tune Compressor">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-card" data-fx-id="center-vocal" role="group" aria-label="Center Vocal Reduction effect">
+                  <div class="fx-card-fill" aria-hidden="true"></div>
+                  <div class="fx-card-content">
+                    <div class="fx-card-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="4" y1="20" x2="20" y2="4"/></svg>
+                      </span>
+                      <button type="button" class="effect-switch-btn fx-switch" id="toggle-center-vocal" aria-pressed="false" aria-label="Toggle Center Vocal Reduction"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-title-row">
+                      <span class="fx-card-title">Center Vocal</span>
+                      <span class="fx-badge">DSP · Exp</span>
+                    </div>
+                    <div class="fx-card-bottom">
+                      <span class="fx-card-val" id="fx-val-center-vocal">Off</span>
+                      <button type="button" class="fx-tune-btn" data-fx-tune="center-vocal" aria-expanded="false" aria-controls="fx-advanced-panel" title="Tune Center Vocal Reduction" aria-label="Tune Center Vocal Reduction">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-card" data-fx-id="play-pause-fade" role="group" aria-label="Play/Pause Fade effect">
+                  <div class="fx-card-fill" aria-hidden="true"></div>
+                  <div class="fx-card-content">
+                    <div class="fx-card-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18C7 18 10 6 15 6h6"/><path d="M3 18h18" stroke-dasharray="2 2.5"/></svg>
+                      </span>
+                      <button type="button" class="effect-switch-btn fx-switch" id="toggle-play-pause-fade" aria-pressed="false" aria-label="Toggle Play/Pause Fade"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-title-row">
+                      <span class="fx-card-title">Play/Pause Fade</span>
+                    </div>
+                    <div class="fx-card-bottom">
+                      <span class="fx-card-val" id="fx-val-play-pause-fade">Off</span>
+                      <button type="button" class="fx-tune-btn" data-fx-tune="play-pause-fade" aria-expanded="false" aria-controls="fx-advanced-panel" title="Tune Play/Pause Fade" aria-label="Tune Play/Pause Fade">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Shared Inline Advanced Controls Panel -->
+              <div class="fx-advanced-panel hidden" id="fx-advanced-panel" role="region" aria-label="Advanced effect controls">
+                <div class="fx-adv-header">
+                  <div class="fx-adv-title-wrap">
+                    <span class="fx-adv-title" id="fx-adv-title">Effect</span>
+                    <span class="fx-badge hidden" id="fx-adv-badge">DSP · Exp</span>
+                  </div>
+                  <div class="fx-adv-actions">
+                    <button type="button" class="btn-outline-pill fx-mini-btn" id="fx-adv-bypass" aria-pressed="false">Bypass</button>
+                    <button type="button" class="btn-outline-pill fx-mini-btn" id="fx-adv-reset">Reset</button>
+                    <button type="button" class="fx-icon-close" id="fx-adv-close" aria-label="Close advanced controls" title="Close">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <p class="fx-adv-desc" id="fx-adv-desc"></p>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="crossfeed">
+                  <div class="fx-seg-group" id="crossfeed-preset-group" role="group" aria-label="Crossfeed presets">
+                    <button type="button" class="fx-seg-btn active" data-cf-preset="light">Light</button>
+                    <button type="button" class="fx-seg-btn" data-cf-preset="medium">Medium</button>
+                    <button type="button" class="fx-seg-btn" data-cf-preset="strong">Strong</button>
+                  </div>
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Strength</span><span class="setting-value" id="val-crossfeed-level">25%</span></div>
+                    <input type="range" class="pill-range" id="slider-crossfeed-level" min="0" max="100" step="1" value="25" aria-label="Crossfeed strength">
+                  </div>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="tube-warmth">
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Drive</span><span class="setting-value" id="val-tube-drive">35%</span></div>
+                    <input type="range" class="pill-range" id="slider-tube-drive" min="0" max="100" step="1" value="35" aria-label="Tube Warmth drive">
+                  </div>
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Warmth Mix</span><span class="setting-value" id="val-tube-mix">35%</span></div>
+                    <input type="range" class="pill-range" id="slider-tube-mix" min="0" max="100" step="1" value="35" aria-label="Tube Warmth mix">
+                  </div>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="bass-enhancer">
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Amount</span><span class="setting-value" id="val-bass-amount">35%</span></div>
+                    <input type="range" class="pill-range" id="slider-bass-amount" min="0" max="100" step="1" value="35" aria-label="Bass Enhancer amount">
+                  </div>
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Frequency</span><span class="setting-value" id="val-bass-freq">90 Hz</span></div>
+                    <input type="range" class="pill-range" id="slider-bass-freq" min="40" max="200" step="1" value="90" aria-label="Bass Enhancer frequency">
+                  </div>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="compressor">
+                  <div class="fx-meter-row" aria-label="Gain reduction meter">
+                    <span class="fx-meter-label">Gain Reduction</span>
+                    <div class="fx-meter-track"><div class="fx-meter-fill" id="comp-gr-bar"></div></div>
+                    <span class="setting-value fx-meter-val" id="comp-gr-val">0.0 dB</span>
+                  </div>
+                  <div class="fx-slider-grid">
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Threshold</span><span class="setting-value" id="val-comp-threshold">-18 dB</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-threshold" min="-60" max="0" step="1" value="-18" aria-label="Compressor threshold">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Ratio</span><span class="setting-value" id="val-comp-ratio">4:1</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-ratio" min="1" max="20" step="0.5" value="4" aria-label="Compressor ratio">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Attack</span><span class="setting-value" id="val-comp-attack">10 ms</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-attack" min="1" max="200" step="1" value="10" aria-label="Compressor attack">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Release</span><span class="setting-value" id="val-comp-release">150 ms</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-release" min="20" max="1000" step="10" value="150" aria-label="Compressor release">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Knee</span><span class="setting-value" id="val-comp-knee">6 dB</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-knee" min="0" max="40" step="1" value="6" aria-label="Compressor knee">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Makeup</span><span class="setting-value" id="val-comp-makeup">0.0 dB</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-makeup" min="-12" max="12" step="0.5" value="0" aria-label="Compressor makeup gain">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="center-vocal">
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Strength</span><span class="setting-value" id="val-vocal-strength">70%</span></div>
+                    <input type="range" class="pill-range" id="slider-vocal-strength" min="0" max="100" step="1" value="70" aria-label="Center Vocal Reduction strength">
+                  </div>
+                  <div class="fx-slider-grid">
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Low Cut</span><span class="setting-value" id="val-vocal-low">160 Hz</span></div>
+                      <input type="range" class="pill-range" id="slider-vocal-low" min="80" max="300" step="5" value="160" aria-label="Center Vocal Reduction low cut">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>High Cut</span><span class="setting-value" id="val-vocal-high">6500 Hz</span></div>
+                      <input type="range" class="pill-range" id="slider-vocal-high" min="3000" max="10000" step="100" value="6500" aria-label="Center Vocal Reduction high cut">
+                    </div>
+                  </div>
+                  <p class="fx-adv-warning">Experimental stereo M/S reduction (not AI separation). May reduce centered kick, bass, or snare.</p>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="play-pause-fade">
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Duration</span><span class="setting-value" id="val-fade-duration">150 ms</span></div>
+                    <input type="range" class="pill-range" id="slider-fade-duration" min="50" max="1000" step="10" value="150" aria-label="Play/Pause Fade duration">
+                  </div>
+                </div>
+              </div>
             </div>
-            <input type="range" class="pill-range" id="slider-reverb" min="0" max="100" step="1" value="0">
-          </div>
+          </section>
 
-          <div class="setting-item">
+          <!-- ReplayGain Compact Segmented Card -->
+          <div class="setting-item fx-replaygain-card" id="fx-replaygain-card">
             <div class="setting-item-top">
-              <span class="setting-name">Distortion</span>
-              <span class="setting-value" id="val-distortion">0%</span>
-            </div>
-            <input type="range" class="pill-range" id="slider-distortion" min="0" max="100" step="1" value="0">
-          </div>
-
-          <div class="setting-item">
-            <div class="setting-item-top">
-              <span class="setting-name">Echo</span>
-              <span class="setting-value" id="val-echo">0%</span>
-            </div>
-            <input type="range" class="pill-range" id="slider-echo" min="0" max="100" step="1" value="0">
-          </div>
-
-          <div id="stem-separation-panel" class="stem-panel-mount"></div>
-
-          <div class="setting-item" id="fx-replaygain-card">
-            <div class="setting-item-top">
-              <span class="setting-name">ReplayGain</span>
+              <div class="fx-rg-meta">
+                <span class="setting-name">ReplayGain</span>
+                <span class="fx-rg-sub" id="val-replaygain-gain">No gain tag</span>
+              </div>
               <span class="setting-value" id="val-replaygain-mode">Off</span>
             </div>
-            <div class="sleep-timer-options" id="replaygain-mode-group">
-              <button type="button" class="btn-outline-pill active" data-rg-mode="off">Off</button>
-              <button type="button" class="btn-outline-pill" data-rg-mode="track">Track</button>
-              <button type="button" class="btn-outline-pill" data-rg-mode="album">Album</button>
-              <button type="button" class="btn-outline-pill" data-rg-mode="track-fallback">Track Fallback</button>
+            <div class="fx-seg-group" id="replaygain-mode-group" role="group" aria-label="ReplayGain mode">
+              <button type="button" class="fx-seg-btn active" data-rg-mode="off">Off</button>
+              <button type="button" class="fx-seg-btn" data-rg-mode="track">Track</button>
+              <button type="button" class="fx-seg-btn" data-rg-mode="album">Album</button>
+              <button type="button" class="fx-seg-btn" data-rg-mode="track-fallback">Fallback</button>
             </div>
           </div>
 
-          <div class="setting-item" id="fx-crossfeed-card">
-            <div class="setting-item-top">
-              <span class="setting-name">Crossfeed</span>
-              <button type="button" class="effect-switch-btn" id="toggle-crossfeed" aria-pressed="false"><span class="thumb"></span></button>
-            </div>
-            <div class="sleep-timer-options" id="crossfeed-preset-group">
-              <button type="button" class="btn-outline-pill active" data-cf-preset="light">Light</button>
-              <button type="button" class="btn-outline-pill" data-cf-preset="medium">Medium</button>
-              <button type="button" class="btn-outline-pill" data-cf-preset="strong">Strong</button>
-            </div>
-          </div>
+          <!-- Classic Send FX Collapsible Group -->
+          <section class="fx-section fx-classic-section" id="fx-classic-section">
+            <button type="button" class="fx-section-header" id="fx-classic-toggle" aria-expanded="false" aria-controls="fx-classic-body">
+              <span class="fx-section-title-group">
+                <span class="fx-section-title">Classic Send FX</span>
+                <span class="fx-section-summary" id="fx-classic-summary">Off</span>
+              </span>
+              <svg class="fx-section-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="fx-classic-body hidden" id="fx-classic-body">
+              <div class="setting-item">
+                <div class="setting-item-top">
+                  <span class="setting-name">Reverb</span>
+                  <span class="setting-value" id="val-reverb">0%</span>
+                </div>
+                <input type="range" class="pill-range" id="slider-reverb" min="0" max="100" step="1" value="0">
+              </div>
 
-          <div class="setting-item" id="fx-tube-warmth-card">
-            <div class="setting-item-top">
-              <span class="setting-name">Tube Warmth</span>
-              <button type="button" class="effect-switch-btn" id="toggle-tube-warmth" aria-pressed="false"><span class="thumb"></span></button>
-            </div>
-            <div class="setting-item-top" style="margin-top: 6px;">
-              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Drive</span>
-              <span class="setting-value" id="val-tube-drive">0%</span>
-            </div>
-            <input type="range" class="pill-range" id="slider-tube-drive" min="0" max="100" step="1" value="25">
-          </div>
+              <div class="setting-item">
+                <div class="setting-item-top">
+                  <span class="setting-name">Distortion</span>
+                  <span class="setting-value" id="val-distortion">0%</span>
+                </div>
+                <input type="range" class="pill-range" id="slider-distortion" min="0" max="100" step="1" value="0">
+              </div>
 
-          <div class="setting-item" id="fx-bass-enhancer-card">
-            <div class="setting-item-top">
-              <span class="setting-name">Bass Enhancer</span>
-              <button type="button" class="effect-switch-btn" id="toggle-bass-enhancer" aria-pressed="false"><span class="thumb"></span></button>
+              <div class="setting-item">
+                <div class="setting-item-top">
+                  <span class="setting-name">Echo</span>
+                  <span class="setting-value" id="val-echo">0%</span>
+                </div>
+                <input type="range" class="pill-range" id="slider-echo" min="0" max="100" step="1" value="0">
+              </div>
             </div>
-            <div class="setting-item-top" style="margin-top: 6px;">
-              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Amount</span>
-              <span class="setting-value" id="val-bass-amount">0%</span>
-            </div>
-            <input type="range" class="pill-range" id="slider-bass-amount" min="0" max="100" step="1" value="30">
-          </div>
+          </section>
 
-          <div class="setting-item" id="fx-compressor-card">
-            <div class="setting-item-top">
-              <span class="setting-name">Compressor</span>
-              <button type="button" class="effect-switch-btn" id="toggle-compressor" aria-pressed="false"><span class="thumb"></span></button>
-            </div>
-            <div class="setting-item-top" style="margin-top: 6px;">
-              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Threshold</span>
-              <span class="setting-value" id="val-comp-threshold">-18 dB</span>
-            </div>
-            <input type="range" class="pill-range" id="slider-comp-threshold" min="-40" max="0" step="1" value="-18">
-            <div class="setting-item-top" style="margin-top: 6px;">
-              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Ratio</span>
-              <span class="setting-value" id="val-comp-ratio">4:1</span>
-            </div>
-            <input type="range" class="pill-range" id="slider-comp-ratio" min="1" max="20" step="0.5" value="4">
-          </div>
-
-          <div class="setting-item" id="fx-play-pause-fade-card">
-            <div class="setting-item-top">
-              <span class="setting-name">Play/Pause Fade</span>
-              <button type="button" class="effect-switch-btn" id="toggle-play-pause-fade" aria-pressed="false"><span class="thumb"></span></button>
-            </div>
-            <div class="setting-item-top" style="margin-top: 6px;">
-              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Duration</span>
-              <span class="setting-value" id="val-fade-duration">150 ms</span>
-            </div>
-            <input type="range" class="pill-range" id="slider-fade-duration" min="0" max="1000" step="10" value="150">
-          </div>
+          <!-- Strictly Separate AI Stem Separation Panel -->
+          <div id="stem-separation-panel" class="stem-panel-mount"></div>
         </div>
 
         <div class="audio-panel" data-audio-panel="eq">
@@ -3180,27 +3385,111 @@
             </div>
           </div>
 
-          <div class="setting-item" id="eq-peq-autoeq-section" style="margin-top: 12px;">
-            <div class="setting-item-top">
-              <span class="setting-name">Parametric EQ &amp; AutoEQ</span>
-              <button type="button" class="effect-switch-btn" id="toggle-peq-enabled" aria-pressed="false"><span class="thumb"></span></button>
+          <div class="setting-item peq-card" id="eq-peq-autoeq-section">
+            <div class="peq-header">
+              <div class="peq-title-group">
+                <span class="setting-name">Parametric EQ &amp; AutoEQ</span>
+                <div class="fx-seg-group peq-view-switch" role="group" aria-label="Parametric EQ view">
+                  <button type="button" class="fx-seg-btn active" id="btn-peq-view-curve" aria-pressed="true">Curve</button>
+                  <button type="button" class="fx-seg-btn" id="btn-peq-view-sliders" aria-pressed="false">Sliders</button>
+                </div>
+              </div>
+              <button type="button" class="effect-switch-btn" id="toggle-peq-enabled" aria-pressed="false" aria-label="Toggle Parametric EQ"><span class="thumb"></span></button>
             </div>
-            <div class="sleep-timer-options" style="margin-top: 8px;">
-              <button type="button" class="btn-outline-pill" id="btn-peq-reset">Reset PEQ</button>
-              <button type="button" class="btn-outline-pill" id="btn-autoeq-import">Import AutoEQ JSON</button>
-              <input type="file" id="autoeq-file-input" accept=".json,.txt,application/json,text/plain" style="display: none;" />
+
+            <div class="peq-toolbar">
+              <div class="peq-preamp-group">
+                <span class="peq-mini-label">Preamp</span>
+                <input type="range" class="pill-range" id="slider-peq-preamp" min="-18" max="12" step="0.5" value="0" aria-label="Parametric EQ preamp">
+                <span class="setting-value peq-preamp-val" id="val-peq-preamp">0.0 dB</span>
+              </div>
+              <div class="peq-toolbar-btns">
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-peq-add-band">+ Add Band</button>
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-peq-reset">Reset</button>
+              </div>
             </div>
-            <span class="setting-value" id="val-autoeq-status" style="display: block; margin-top: 6px; font-size: 12px; opacity: 0.75;">No profile loaded</span>
+
+            <div class="peq-curve-wrap" id="peq-curve-wrap">
+              <svg id="peq-curve-svg" viewBox="0 0 400 140" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Parametric EQ frequency response curve">
+                <defs>
+                  <linearGradient id="peqAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0.28"/>
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0.02"/>
+                  </linearGradient>
+                </defs>
+                <g id="peq-grid" aria-hidden="true"></g>
+                <path id="peq-area-path" class="peq-area-path" d=""></path>
+                <path id="peq-band-path" class="peq-band-path" d=""></path>
+                <path id="peq-curve-path" class="peq-curve-path" d=""></path>
+                <g id="peq-nodes"></g>
+              </svg>
+              <span class="peq-curve-hint">Double-click to add · Drag node to tune · Scroll to adjust Q</span>
+            </div>
+
+            <div class="peq-sliders-view hidden" id="peq-sliders-view"></div>
+
+            <div class="peq-chips-row" id="peq-band-chips" role="list" aria-label="Parametric EQ bands"></div>
+
+            <div class="peq-band-editor hidden" id="peq-band-editor">
+              <div class="peq-editor-top">
+                <span class="peq-editor-label" id="peq-editor-label">Band 1</span>
+                <select class="peq-select" id="peq-band-type" aria-label="Filter type">
+                  <option value="PK">Peaking</option>
+                  <option value="LSC">Low Shelf</option>
+                  <option value="HSC">High Shelf</option>
+                  <option value="LP">Low Pass</option>
+                  <option value="HP">High Pass</option>
+                </select>
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-peq-band-toggle" aria-pressed="true">On</button>
+                <button type="button" class="btn-outline-pill fx-mini-btn peq-btn-danger" id="btn-peq-band-delete" aria-label="Delete band">Delete</button>
+              </div>
+              <div class="peq-editor-grid">
+                <div class="fx-slider-row">
+                  <div class="fx-slider-label"><span>Freq</span><span class="setting-value" id="val-peq-band-freq">1000 Hz</span></div>
+                  <input type="range" class="pill-range" id="slider-peq-band-freq" min="0" max="1000" step="1" value="566" aria-label="Band frequency">
+                </div>
+                <div class="fx-slider-row">
+                  <div class="fx-slider-label"><span>Gain</span><span class="setting-value" id="val-peq-band-gain">0.0 dB</span></div>
+                  <input type="range" class="pill-range" id="slider-peq-band-gain" min="-18" max="18" step="0.5" value="0" aria-label="Band gain">
+                </div>
+                <div class="fx-slider-row">
+                  <div class="fx-slider-label"><span>Q</span><span class="setting-value" id="val-peq-band-q">1.41</span></div>
+                  <input type="range" class="pill-range" id="slider-peq-band-q" min="0.1" max="12" step="0.05" value="1.41" aria-label="Band Q factor">
+                </div>
+              </div>
+            </div>
+
+            <div class="peq-presets-row">
+              <select class="peq-select peq-preset-select" id="peq-preset-select" aria-label="Parametric EQ preset">
+                <option value="">Presets…</option>
+              </select>
+              <input type="text" class="peq-text-input" id="peq-preset-name" placeholder="Preset name" maxlength="40" aria-label="New preset name">
+              <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-peq-preset-save">Save</button>
+              <button type="button" class="btn-outline-pill fx-mini-btn peq-btn-danger" id="btn-peq-preset-delete">Delete</button>
+            </div>
+
+            <div class="peq-autoeq-row">
+              <input type="search" class="peq-text-input" id="autoeq-search-input" placeholder="Search AutoEQ headphones…" aria-label="Search AutoEQ headphone profiles">
+              <select class="peq-select peq-autoeq-select" id="autoeq-profile-select" aria-label="AutoEQ headphone profile">
+                <option value="">Select profile…</option>
+              </select>
+              <div class="peq-autoeq-actions">
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-autoeq-apply">Apply</button>
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-autoeq-import">Import .txt / .json</button>
+                <input type="file" id="autoeq-file-input" accept=".json,.txt,application/json,text/plain" style="display: none;" />
+              </div>
+              <span class="peq-status-text" id="val-autoeq-status">No profile loaded</span>
+            </div>
           </div>
         </div>
       </div>
     </div>
 
-      <div class="settings-footer">
-        <button class="btn-outline-pill" id="btn-reset-audio">Reset audio settings</button>
-      </div>
+    <div class="settings-footer">
+      <button class="btn-outline-pill" id="btn-reset-audio">Reset audio settings</button>
     </div>
   </div>
+</div>
 
   <div class="modal-backdrop hidden" id="rename-track-modal">
     <div class="dialog-card">
