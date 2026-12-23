@@ -230,6 +230,8 @@
 
     init(audioElement) {
       if (!audioElement) return;
+      this._disposed = false;
+      this._disposePromise = null;
 
       if (this.ctx) {
         if (!audioElement.paused && this.ctx.state === 'suspended') {
@@ -241,10 +243,20 @@
       }
 
       if (this._attachedElement !== audioElement) {
+        if (this._attachedElement && this._audioElementListeners) {
+          this._attachedElement.removeEventListener('play', this._audioElementListeners.play);
+          this._attachedElement.removeEventListener('pause', this._audioElementListeners.pause);
+          this._attachedElement.removeEventListener('ended', this._audioElementListeners.ended);
+        }
         this._attachedElement = audioElement;
-        audioElement.addEventListener('play', () => this.resumeAudioContext());
-        audioElement.addEventListener('pause', () => this.suspendAudioContextDebounced(5000));
-        audioElement.addEventListener('ended', () => this.suspendAudioContextDebounced(5000));
+        this._audioElementListeners = {
+          play: () => this.resumeAudioContext(),
+          pause: () => this.suspendAudioContextDebounced(5000),
+          ended: () => this.suspendAudioContextDebounced(5000)
+        };
+        audioElement.addEventListener('play', this._audioElementListeners.play);
+        audioElement.addEventListener('pause', this._audioElementListeners.pause);
+        audioElement.addEventListener('ended', this._audioElementListeners.ended);
       }
 
       if (!this.graphInitialized) {
@@ -1283,11 +1295,12 @@
     }
 
     setReplayGainDb(db, deckId = 'A') {
+      if (this._disposed) return false;
       return this.configureDeck(deckId, { replayGainDb: db });
     }
 
     setTubeWarmth({ enabled = false, drive = 0.35, mix = 0.35 } = {}) {
-      if (!this.tubeWarmth || !this.ctx) return false;
+      if (this._disposed || !this.tubeWarmth || !this.ctx) return false;
       const on = Boolean(enabled);
       const safeDrive = this._finiteClamp(drive, 0, 1, 0.35);
       const safeMix = on ? this._finiteClamp(mix, 0, 1, 0.35) : 0;
@@ -1298,7 +1311,7 @@
     }
 
     setBassEnhancer({ enabled = false, gainDb = 0, frequency = 85 } = {}) {
-      if (!this.bassEnhancer || !this.ctx) return false;
+      if (this._disposed || !this.bassEnhancer || !this.ctx) return false;
       const on = Boolean(enabled);
       const safeGain = on ? this._finiteClamp(gainDb, -12, 12, 0) : 0;
       const safeFreq = this._finiteClamp(frequency, 30, 250, 85);
@@ -1308,7 +1321,7 @@
     }
 
     setParametricEq(deckId = 'A', config = {}) {
-      if (!this.ctx) return false;
+      if (this._disposed || !this.ctx) return false;
       const id = String(deckId || 'A').toUpperCase() === 'B' ? 'B' : 'A';
       const peq = id === 'B' ? this.deckBParametricEq : this.deckAParametricEq;
       if (!peq || !peq.input || !peq.output) return false;
@@ -1358,7 +1371,7 @@
     }
 
     setCompressor({ enabled = false, threshold = -18, ratio = 4, attack = 0.01, release = 0.15, knee = 6, makeupGainDb = 0 } = {}) {
-      if (!this.standaloneCompressor || !this.compressorMakeupGain || !this.ctx) return false;
+      if (this._disposed || !this.standaloneCompressor || !this.compressorMakeupGain || !this.ctx) return false;
       this._compressorSettings = { enabled: Boolean(enabled), threshold, ratio, attack, release, knee, makeupGainDb };
       const on = Boolean(enabled);
       if (!on) {
@@ -1381,7 +1394,7 @@
     }
 
     setCrossfeed({ enabled = false, level = 0.3 } = {}) {
-      if (!this.crossfeed || !this.ctx) return false;
+      if (this._disposed || !this.crossfeed || !this.ctx) return false;
       const on = Boolean(enabled);
       const safeLevel = on ? this._finiteClamp(level, 0, 1, 0.3) : 0;
       const dry = 1 - safeLevel * 0.5;
@@ -1394,7 +1407,7 @@
     }
 
     fadePlayPause(targetGain = 1.0, durationMs = 100) {
-      if (!this.fadeGain || !this.ctx) return false;
+      if (this._disposed || !this.fadeGain || !this.ctx) return false;
       const normalizedTarget = typeof targetGain === 'boolean' ? (targetGain ? 1 : 0) : targetGain;
       const safeTarget = this._finiteClamp(normalizedTarget, 0, 1, 1.0);
       const durSec = this._finiteClamp(durationMs, 0, 2000, 100) / 1000;
@@ -1912,6 +1925,23 @@
       return new Blob([arrayBuffer], { type: 'audio/wav' });
     }
 
+    _safeDisconnectNode(node) {
+      if (!node) return;
+      if (Array.isArray(node)) {
+        for (const item of node) this._safeDisconnectNode(item);
+        return;
+      }
+      if (typeof node.disconnect === 'function') {
+        try { node.disconnect(); } catch (_) {}
+        return;
+      }
+      if (typeof node === 'object') {
+        for (const key of Object.keys(node)) {
+          this._safeDisconnectNode(node[key]);
+        }
+      }
+    }
+
     dispose() {
       if (this._disposePromise) return this._disposePromise;
       if (this._disposed && (!this.ctx || this.ctx.state === 'closed')) {
@@ -1943,6 +1973,24 @@
         } catch (_) {}
       }
 
+      if (this._attachedElement && this._audioElementListeners) {
+        try {
+          this._attachedElement.removeEventListener('play', this._audioElementListeners.play);
+          this._attachedElement.removeEventListener('pause', this._audioElementListeners.pause);
+          this._attachedElement.removeEventListener('ended', this._audioElementListeners.ended);
+        } catch (_) {}
+      }
+      this._audioElementListeners = null;
+
+      const now = this.ctx && typeof this.ctx.currentTime === 'number' ? this.ctx.currentTime : 0;
+      for (const g of [this.fadeGain, this.sleepFadeGain]) {
+        try {
+          if (g && g.gain && typeof g.gain.cancelScheduledValues === 'function') {
+            g.gain.cancelScheduledValues(now);
+          }
+        } catch (_) {}
+      }
+
       const nodes = [
         this.mediaSource,
         this.auxMediaSource,
@@ -1952,8 +2000,19 @@
         this.stemVocalsGain,
         this.stemInstrumentalGain,
         this.stemSumBus,
+        this.sharedBus,
         this.deckAGain,
         this.deckBGain,
+        this.deckAReplayGain,
+        this.deckBReplayGain,
+        this.deckAEq,
+        this.deckBEq,
+        this.deckAParametricEq,
+        this.deckBParametricEq,
+        this.deckAOutputGain,
+        this.deckBOutputGain,
+        this.skipSilenceAnalyserA,
+        this.skipSilenceAnalyserB,
         this.eqPreGain,
         this.stdInput,
         this.hqInput,
@@ -1977,6 +2036,11 @@
         this.eqMid,
         this.eqHigh,
         ...(Array.isArray(this.eqBands) ? this.eqBands : []),
+        this.tubeWarmth,
+        this.bassEnhancer,
+        this.standaloneCompressor,
+        this.compressorMakeupGain,
+        this.crossfeed,
         this.bus,
         this.masterGain,
         this.normGain,
@@ -1988,20 +2052,44 @@
         this.sleepFadeGain
       ];
 
-      for (const node of nodes) {
-        try {
-          if (node && typeof node.disconnect === 'function') node.disconnect();
-        } catch (_) {}
-      }
+      this._safeDisconnectNode(nodes);
 
+      this.mediaSource = null;
+      this.auxMediaSource = null;
+      this._attachedElement = null;
       this._stemVocalsSource = null;
       this._stemInstrumentalSource = null;
       this._stemVocalsElement = null;
       this._stemInstrumentalElement = null;
+      this.stemOriginalGain = null;
+      this.stemVocalsGain = null;
+      this.stemInstrumentalGain = null;
+      this.stemSumBus = null;
+      this.sharedBus = null;
+      this.deckAGain = null;
+      this.deckBGain = null;
+      this.deckAReplayGain = null;
+      this.deckBReplayGain = null;
+      this.deckAEq = null;
+      this.deckBEq = null;
+      this.deckAParametricEq = null;
+      this.deckBParametricEq = null;
+      this.deckAOutputGain = null;
+      this.deckBOutputGain = null;
+      this.skipSilenceAnalyserA = null;
+      this.skipSilenceAnalyserB = null;
+      this.tubeWarmth = null;
+      this.bassEnhancer = null;
+      this.standaloneCompressor = null;
+      this.compressorMakeupGain = null;
+      this.crossfeed = null;
+      this.fadeGain = null;
+      this.sleepFadeGain = null;
       this.graphInitialized = false;
       this._analyserConnected = false;
 
       const ctx = this.ctx;
+      this.ctx = null;
       if (ctx && ctx.state !== 'closed' && typeof ctx.close === 'function') {
         this._disposePromise = Promise.resolve()
           .then(() => ctx.close())
