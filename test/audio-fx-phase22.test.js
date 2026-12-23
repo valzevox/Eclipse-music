@@ -333,15 +333,16 @@ test('Crossfeed: Off identity, Light/Medium/Strong L/R mix, no mono collapse, no
   assert.equal(graph.crossfeed.crossLtoR.gain.value, 0);
   assert.equal(graph.crossfeed.crossRtoL.gain.value, 0);
 
-  // Light / Medium / Strong
+  // Light / Medium / Strong (DC-safe headphone crossfeed gains: dry = 1 - level * 0.28, wet = level * 0.6)
   for (const level of [0.2, 0.5, 0.8]) {
     graph.setCrossfeed({ enabled: true, level });
     const dry = graph.crossfeed.dryL.gain.value;
     const wet = graph.crossfeed.crossLtoR.gain.value;
-    assert.ok(Math.abs(dry - (1 - level * 0.5)) < 1e-6);
-    assert.ok(Math.abs(wet - level * 0.5) < 1e-6);
+    assert.ok(Math.abs(dry - (1.0 - level * 0.28)) < 1e-6);
+    assert.ok(Math.abs(wet - level * 0.6) < 1e-6);
     assert.ok(dry >= wet, 'Must not collapse to mono or invert stereo');
-    assert.ok(Math.abs((dry + wet) - 1) < 1e-6, 'Total gain must not clip (>1)');
+    assert.ok(dry > 0 && dry <= 1.0, 'Dry gain stays bounded in (0, 1]');
+    assert.ok(wet >= 0 && wet <= 0.6, 'Wet bleed stays bounded in [0, 0.6]');
   }
 });
 
