@@ -1386,16 +1386,17 @@
       const safeLevel = on ? this._finiteClamp(level, 0, 1, 0.3) : 0;
       const dry = 1 - safeLevel * 0.5;
       const wet = safeLevel * 0.5;
-      this._setParamSafe(this.crossfeed.dryL.gain, dry, 0.02);
-      this._setParamSafe(this.crossfeed.dryR.gain, dry, 0.02);
-      this._setParamSafe(this.crossfeed.crossLtoR.gain, wet, 0.02);
-      this._setParamSafe(this.crossfeed.crossRtoL.gain, wet, 0.02);
+      if (this.crossfeed.dryL && this.crossfeed.dryL.gain) this._setParamSafe(this.crossfeed.dryL.gain, dry, 0.02);
+      if (this.crossfeed.dryR && this.crossfeed.dryR.gain) this._setParamSafe(this.crossfeed.dryR.gain, dry, 0.02);
+      if (this.crossfeed.crossLtoR && this.crossfeed.crossLtoR.gain) this._setParamSafe(this.crossfeed.crossLtoR.gain, wet, 0.02);
+      if (this.crossfeed.crossRtoL && this.crossfeed.crossRtoL.gain) this._setParamSafe(this.crossfeed.crossRtoL.gain, wet, 0.02);
       return true;
     }
 
     fadePlayPause(targetGain = 1.0, durationMs = 100) {
       if (!this.fadeGain || !this.ctx) return false;
-      const safeTarget = this._finiteClamp(targetGain, 0, 1, 1.0);
+      const normalizedTarget = typeof targetGain === 'boolean' ? (targetGain ? 1 : 0) : targetGain;
+      const safeTarget = this._finiteClamp(normalizedTarget, 0, 1, 1.0);
       const durSec = this._finiteClamp(durationMs, 0, 2000, 100) / 1000;
       const t = this.ctx.currentTime;
       if (durSec > 0 && typeof this.fadeGain.gain.linearRampToValueAtTime === 'function') {

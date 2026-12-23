@@ -615,6 +615,7 @@ function reopenAudioEditor() {
   toggleConnectedAudioEditor(false);
   const opened = toggleConnectedAudioEditor(true);
   if (typeof syncSettingsSlidersToState === 'function') syncSettingsSlidersToState();
+  if (typeof syncAudioFxUiState === 'function') syncAudioFxUiState();
   if (typeof renderPresets === 'function' && typeof defaultPresets !== 'undefined') renderPresets();
   return opened;
 }
@@ -647,6 +648,278 @@ function savePerTrackConfigStore(store) {
     localStorage.setItem('eclipse_per_track_audio_config', JSON.stringify(store));
   } catch (e) {
     console.warn('Failed to save per-track audio config', e);
+  }
+}
+
+function getAudioFxGlobal(name) {
+  if (typeof window !== 'undefined' && window[name]) return window[name];
+  return null;
+}
+
+function setSwitchState(btn, enabled) {
+  if (!btn) return;
+  btn.classList.toggle('active', !!enabled);
+  btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+}
+
+function syncAudioFxUiState() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  const rg = getAudioFxGlobal('EclipseReplayGain');
+  const rgMode = (rg && typeof rg.getMode === 'function' ? rg.getMode() : 'off') || 'off';
+  const rgLabel = document.getElementById('val-replaygain-mode');
+  if (rgLabel) rgLabel.textContent = rgMode.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  document.querySelectorAll('#replaygain-mode-group [data-rg-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.rgMode === rgMode);
+  });
+
+  const cf = getAudioFxGlobal('EclipseCrossfeed');
+  const cfState = cf && typeof cf.getState === 'function' ? cf.getState() : { enabled: false, preset: 'light' };
+  setSwitchState(document.getElementById('toggle-crossfeed'), !!cfState.enabled);
+  document.querySelectorAll('#crossfeed-preset-group [data-cf-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.cfPreset === (cfState.preset || 'light'));
+  });
+
+  const tw = getAudioFxGlobal('EclipseTubeWarmth');
+  const twState = tw && typeof tw.getState === 'function' ? tw.getState() : { enabled: false, drive: 25 };
+  setSwitchState(document.getElementById('toggle-tube-warmth'), !!twState.enabled);
+  const twSlider = document.getElementById('slider-tube-drive');
+  const twVal = document.getElementById('val-tube-drive');
+  if (twSlider) twSlider.value = String(twState.drive ?? 25);
+  if (twVal) twVal.textContent = `${Math.round(twState.drive ?? 25)}%`;
+
+  const be = getAudioFxGlobal('EclipseBassEnhancer');
+  const beState = be && typeof be.getState === 'function' ? be.getState() : { enabled: false, amount: 30 };
+  setSwitchState(document.getElementById('toggle-bass-enhancer'), !!beState.enabled);
+  const beSlider = document.getElementById('slider-bass-amount');
+  const beVal = document.getElementById('val-bass-amount');
+  if (beSlider) beSlider.value = String(beState.amount ?? 30);
+  if (beVal) beVal.textContent = `${Math.round(beState.amount ?? 30)}%`;
+
+  const comp = getAudioFxGlobal('EclipseCompressor');
+  const compState = comp && typeof comp.getState === 'function' ? comp.getState() : { enabled: false, threshold: -18, ratio: 4 };
+  setSwitchState(document.getElementById('toggle-compressor'), !!compState.enabled);
+  const compThresh = document.getElementById('slider-comp-threshold');
+  const compThreshVal = document.getElementById('val-comp-threshold');
+  if (compThresh) compThresh.value = String(compState.threshold ?? -18);
+  if (compThreshVal) compThreshVal.textContent = `${Math.round(compState.threshold ?? -18)} dB`;
+  const compRatio = document.getElementById('slider-comp-ratio');
+  const compRatioVal = document.getElementById('val-comp-ratio');
+  if (compRatio) compRatio.value = String(compState.ratio ?? 4);
+  if (compRatioVal) compRatioVal.textContent = `${compState.ratio ?? 4}:1`;
+
+  const fade = getAudioFxGlobal('EclipsePlayPauseFade');
+  const fadeState = fade && typeof fade.getState === 'function' ? fade.getState() : { enabled: false, durationMs: 150 };
+  setSwitchState(document.getElementById('toggle-play-pause-fade'), !!fadeState.enabled);
+  const fadeSlider = document.getElementById('slider-fade-duration');
+  const fadeVal = document.getElementById('val-fade-duration');
+  if (fadeSlider) fadeSlider.value = String(fadeState.durationMs ?? 150);
+  if (fadeVal) fadeVal.textContent = `${Math.round(fadeState.durationMs ?? 150)} ms`;
+
+  const peq = getAudioFxGlobal('EclipsePeqCore');
+  const peqEnabled = peq && typeof peq.isEnabled === 'function' ? peq.isEnabled() : false;
+  setSwitchState(document.getElementById('toggle-peq-enabled'), !!peqEnabled);
+}
+
+function resetAudioFxControls() {
+  const rg = getAudioFxGlobal('EclipseReplayGain');
+  if (rg && typeof rg.setMode === 'function') rg.setMode('off');
+  const cf = getAudioFxGlobal('EclipseCrossfeed');
+  if (cf && typeof cf.setEnabled === 'function') cf.setEnabled(false);
+  const tw = getAudioFxGlobal('EclipseTubeWarmth');
+  if (tw && typeof tw.setEnabled === 'function') tw.setEnabled(false);
+  const be = getAudioFxGlobal('EclipseBassEnhancer');
+  if (be && typeof be.setEnabled === 'function') be.setEnabled(false);
+  const comp = getAudioFxGlobal('EclipseCompressor');
+  if (comp && typeof comp.setEnabled === 'function') comp.setEnabled(false);
+  const fade = getAudioFxGlobal('EclipsePlayPauseFade');
+  if (fade && typeof fade.setEnabled === 'function') fade.setEnabled(false);
+  const peq = getAudioFxGlobal('EclipsePeqCore');
+  if (peq && typeof peq.reset === 'function') peq.reset();
+  syncAudioFxUiState();
+}
+
+function initAudioFxControls() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  const modal = document.getElementById('audio-settings-modal');
+  if (!modal || modal.dataset.fxWired === 'true') return;
+  modal.dataset.fxWired = 'true';
+
+  document.querySelectorAll('#replaygain-mode-group [data-rg-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rg = getAudioFxGlobal('EclipseReplayGain');
+      if (rg && typeof rg.setMode === 'function') rg.setMode(btn.dataset.rgMode);
+      syncAudioFxUiState();
+    });
+  });
+
+  const cfToggle = document.getElementById('toggle-crossfeed');
+  if (cfToggle) {
+    cfToggle.addEventListener('click', () => {
+      const cf = getAudioFxGlobal('EclipseCrossfeed');
+      const next = !cfToggle.classList.contains('active');
+      if (cf && typeof cf.setEnabled === 'function') cf.setEnabled(next);
+      setSwitchState(cfToggle, next);
+    });
+  }
+  document.querySelectorAll('#crossfeed-preset-group [data-cf-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cf = getAudioFxGlobal('EclipseCrossfeed');
+      if (cf && typeof cf.setPreset === 'function') cf.setPreset(btn.dataset.cfPreset);
+      syncAudioFxUiState();
+    });
+  });
+
+  const twToggle = document.getElementById('toggle-tube-warmth');
+  if (twToggle) {
+    twToggle.addEventListener('click', () => {
+      const tw = getAudioFxGlobal('EclipseTubeWarmth');
+      const next = !twToggle.classList.contains('active');
+      if (tw && typeof tw.setEnabled === 'function') tw.setEnabled(next);
+      setSwitchState(twToggle, next);
+    });
+  }
+  const twSlider = document.getElementById('slider-tube-drive');
+  if (twSlider) {
+    twSlider.addEventListener('input', () => {
+      const drive = Number(twSlider.value);
+      const tw = getAudioFxGlobal('EclipseTubeWarmth');
+      if (tw && typeof tw.setDrive === 'function') tw.setDrive(drive);
+      const val = document.getElementById('val-tube-drive');
+      if (val) val.textContent = `${Math.round(drive)}%`;
+    });
+  }
+
+  const beToggle = document.getElementById('toggle-bass-enhancer');
+  if (beToggle) {
+    beToggle.addEventListener('click', () => {
+      const be = getAudioFxGlobal('EclipseBassEnhancer');
+      const next = !beToggle.classList.contains('active');
+      if (be && typeof be.setEnabled === 'function') be.setEnabled(next);
+      setSwitchState(beToggle, next);
+    });
+  }
+  const beSlider = document.getElementById('slider-bass-amount');
+  if (beSlider) {
+    beSlider.addEventListener('input', () => {
+      const amount = Number(beSlider.value);
+      const be = getAudioFxGlobal('EclipseBassEnhancer');
+      if (be && typeof be.setAmount === 'function') be.setAmount(amount);
+      const val = document.getElementById('val-bass-amount');
+      if (val) val.textContent = `${Math.round(amount)}%`;
+    });
+  }
+
+  const compToggle = document.getElementById('toggle-compressor');
+  if (compToggle) {
+    compToggle.addEventListener('click', () => {
+      const comp = getAudioFxGlobal('EclipseCompressor');
+      const next = !compToggle.classList.contains('active');
+      if (comp && typeof comp.setEnabled === 'function') comp.setEnabled(next);
+      setSwitchState(compToggle, next);
+    });
+  }
+  const compThresh = document.getElementById('slider-comp-threshold');
+  if (compThresh) {
+    compThresh.addEventListener('input', () => {
+      const threshold = Number(compThresh.value);
+      const comp = getAudioFxGlobal('EclipseCompressor');
+      if (comp && typeof comp.setThreshold === 'function') comp.setThreshold(threshold);
+      const val = document.getElementById('val-comp-threshold');
+      if (val) val.textContent = `${Math.round(threshold)} dB`;
+    });
+  }
+  const compRatio = document.getElementById('slider-comp-ratio');
+  if (compRatio) {
+    compRatio.addEventListener('input', () => {
+      const ratio = Number(compRatio.value);
+      const comp = getAudioFxGlobal('EclipseCompressor');
+      if (comp && typeof comp.setRatio === 'function') comp.setRatio(ratio);
+      const val = document.getElementById('val-comp-ratio');
+      if (val) val.textContent = `${ratio}:1`;
+    });
+  }
+
+  const fadeToggle = document.getElementById('toggle-play-pause-fade');
+  if (fadeToggle) {
+    fadeToggle.addEventListener('click', () => {
+      const fade = getAudioFxGlobal('EclipsePlayPauseFade');
+      const next = !fadeToggle.classList.contains('active');
+      if (fade && typeof fade.setEnabled === 'function') fade.setEnabled(next);
+      setSwitchState(fadeToggle, next);
+    });
+  }
+  const fadeSlider = document.getElementById('slider-fade-duration');
+  if (fadeSlider) {
+    fadeSlider.addEventListener('input', () => {
+      const durationMs = Number(fadeSlider.value);
+      const fade = getAudioFxGlobal('EclipsePlayPauseFade');
+      if (fade && typeof fade.setDuration === 'function') fade.setDuration(durationMs);
+      const val = document.getElementById('val-fade-duration');
+      if (val) val.textContent = `${Math.round(durationMs)} ms`;
+    });
+  }
+
+  const peqToggle = document.getElementById('toggle-peq-enabled');
+  if (peqToggle) {
+    peqToggle.addEventListener('click', () => {
+      const peq = getAudioFxGlobal('EclipsePeqCore');
+      const next = !peqToggle.classList.contains('active');
+      if (peq && typeof peq.setEnabled === 'function') peq.setEnabled(next);
+      setSwitchState(peqToggle, next);
+    });
+  }
+
+  const peqReset = document.getElementById('btn-peq-reset');
+  if (peqReset) {
+    peqReset.addEventListener('click', () => {
+      const peq = getAudioFxGlobal('EclipsePeqCore');
+      if (peq && typeof peq.reset === 'function') peq.reset();
+      const status = document.getElementById('val-autoeq-status');
+      if (status) status.textContent = 'No profile loaded';
+      syncAudioFxUiState();
+    });
+  }
+
+  const autoEqBtn = document.getElementById('btn-autoeq-import');
+  const autoEqInput = document.getElementById('autoeq-file-input');
+  if (autoEqBtn && autoEqInput) {
+    autoEqBtn.addEventListener('click', () => autoEqInput.click());
+    autoEqInput.addEventListener('change', async () => {
+      const file = autoEqInput.files && autoEqInput.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const autoEq = getAudioFxGlobal('EclipseAutoEq');
+        const peq = getAudioFxGlobal('EclipsePeqCore');
+        if (autoEq && typeof autoEq.importProfile === 'function') {
+          autoEq.importProfile(text, file.name);
+        } else if (peq && typeof peq.parseApoText === 'function') {
+          peq.parseApoText(text);
+        }
+        const status = document.getElementById('val-autoeq-status');
+        if (status) status.textContent = `Loaded: ${file.name}`;
+      } catch (err) {
+        const status = document.getElementById('val-autoeq-status');
+        if (status) status.textContent = 'Failed to import profile';
+      } finally {
+        autoEqInput.value = '';
+      }
+    });
+  }
+
+  const resetAllBtn = document.getElementById('btn-reset-audio');
+  if (resetAllBtn) {
+    resetAllBtn.addEventListener('click', resetAudioFxControls);
+  }
+
+  syncAudioFxUiState();
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initAudioFxControls);
+  } else {
+    initAudioFxControls();
   }
 }
 
@@ -686,6 +959,9 @@ if (typeof module !== 'undefined' && module.exports) {
     importApoPresetText,
     exportApoPresetText,
     loadPerTrackConfigStore,
-    savePerTrackConfigStore
+    savePerTrackConfigStore,
+    syncAudioFxUiState,
+    initAudioFxControls,
+    resetAudioFxControls
   };
 }

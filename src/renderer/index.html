@@ -3061,6 +3061,84 @@
           </div>
 
           <div id="stem-separation-panel" class="stem-panel-mount"></div>
+
+          <div class="setting-item" id="fx-replaygain-card">
+            <div class="setting-item-top">
+              <span class="setting-name">ReplayGain</span>
+              <span class="setting-value" id="val-replaygain-mode">Off</span>
+            </div>
+            <div class="sleep-timer-options" id="replaygain-mode-group">
+              <button type="button" class="btn-outline-pill active" data-rg-mode="off">Off</button>
+              <button type="button" class="btn-outline-pill" data-rg-mode="track">Track</button>
+              <button type="button" class="btn-outline-pill" data-rg-mode="album">Album</button>
+              <button type="button" class="btn-outline-pill" data-rg-mode="track-fallback">Track Fallback</button>
+            </div>
+          </div>
+
+          <div class="setting-item" id="fx-crossfeed-card">
+            <div class="setting-item-top">
+              <span class="setting-name">Crossfeed</span>
+              <button type="button" class="effect-switch-btn" id="toggle-crossfeed" aria-pressed="false"><span class="thumb"></span></button>
+            </div>
+            <div class="sleep-timer-options" id="crossfeed-preset-group">
+              <button type="button" class="btn-outline-pill active" data-cf-preset="light">Light</button>
+              <button type="button" class="btn-outline-pill" data-cf-preset="medium">Medium</button>
+              <button type="button" class="btn-outline-pill" data-cf-preset="strong">Strong</button>
+            </div>
+          </div>
+
+          <div class="setting-item" id="fx-tube-warmth-card">
+            <div class="setting-item-top">
+              <span class="setting-name">Tube Warmth</span>
+              <button type="button" class="effect-switch-btn" id="toggle-tube-warmth" aria-pressed="false"><span class="thumb"></span></button>
+            </div>
+            <div class="setting-item-top" style="margin-top: 6px;">
+              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Drive</span>
+              <span class="setting-value" id="val-tube-drive">0%</span>
+            </div>
+            <input type="range" class="pill-range" id="slider-tube-drive" min="0" max="100" step="1" value="25">
+          </div>
+
+          <div class="setting-item" id="fx-bass-enhancer-card">
+            <div class="setting-item-top">
+              <span class="setting-name">Bass Enhancer</span>
+              <button type="button" class="effect-switch-btn" id="toggle-bass-enhancer" aria-pressed="false"><span class="thumb"></span></button>
+            </div>
+            <div class="setting-item-top" style="margin-top: 6px;">
+              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Amount</span>
+              <span class="setting-value" id="val-bass-amount">0%</span>
+            </div>
+            <input type="range" class="pill-range" id="slider-bass-amount" min="0" max="100" step="1" value="30">
+          </div>
+
+          <div class="setting-item" id="fx-compressor-card">
+            <div class="setting-item-top">
+              <span class="setting-name">Compressor</span>
+              <button type="button" class="effect-switch-btn" id="toggle-compressor" aria-pressed="false"><span class="thumb"></span></button>
+            </div>
+            <div class="setting-item-top" style="margin-top: 6px;">
+              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Threshold</span>
+              <span class="setting-value" id="val-comp-threshold">-18 dB</span>
+            </div>
+            <input type="range" class="pill-range" id="slider-comp-threshold" min="-40" max="0" step="1" value="-18">
+            <div class="setting-item-top" style="margin-top: 6px;">
+              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Ratio</span>
+              <span class="setting-value" id="val-comp-ratio">4:1</span>
+            </div>
+            <input type="range" class="pill-range" id="slider-comp-ratio" min="1" max="20" step="0.5" value="4">
+          </div>
+
+          <div class="setting-item" id="fx-play-pause-fade-card">
+            <div class="setting-item-top">
+              <span class="setting-name">Play/Pause Fade</span>
+              <button type="button" class="effect-switch-btn" id="toggle-play-pause-fade" aria-pressed="false"><span class="thumb"></span></button>
+            </div>
+            <div class="setting-item-top" style="margin-top: 6px;">
+              <span class="setting-name" style="font-size: 12px; opacity: 0.8;">Duration</span>
+              <span class="setting-value" id="val-fade-duration">150 ms</span>
+            </div>
+            <input type="range" class="pill-range" id="slider-fade-duration" min="0" max="1000" step="10" value="150">
+          </div>
         </div>
 
         <div class="audio-panel" data-audio-panel="eq">
@@ -3100,6 +3178,19 @@
                 <div class="eq-bands" id="eq-bands"></div>
               </div>
             </div>
+          </div>
+
+          <div class="setting-item" id="eq-peq-autoeq-section" style="margin-top: 12px;">
+            <div class="setting-item-top">
+              <span class="setting-name">Parametric EQ &amp; AutoEQ</span>
+              <button type="button" class="effect-switch-btn" id="toggle-peq-enabled" aria-pressed="false"><span class="thumb"></span></button>
+            </div>
+            <div class="sleep-timer-options" style="margin-top: 8px;">
+              <button type="button" class="btn-outline-pill" id="btn-peq-reset">Reset PEQ</button>
+              <button type="button" class="btn-outline-pill" id="btn-autoeq-import">Import AutoEQ JSON</button>
+              <input type="file" id="autoeq-file-input" accept=".json,.txt,application/json,text/plain" style="display: none;" />
+            </div>
+            <span class="setting-value" id="val-autoeq-status" style="display: block; margin-top: 6px; font-size: 12px; opacity: 0.75;">No profile loaded</span>
           </div>
         </div>
       </div>

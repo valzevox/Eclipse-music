@@ -175,6 +175,159 @@
     setEnabled: setCompressorEnabled,
   };
 
+  function readJsonStorage(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return { ...fallback };
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? { ...fallback, ...parsed } : { ...fallback };
+    } catch (_) {
+      return { ...fallback };
+    }
+  }
+
+  function writeJsonStorage(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
+  }
+
+  const TUBE_WARMTH_KEY = 'eclipse_tube_warmth_state';
+  const TUBE_WARMTH_DEFAULT = { enabled: false, drive: 0.35, mix: 0.35 };
+  function applyTubeWarmth(state) {
+    if (window.audioEngine && typeof window.audioEngine.setTubeWarmth === 'function') {
+      window.audioEngine.setTubeWarmth(state);
+    }
+  }
+  window.EclipseTubeWarmth = {
+    getState: () => readJsonStorage(TUBE_WARMTH_KEY, TUBE_WARMTH_DEFAULT),
+    setEnabled: (enabled) => {
+      const next = { ...readJsonStorage(TUBE_WARMTH_KEY, TUBE_WARMTH_DEFAULT), enabled: Boolean(enabled) };
+      writeJsonStorage(TUBE_WARMTH_KEY, next);
+      applyTubeWarmth(next);
+      return next;
+    },
+    setParams: ({ drive, mix } = {}) => {
+      const cur = readJsonStorage(TUBE_WARMTH_KEY, TUBE_WARMTH_DEFAULT);
+      const next = {
+        ...cur,
+        drive: Number.isFinite(Number(drive)) ? Math.max(0, Math.min(1, Number(drive))) : cur.drive,
+        mix: Number.isFinite(Number(mix)) ? Math.max(0, Math.min(1, Number(mix))) : cur.mix,
+      };
+      writeJsonStorage(TUBE_WARMTH_KEY, next);
+      applyTubeWarmth(next);
+      return next;
+    },
+    reset: () => {
+      const next = { ...TUBE_WARMTH_DEFAULT };
+      writeJsonStorage(TUBE_WARMTH_KEY, next);
+      applyTubeWarmth(next);
+      return next;
+    },
+  };
+
+  const BASS_ENHANCER_KEY = 'eclipse_bass_enhancer_state';
+  const BASS_ENHANCER_DEFAULT = { enabled: false, amount: 0.35, freq: 90 };
+  function applyBassEnhancer(state) {
+    if (window.audioEngine && typeof window.audioEngine.setBassEnhancer === 'function') {
+      window.audioEngine.setBassEnhancer(state);
+    }
+  }
+  window.EclipseBassEnhancer = {
+    getState: () => readJsonStorage(BASS_ENHANCER_KEY, BASS_ENHANCER_DEFAULT),
+    setEnabled: (enabled) => {
+      const next = { ...readJsonStorage(BASS_ENHANCER_KEY, BASS_ENHANCER_DEFAULT), enabled: Boolean(enabled) };
+      writeJsonStorage(BASS_ENHANCER_KEY, next);
+      applyBassEnhancer(next);
+      return next;
+    },
+    setParams: ({ amount, freq } = {}) => {
+      const cur = readJsonStorage(BASS_ENHANCER_KEY, BASS_ENHANCER_DEFAULT);
+      const next = {
+        ...cur,
+        amount: Number.isFinite(Number(amount)) ? Math.max(0, Math.min(1, Number(amount))) : cur.amount,
+        freq: Number.isFinite(Number(freq)) ? Math.max(40, Math.min(200, Number(freq))) : cur.freq,
+      };
+      writeJsonStorage(BASS_ENHANCER_KEY, next);
+      applyBassEnhancer(next);
+      return next;
+    },
+    reset: () => {
+      const next = { ...BASS_ENHANCER_DEFAULT };
+      writeJsonStorage(BASS_ENHANCER_KEY, next);
+      applyBassEnhancer(next);
+      return next;
+    },
+  };
+
+  const CROSSFEED_KEY = 'eclipse_crossfeed_state';
+  const CROSSFEED_DEFAULT = { enabled: false, level: 0.3 };
+  const CROSSFEED_PRESETS = { light: 0.2, medium: 0.35, strong: 0.55 };
+  function applyCrossfeed(state) {
+    if (window.audioEngine && typeof window.audioEngine.setCrossfeed === 'function') {
+      window.audioEngine.setCrossfeed(state);
+    }
+  }
+  window.EclipseCrossfeed = {
+    getState: () => readJsonStorage(CROSSFEED_KEY, CROSSFEED_DEFAULT),
+    setEnabled: (enabled) => {
+      const next = { ...readJsonStorage(CROSSFEED_KEY, CROSSFEED_DEFAULT), enabled: Boolean(enabled) };
+      writeJsonStorage(CROSSFEED_KEY, next);
+      applyCrossfeed(next);
+      return next;
+    },
+    setLevel: (level) => {
+      const cur = readJsonStorage(CROSSFEED_KEY, CROSSFEED_DEFAULT);
+      const mapped = typeof level === 'string' && CROSSFEED_PRESETS[level.toLowerCase()] != null
+        ? CROSSFEED_PRESETS[level.toLowerCase()]
+        : Number(level);
+      const safeLevel = Number.isFinite(mapped) ? Math.max(0, Math.min(1, mapped)) : cur.level;
+      const next = { ...cur, level: safeLevel };
+      writeJsonStorage(CROSSFEED_KEY, next);
+      applyCrossfeed(next);
+      return next;
+    },
+    reset: () => {
+      const next = { ...CROSSFEED_DEFAULT };
+      writeJsonStorage(CROSSFEED_KEY, next);
+      applyCrossfeed(next);
+      return next;
+    },
+  };
+
+  const PLAY_PAUSE_FADE_KEY = 'eclipse_play_pause_fade_state';
+  const PLAY_PAUSE_FADE_DEFAULT = { enabled: false, durationMs: 120 };
+  window.EclipsePlayPauseFade = {
+    getState: () => readJsonStorage(PLAY_PAUSE_FADE_KEY, PLAY_PAUSE_FADE_DEFAULT),
+    setEnabled: (enabled) => {
+      const next = { ...readJsonStorage(PLAY_PAUSE_FADE_KEY, PLAY_PAUSE_FADE_DEFAULT), enabled: Boolean(enabled) };
+      writeJsonStorage(PLAY_PAUSE_FADE_KEY, next);
+      return next;
+    },
+    setDurationMs: (ms) => {
+      const cur = readJsonStorage(PLAY_PAUSE_FADE_KEY, PLAY_PAUSE_FADE_DEFAULT);
+      const safeMs = Number.isFinite(Number(ms)) ? Math.max(0, Math.min(2000, Math.round(Number(ms)))) : cur.durationMs;
+      const next = { ...cur, durationMs: safeMs };
+      writeJsonStorage(PLAY_PAUSE_FADE_KEY, next);
+      return next;
+    },
+    reset: () => {
+      const next = { ...PLAY_PAUSE_FADE_DEFAULT };
+      writeJsonStorage(PLAY_PAUSE_FADE_KEY, next);
+      return next;
+    },
+  };
+
+  function hydrateAudioFxOnEngineReady() {
+    setCompressorEnabled(getCompressorEnabled());
+    applyTubeWarmth(window.EclipseTubeWarmth.getState());
+    applyBassEnhancer(window.EclipseBassEnhancer.getState());
+    applyCrossfeed(window.EclipseCrossfeed.getState());
+    if (window.audioEngine && typeof window.audioEngine.setReplayGainDb === 'function') {
+      const track = window._eclipseCurrentTrack || null;
+      applyReplayGain(track);
+    }
+  }
+  window.addEventListener('audio-engine-ready', hydrateAudioFxOnEngineReady);
+
   // #10 Smart Playlists
   const SMART_PL_KEY = 'eclipse_smart_playlists';
   window.EclipseSmartPlaylists = {
