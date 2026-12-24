@@ -9,6 +9,15 @@
       this.graphInitialized = false;
 
       // Dual-Deck Architecture: Deck A (primary) and Deck B (auxiliary)
+      this.stemOriginalGain = null;
+      this.stemVocalsGain = null;
+      this.stemInstrumentalGain = null;
+      this.stemSumBus = null;
+      this._stemVocalsElement = null;
+      this._stemInstrumentalElement = null;
+      this._stemVocalsSource = null;
+      this._stemInstrumentalSource = null;
+      this._stemElementSources = typeof WeakMap === 'function' ? new WeakMap() : null;
       this.deckAGain = null;
       this.deckBGain = null;
       this.deckAReplayGain = null;
@@ -29,8 +38,19 @@
       this.bassEnhancer = null;
       this.standaloneCompressor = null;
       this.compressorMakeupGain = null;
+      this.midVocalReducer = null;
       this.crossfeed = null;
       this.outputProtection = null;
+      this._spatialPannerConnected = null;
+      this._tubeWarmthSettings = { enabled: false, drive: 0.35, mix: 0.35 };
+      this._bassEnhancerSettings = { enabled: false, amount: 0, gainDb: 0, freq: 85, frequency: 85 };
+      this._compressorSettings = { enabled: false, threshold: -18, ratio: 4, attack: 0.01, release: 0.15, knee: 6, makeupGainDb: 0 };
+      this._crossfeedSettings = { enabled: false, level: 0.45, preset: 'medium', cutoffHz: 700 };
+      this._centerVocalSettings = { enabled: false, strength: 0.7, lowHz: 160, highHz: 6500 };
+      this._replayGainDbA = 0;
+      this._replayGainDbB = 0;
+      this._peqEnabledA = false;
+      this._peqEnabledB = false;
 
       this.stdInput = null;
       this.dryGain = null;
@@ -122,11 +142,32 @@
       const d = this._finiteClamp(drive, 0, 1, 0.35);
       const n = 4096;
       const curve = new Float32Array(n);
-      const k = 1 + d * 4;
-      const norm = Math.tanh(k);
+      const mid = Math.floor(n / 2);
+      if (d === 0) {
+        for (let i = 0; i < n; i++) {
+          curve[i] = (i * 2) / n - 1;
+        }
+        return curve;
+      }
+      const raw = new Float32Array(n);
       for (let i = 0; i < n; i++) {
         const x = (i * 2) / n - 1;
-        curve[i] = norm > 0 ? Math.tanh(x * k) / norm : x;
+        const y = x + 0.30 * d * (x * x - 0.3333) - 0.12 * d * x * x * x;
+        raw[i] = Math.tanh(y);
+      }
+      const zeroOffset = raw[mid];
+      let maxAbs = 0;
+      for (let i = 0; i < n; i++) {
+        const centered = raw[i] - zeroOffset;
+        curve[i] = centered;
+        const a = Math.abs(centered);
+        if (a > maxAbs) maxAbs = a;
+      }
+      if (maxAbs > 1.0) {
+        const inv = 1.0 / maxAbs;
+        for (let i = 0; i < n; i++) {
+          curve[i] *= inv;
+        }
       }
       return curve;
     }
@@ -134,9 +175,17 @@
     _makeSoftClipCurve() {
       const n = 4096;
       const curve = new Float32Array(n);
+      const knee = 0.6;
+      const headroom = 1.0 - knee;
       for (let i = 0; i < n; i++) {
         const x = (i * 2) / n - 1;
-        curve[i] = Math.tanh(x * 1.2) / Math.tanh(1.2);
+        const ax = Math.abs(x);
+        if (ax <= knee) {
+          curve[i] = x;
+        } else {
+          const limited = knee + headroom * Math.tanh((ax - knee) / headroom);
+          curve[i] = x < 0 ? -limited : limited;
+        }
       }
       return curve;
     }
@@ -221,6 +270,8 @@
 
     init(audioElement) {
       if (!audioElement) return;
+      this._disposed = false;
+      this._disposePromise = null;
 
       if (this.ctx) {
         if (!audioElement.paused && this.ctx.state === 'suspended') {
@@ -232,10 +283,20 @@
       }
 
       if (this._attachedElement !== audioElement) {
+        if (this._attachedElement && this._audioElementListeners) {
+          this._attachedElement.removeEventListener('play', this._audioElementListeners.play);
+          this._attachedElement.removeEventListener('pause', this._audioElementListeners.pause);
+          this._attachedElement.removeEventListener('ended', this._audioElementListeners.ended);
+        }
         this._attachedElement = audioElement;
-        audioElement.addEventListener('play', () => this.resumeAudioContext());
-        audioElement.addEventListener('pause', () => this.suspendAudioContextDebounced(5000));
-        audioElement.addEventListener('ended', () => this.suspendAudioContextDebounced(5000));
+        this._audioElementListeners = {
+          play: () => this.resumeAudioContext(),
+          pause: () => this.suspendAudioContextDebounced(5000),
+          ended: () => this.suspendAudioContextDebounced(5000)
+        };
+        audioElement.addEventListener('play', this._audioElementListeners.play);
+        audioElement.addEventListener('pause', this._audioElementListeners.pause);
+        audioElement.addEventListener('ended', this._audioElementListeners.ended);
       }
 
       if (!this.graphInitialized) {
@@ -275,7 +336,21 @@
           this.deckBOutputGain = this.ctx.createGain();
           this.deckBOutputGain.gain.value = 1.0;
 
-          this.mediaSource.connect(this.deckAGain);
+          // 3-input stem mix stage upstream of Deck A (preserves AutoMix & all DSP)
+          this.stemOriginalGain = this.ctx.createGain();
+          this.stemOriginalGain.gain.value = 1.0;
+          this.stemVocalsGain = this.ctx.createGain();
+          this.stemVocalsGain.gain.value = 0.0;
+          this.stemInstrumentalGain = this.ctx.createGain();
+          this.stemInstrumentalGain.gain.value = 0.0;
+          this.stemSumBus = this.ctx.createGain();
+          this.stemSumBus.gain.value = 1.0;
+
+          this.mediaSource.connect(this.stemOriginalGain);
+          this.stemOriginalGain.connect(this.stemSumBus);
+          this.stemVocalsGain.connect(this.stemSumBus);
+          this.stemInstrumentalGain.connect(this.stemSumBus);
+          this.stemSumBus.connect(this.deckAGain);
           this.deckAGain.connect(this.deckAReplayGain);
           this.deckAReplayGain.connect(this.deckAEq.input);
           this.deckAEq.output.connect(this.deckAParametricEq.input);
@@ -300,6 +375,9 @@
 
           if (this._auxAudioElement) {
             this._connectAuxToDeckB();
+          }
+          if (this._stemVocalsElement || this._stemInstrumentalElement) {
+            this._connectStemElements();
           }
 
           this.stdInput = this.ctx.createGain();
@@ -460,7 +538,7 @@
           this._spatial8dTimer = null;
           this._spatial8dStartTime = 0;
 
-          // Master DSP: Tube Warmth (WaveShaper 2x + wet/dry mix)
+          // Master DSP: Tube Warmth (asymmetric WaveShaper 2x + 7kHz tone LP + DC block + wet/dry mix)
           const twInput = this.ctx.createGain();
           const twOutput = this.ctx.createGain();
           const twDry = this.ctx.createGain();
@@ -469,16 +547,30 @@
           twWet.gain.value = 0.0;
           const twShaper = this.ctx.createWaveShaper();
           twShaper.oversample = '2x';
-          twShaper.curve = this._makeTubeWarmthCurve(0.35);
+          twShaper.curve = this._makeTubeWarmthCurve(0);
+          const twLowpass = this.ctx.createBiquadFilter();
+          twLowpass.type = 'lowpass';
+          twLowpass.frequency.value = 7000;
+          twLowpass.Q.value = 0.707;
+          const twDcBlock = this.ctx.createBiquadFilter();
+          twDcBlock.type = 'highpass';
+          twDcBlock.frequency.value = 15;
+          twDcBlock.Q.value = 0.707;
           twInput.connect(twDry);
           twDry.connect(twOutput);
           twInput.connect(twShaper);
-          twShaper.connect(twWet);
+          twShaper.connect(twLowpass);
+          twLowpass.connect(twDcBlock);
+          twDcBlock.connect(twWet);
           twWet.connect(twOutput);
-          this.tubeWarmth = { input: twInput, output: twOutput, dryGain: twDry, wetGain: twWet, shaper: twShaper };
+          this.tubeWarmth = { input: twInput, output: twOutput, dryGain: twDry, wetGain: twWet, shaper: twShaper, lowpass: twLowpass, dcBlock: twDcBlock };
 
-          // Master DSP: Bass Enhancer (lowshelf + soft-clipping guard, no subharmonic synthesis)
+          // Master DSP: Bass Enhancer (parallel bypass dry + lowshelf/soft-clipper wet)
           const beInput = this.ctx.createGain();
+          const beDry = this.ctx.createGain();
+          beDry.gain.value = 1.0;
+          const beWet = this.ctx.createGain();
+          beWet.gain.value = 0.0;
           const beFilter = this.ctx.createBiquadFilter();
           beFilter.type = 'lowshelf';
           beFilter.frequency.value = 85;
@@ -487,10 +579,13 @@
           beClipper.oversample = '2x';
           beClipper.curve = this._makeSoftClipCurve();
           const beOutput = this.ctx.createGain();
+          beInput.connect(beDry);
+          beDry.connect(beOutput);
           beInput.connect(beFilter);
           beFilter.connect(beClipper);
-          beClipper.connect(beOutput);
-          this.bassEnhancer = { input: beInput, output: beOutput, filter: beFilter, softClipper: beClipper };
+          beClipper.connect(beWet);
+          beWet.connect(beOutput);
+          this.bassEnhancer = { input: beInput, output: beOutput, dryGain: beDry, wetGain: beWet, filter: beFilter, softClipper: beClipper };
 
           // Master DSP: Standalone Compressor + separate Makeup Gain
           this.standaloneCompressor = this.ctx.createDynamicsCompressor();
@@ -502,7 +597,87 @@
           this.compressorMakeupGain = this.ctx.createGain();
           this.compressorMakeupGain.gain.value = 1.0;
 
-          // Master DSP: Real L/R Crossfeed (pre-HRTF)
+          // Master DSP: Experimental Band-Targeted M/S Center Vocal Reduction (parallel exact bypass)
+          const vrInput = this.ctx.createGain();
+          const vrOutput = this.ctx.createGain();
+          const vrDry = this.ctx.createGain();
+          vrDry.gain.value = 1.0;
+          const vrWet = this.ctx.createGain();
+          vrWet.gain.value = 0.0;
+          vrInput.connect(vrDry);
+          vrDry.connect(vrOutput);
+          if (typeof this.ctx.createChannelSplitter === 'function' && typeof this.ctx.createChannelMerger === 'function') {
+            const vrSplitter = this.ctx.createChannelSplitter(2);
+            const vrMerger = this.ctx.createChannelMerger(2);
+            const vrPassL = this.ctx.createGain();
+            const vrPassR = this.ctx.createGain();
+            vrPassL.gain.value = 1.0;
+            vrPassR.gain.value = 1.0;
+            const vrMidL = this.ctx.createGain();
+            const vrMidR = this.ctx.createGain();
+            vrMidL.gain.value = 0.5;
+            vrMidR.gain.value = 0.5;
+            const vrMidSum = this.ctx.createGain();
+            vrMidSum.gain.value = 1.0;
+            const vrHighpass = this.ctx.createBiquadFilter();
+            vrHighpass.type = 'highpass';
+            vrHighpass.frequency.value = 160;
+            vrHighpass.Q.value = 0.707;
+            const vrLowpass = this.ctx.createBiquadFilter();
+            vrLowpass.type = 'lowpass';
+            vrLowpass.frequency.value = 6500;
+            vrLowpass.Q.value = 0.707;
+            const vrInvert = this.ctx.createGain();
+            vrInvert.gain.value = 0.0;
+
+            vrInput.connect(vrSplitter);
+            vrSplitter.connect(vrPassL, 0);
+            vrSplitter.connect(vrPassR, 1);
+            vrPassL.connect(vrMerger, 0, 0);
+            vrPassR.connect(vrMerger, 0, 1);
+
+            vrSplitter.connect(vrMidL, 0);
+            vrSplitter.connect(vrMidR, 1);
+            vrMidL.connect(vrMidSum);
+            vrMidR.connect(vrMidSum);
+            vrMidSum.connect(vrHighpass);
+            vrHighpass.connect(vrLowpass);
+            vrLowpass.connect(vrInvert);
+            vrInvert.connect(vrMerger, 0, 0);
+            vrInvert.connect(vrMerger, 0, 1);
+
+            vrMerger.connect(vrWet);
+            vrWet.connect(vrOutput);
+
+            this.midVocalReducer = {
+              input: vrInput,
+              output: vrOutput,
+              dryGain: vrDry,
+              wetGain: vrWet,
+              splitter: vrSplitter,
+              merger: vrMerger,
+              passL: vrPassL,
+              passR: vrPassR,
+              midL: vrMidL,
+              midR: vrMidR,
+              midSum: vrMidSum,
+              highpass: vrHighpass,
+              lowpass: vrLowpass,
+              invertGain: vrInvert
+            };
+          } else {
+            const vrFallbackInvert = this.ctx.createGain();
+            vrFallbackInvert.gain.value = 0.0;
+            this.midVocalReducer = {
+              input: vrInput,
+              output: vrOutput,
+              dryGain: vrDry,
+              wetGain: vrWet,
+              invertGain: vrFallbackInvert
+            };
+          }
+
+          // Master DSP: Real L/R Crossfeed with Q=0.707 lowpass + 0.25 ms interaural delay
           const cfInput = this.ctx.createGain();
           const cfOutput = this.ctx.createGain();
           if (typeof this.ctx.createChannelSplitter === 'function' && typeof this.ctx.createChannelMerger === 'function') {
@@ -519,9 +694,16 @@
             const cfLowpassL = this.ctx.createBiquadFilter();
             cfLowpassL.type = 'lowpass';
             cfLowpassL.frequency.value = 700;
+            cfLowpassL.Q.value = 0.707;
             const cfLowpassR = this.ctx.createBiquadFilter();
             cfLowpassR.type = 'lowpass';
             cfLowpassR.frequency.value = 700;
+            cfLowpassR.Q.value = 0.707;
+            const hasDelay = typeof this.ctx.createDelay === 'function';
+            const cfDelayLtoR = hasDelay ? this.ctx.createDelay(0.01) : null;
+            const cfDelayRtoL = hasDelay ? this.ctx.createDelay(0.01) : null;
+            if (cfDelayLtoR && cfDelayLtoR.delayTime) cfDelayLtoR.delayTime.value = 0.00025;
+            if (cfDelayRtoL && cfDelayRtoL.delayTime) cfDelayRtoL.delayTime.value = 0.00025;
 
             cfInput.connect(cfSplitter);
             cfSplitter.connect(cfDryL, 0);
@@ -529,10 +711,20 @@
             cfDryL.connect(cfMerger, 0, 0);
             cfDryR.connect(cfMerger, 0, 1);
             cfSplitter.connect(cfLowpassL, 0);
-            cfLowpassL.connect(cfCrossLtoR);
+            if (cfDelayLtoR) {
+              cfLowpassL.connect(cfDelayLtoR);
+              cfDelayLtoR.connect(cfCrossLtoR);
+            } else {
+              cfLowpassL.connect(cfCrossLtoR);
+            }
             cfCrossLtoR.connect(cfMerger, 0, 1);
             cfSplitter.connect(cfLowpassR, 1);
-            cfLowpassR.connect(cfCrossRtoL);
+            if (cfDelayRtoL) {
+              cfLowpassR.connect(cfDelayRtoL);
+              cfDelayRtoL.connect(cfCrossRtoL);
+            } else {
+              cfLowpassR.connect(cfCrossRtoL);
+            }
             cfCrossRtoL.connect(cfMerger, 0, 0);
             cfMerger.connect(cfOutput);
 
@@ -546,7 +738,9 @@
               crossLtoR: cfCrossLtoR,
               crossRtoL: cfCrossRtoL,
               lowpassL: cfLowpassL,
-              lowpassR: cfLowpassR
+              lowpassR: cfLowpassR,
+              delayLtoR: cfDelayLtoR,
+              delayRtoL: cfDelayRtoL
             };
           } else {
             cfInput.connect(cfOutput);
@@ -563,15 +757,13 @@
           this.bassEnhancer.output.connect(this.standaloneCompressor);
           this.standaloneCompressor.connect(this.compressorMakeupGain);
           this.compressorMakeupGain.connect(this.normGain);
-          this.normGain.connect(this.crossfeed.input);
+          this.normGain.connect(this.midVocalReducer.input);
+          this.midVocalReducer.output.connect(this.crossfeed.input);
           this.crossfeed.output.connect(this.analyserNode);
 
-          if (this.spatialPanner) {
-            this.analyserNode.connect(this.spatialPanner);
-            this.spatialPanner.connect(this.outputProtection);
-          } else {
-            this.analyserNode.connect(this.outputProtection);
-          }
+          // Bypass spatialPanner unless 8D Spatial Audio is explicitly enabled (prevents stereo collapse)
+          this._spatialPannerConnected = null;
+          this._updateSpatialRouting();
 
           this.outputProtection.connect(this.fadeGain);
 
@@ -685,22 +877,52 @@
     }
 
     flushEffects() {
-      if (!this.graphInitialized || !this.ctx) return;
+      if (!this.graphInitialized || !this.ctx || this._disposed) return;
       try {
+        const t = Number.isFinite(this.ctx.currentTime) ? this.ctx.currentTime : 0;
         if (this.delayNode) {
           const dt = this.delayNode.delayTime.value;
-          const fb = this.delayFeedback ? this.delayFeedback.gain.value : 0.35;
-          try {
-            this.delayNode.disconnect();
-            if (this.delayFeedback) this.delayFeedback.disconnect();
-          } catch (e) {}
-          this.delayNode = this.ctx.createDelay(1.0);
-          this.delayNode.delayTime.value = dt;
-          this.delayFeedback = this.ctx.createGain();
-          this.delayFeedback.gain.value = fb;
-          this.delayNode.connect(this.delayFeedback);
-          this.delayFeedback.connect(this.delayNode);
-          if (this.delayGain) this.delayNode.connect(this.delayGain);
+          const tap2Dt = this.delayTap2Node ? this.delayTap2Node.delayTime.value : Math.min(1.45, dt * 1.5);
+          const fb = this.delayFeedbackGain
+            ? this.delayFeedbackGain.gain.value
+            : (this.delayFeedback ? this.delayFeedback.gain.value : 0.35);
+          const wet = this.delayWetGain
+            ? this.delayWetGain.gain.value
+            : (this.delayGain ? this.delayGain.gain.value : 0.0);
+
+          for (const node of [this.delayNode, this.delayTap2Node, this.delayFeedbackGain, this.delayWetGain]) {
+            if (node) {
+              try { node.disconnect(); } catch (_) {}
+            }
+          }
+
+          this.delayNode = this.ctx.createDelay(1.5);
+          if (typeof this.delayNode.delayTime.setValueAtTime === 'function') {
+            this.delayNode.delayTime.setValueAtTime(dt, t);
+          } else {
+            this.delayNode.delayTime.value = dt;
+          }
+
+          this.delayTap2Node = this.ctx.createDelay(1.5);
+          if (typeof this.delayTap2Node.delayTime.setValueAtTime === 'function') {
+            this.delayTap2Node.delayTime.setValueAtTime(tap2Dt, t);
+          } else {
+            this.delayTap2Node.delayTime.value = tap2Dt;
+          }
+
+          this.delayFeedbackGain = this.ctx.createGain();
+          this.delayFeedbackGain.gain.value = fb;
+          this.delayFeedback = this.delayFeedbackGain;
+
+          this.delayWetGain = this.ctx.createGain();
+          this.delayWetGain.gain.value = wet;
+          this.delayGain = this.delayWetGain;
+
+          this.delayNode.connect(this.delayFeedbackGain);
+          this.delayFeedbackGain.connect(this.delayNode);
+          this.delayNode.connect(this.delayTap2Node);
+          this.delayNode.connect(this.delayWetGain);
+          this.delayTap2Node.connect(this.delayWetGain);
         }
         if (this.convolverNode) {
           try {
@@ -988,6 +1210,207 @@
       return this._connectAuxToDeckB();
     }
 
+    _getOrCreateStemSource(el) {
+      if (!el || !this.ctx || typeof this.ctx.createMediaElementSource !== 'function') return null;
+      if (this._stemElementSources && this._stemElementSources.has(el)) {
+        return this._stemElementSources.get(el);
+      }
+      const source = this.ctx.createMediaElementSource(el);
+      if (this._stemElementSources) {
+        this._stemElementSources.set(el, source);
+      }
+      return source;
+    }
+
+    _syncStemElementVolume(el) {
+      if (!el) return;
+      const rawVol = this.isMuted ? 0 : Math.max(0, Math.min(1, Number.isFinite(this.volume) ? this.volume : 0.85));
+      const vol = Number.isFinite(this.appliedElementVolume)
+        ? this.appliedElementVolume
+        : (rawVol <= 0 ? 0 : Math.pow(rawVol, 1.8));
+      try {
+        el.volume = vol;
+        el.muted = this.graphInitialized ? false : !!this.isMuted;
+      } catch (_) {}
+    }
+
+    _syncStemPlaybackSettings(preservesPitch, playbackRate) {
+      const hasRate = typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0;
+      for (const el of [this._stemVocalsElement, this._stemInstrumentalElement]) {
+        if (!el) continue;
+        try {
+          if (typeof preservesPitch === 'boolean') {
+            el.preservesPitch = preservesPitch;
+            el.webkitPreservesPitch = preservesPitch;
+            el.mozPreservesPitch = preservesPitch;
+          }
+          if (hasRate) {
+            el.playbackRate = playbackRate;
+          }
+        } catch (_) {}
+      }
+    }
+
+    _connectStemElements() {
+      if (!this.ctx || !this.stemVocalsGain || !this.stemInstrumentalGain) {
+        return { ok: false, connected: false, vocalsConnected: false, instrumentalConnected: false, deferred: true };
+      }
+
+      if (this._stemVocalsSource) {
+        try { this._stemVocalsSource.disconnect(); } catch (_) {}
+        this._stemVocalsSource = null;
+      }
+      if (this._stemInstrumentalSource) {
+        try { this._stemInstrumentalSource.disconnect(); } catch (_) {}
+        this._stemInstrumentalSource = null;
+      }
+
+      let vocalsConnected = false;
+      let instrumentalConnected = false;
+      try {
+        if (this._stemVocalsElement) {
+          this._stemVocalsSource = this._getOrCreateStemSource(this._stemVocalsElement);
+          if (this._stemVocalsSource) {
+            this._stemVocalsSource.connect(this.stemVocalsGain);
+            vocalsConnected = true;
+          }
+          this._syncStemElementVolume(this._stemVocalsElement);
+        }
+        if (this._stemInstrumentalElement) {
+          this._stemInstrumentalSource = this._getOrCreateStemSource(this._stemInstrumentalElement);
+          if (this._stemInstrumentalSource) {
+            this._stemInstrumentalSource.connect(this.stemInstrumentalGain);
+            instrumentalConnected = true;
+          }
+          this._syncStemElementVolume(this._stemInstrumentalElement);
+        }
+        if (this._attachedElement) {
+          const pp = typeof this._attachedElement.preservesPitch === 'boolean'
+            ? this._attachedElement.preservesPitch
+            : (this.audioSettings.speedPitch === 1.0 && this.audioSettings.pitch === 0);
+          this._syncStemPlaybackSettings(pp, this._attachedElement.playbackRate);
+        } else {
+          const s = this.audioSettings;
+          const pp = s.speedPitch === 1.0 && s.pitch === 0;
+          const rate = pp ? s.speed : s.speedPitch * Math.pow(2, s.pitch / 12);
+          this._syncStemPlaybackSettings(pp, rate);
+        }
+        return {
+          ok: true,
+          connected: vocalsConnected || instrumentalConnected,
+          vocalsConnected,
+          instrumentalConnected,
+          deferred: false
+        };
+      } catch (e) {
+        console.warn('[AudioEngine] _connectStemElements notice:', e);
+        this.detachStemElements();
+        return { ok: false, connected: false, vocalsConnected: false, instrumentalConnected: false, error: e };
+      }
+    }
+
+    attachStemElements(vocalsEl, instEl) {
+      if ((vocalsEl && (vocalsEl === this._attachedElement || vocalsEl === this._auxAudioElement)) ||
+          (instEl && (instEl === this._attachedElement || instEl === this._auxAudioElement)) ||
+          (vocalsEl && instEl && vocalsEl === instEl)) {
+        return { ok: false, connected: false, reason: 'invalid-stem-element' };
+      }
+
+      if (this._stemVocalsSource && this._stemVocalsElement !== vocalsEl) {
+        try { this._stemVocalsSource.disconnect(); } catch (_) {}
+        this._stemVocalsSource = null;
+      }
+      if (this._stemInstrumentalSource && this._stemInstrumentalElement !== instEl) {
+        try { this._stemInstrumentalSource.disconnect(); } catch (_) {}
+        this._stemInstrumentalSource = null;
+      }
+
+      this._stemVocalsElement = vocalsEl || null;
+      this._stemInstrumentalElement = instEl || null;
+
+      if (this._stemVocalsElement) this._syncStemElementVolume(this._stemVocalsElement);
+      if (this._stemInstrumentalElement) this._syncStemElementVolume(this._stemInstrumentalElement);
+
+      if (!this.graphInitialized || !this.ctx || !this.stemVocalsGain || !this.stemInstrumentalGain) {
+        const s = this.audioSettings;
+        const pp = this._attachedElement && typeof this._attachedElement.preservesPitch === 'boolean'
+          ? this._attachedElement.preservesPitch
+          : (s.speedPitch === 1.0 && s.pitch === 0);
+        this._syncStemPlaybackSettings(pp);
+        return { ok: true, connected: false, vocalsConnected: false, instrumentalConnected: false, deferred: true };
+      }
+
+      return this._connectStemElements();
+    }
+
+    detachStemElements() {
+      if (this._stemVocalsSource) {
+        try { this._stemVocalsSource.disconnect(); } catch (_) {}
+        this._stemVocalsSource = null;
+      }
+      if (this._stemInstrumentalSource) {
+        try { this._stemInstrumentalSource.disconnect(); } catch (_) {}
+        this._stemInstrumentalSource = null;
+      }
+      this._stemVocalsElement = null;
+      this._stemInstrumentalElement = null;
+      this.resetStemMixToOriginal(0);
+    }
+
+    setStemMixGains({ original, vocals, instrumental } = {}, rampSec = 0.03) {
+      const safeRamp = this._finiteClamp(Number(rampSec), 0, 2, 0.03);
+      const applyStemGain = (node, targetVal) => {
+        if (!node || !node.gain || targetVal === undefined) return;
+        const clamped = this._finiteClamp(Number(targetVal), 0, 2, node.gain.value);
+        const param = node.gain;
+        const ctxActive = this.ctx && this.ctx.state !== 'suspended' && this.ctx.state !== 'closed';
+        if (ctxActive && safeRamp > 0 &&
+            typeof param.cancelScheduledValues === 'function' &&
+            typeof param.setValueAtTime === 'function' &&
+            typeof param.linearRampToValueAtTime === 'function') {
+          const t = Number.isFinite(this.ctx.currentTime) ? this.ctx.currentTime : 0;
+          const current = Number.isFinite(param.value) ? param.value : clamped;
+          param.cancelScheduledValues(t);
+          param.setValueAtTime(current, t);
+          param.linearRampToValueAtTime(clamped, t + safeRamp);
+        } else if (this.ctx && typeof param.cancelScheduledValues === 'function' &&
+                   typeof param.setValueAtTime === 'function') {
+          const t = Number.isFinite(this.ctx.currentTime) ? this.ctx.currentTime : 0;
+          param.cancelScheduledValues(t);
+          param.setValueAtTime(clamped, t);
+        } else {
+          param.value = clamped;
+        }
+      };
+
+      applyStemGain(this.stemOriginalGain, original);
+      applyStemGain(this.stemVocalsGain, vocals);
+      applyStemGain(this.stemInstrumentalGain, instrumental);
+
+      return {
+        original: this.stemOriginalGain ? this.stemOriginalGain.gain.value : 1.0,
+        vocals: this.stemVocalsGain ? this.stemVocalsGain.gain.value : 0.0,
+        instrumental: this.stemInstrumentalGain ? this.stemInstrumentalGain.gain.value : 0.0
+      };
+    }
+
+    resetStemMixToOriginal(rampSec = 0.03) {
+      return this.setStemMixGains({ original: 1.0, vocals: 0.0, instrumental: 0.0 }, rampSec);
+    }
+
+    getStemNodes() {
+      return Object.freeze({
+        originalGain: this.stemOriginalGain,
+        vocalsGain: this.stemVocalsGain,
+        instrumentalGain: this.stemInstrumentalGain,
+        sumBus: this.stemSumBus,
+        vocalsSource: this._stemVocalsSource,
+        instrumentalSource: this._stemInstrumentalSource,
+        vocalsElement: this._stemVocalsElement,
+        instrumentalElement: this._stemInstrumentalElement
+      });
+    }
+
     setDeckGains({ deckA, deckB, rampMs = 0 } = {}) {
       if (!this.ctx) return { deckA: 1.0, deckB: 0.0 };
       const t = this.ctx.currentTime;
@@ -1037,7 +1460,10 @@
       const outNode = id === 'B' ? this.deckBOutputGain : this.deckAOutputGain;
 
       if (config.replayGainDb !== undefined && rgNode) {
-        this._setParamSafe(rgNode.gain, this._dbToLinear(config.replayGainDb, -60, 24), 0.02);
+        const clampedDb = this._finiteClamp(config.replayGainDb, -60, 24, 0);
+        if (id === 'B') this._replayGainDbB = clampedDb;
+        else this._replayGainDbA = clampedDb;
+        this._setParamSafe(rgNode.gain, this._dbToLinear(clampedDb, -60, 24), 0.02);
       }
       if (config.outputGainDb !== undefined && outNode) {
         this._setParamSafe(outNode.gain, this._dbToLinear(config.outputGainDb, -60, 24), 0.02);
@@ -1056,32 +1482,90 @@
     }
 
     setReplayGainDb(db, deckId = 'A') {
+      if (this._disposed) return false;
       return this.configureDeck(deckId, { replayGainDb: db });
     }
 
     setTubeWarmth({ enabled = false, drive = 0.35, mix = 0.35 } = {}) {
-      if (!this.tubeWarmth || !this.ctx) return false;
+      if (this._disposed || !this.tubeWarmth || !this.ctx) return false;
       const on = Boolean(enabled);
       const safeDrive = this._finiteClamp(drive, 0, 1, 0.35);
       const safeMix = on ? this._finiteClamp(mix, 0, 1, 0.35) : 0;
-      this.tubeWarmth.shaper.curve = this._makeTubeWarmthCurve(safeDrive);
+      this._tubeWarmthSettings = {
+        enabled: on,
+        drive: safeDrive,
+        mix: this._finiteClamp(mix, 0, 1, 0.35)
+      };
+      this.tubeWarmth.shaper.curve = this._makeTubeWarmthCurve(on ? safeDrive : 0);
       this._setParamSafe(this.tubeWarmth.dryGain.gain, 1 - safeMix, 0.02);
       this._setParamSafe(this.tubeWarmth.wetGain.gain, safeMix, 0.02);
       return true;
     }
 
-    setBassEnhancer({ enabled = false, gainDb = 0, frequency = 85 } = {}) {
-      if (!this.bassEnhancer || !this.ctx) return false;
+    setBassEnhancer({ enabled = false, amount, gainDb, freq, frequency } = {}) {
+      if (this._disposed || !this.bassEnhancer || !this.ctx) return false;
       const on = Boolean(enabled);
-      const safeGain = on ? this._finiteClamp(gainDb, -12, 12, 0) : 0;
-      const safeFreq = this._finiteClamp(frequency, 30, 250, 85);
+      const hasGainDb = gainDb !== undefined && gainDb !== null && typeof gainDb !== 'boolean' && Number.isFinite(Number(gainDb));
+      const hasAmount = amount !== undefined && amount !== null && typeof amount !== 'boolean' && Number.isFinite(Number(amount));
+      const safeAmount = hasAmount ? this._finiteClamp(Number(amount), 0, 1, 0) : 0;
+      const rawGainDb = hasGainDb ? Number(gainDb) : (hasAmount ? safeAmount * 10 : 0);
+      const safeGain = on ? this._finiteClamp(rawGainDb, -12, 12, 0) : 0;
+      const hasFrequency = frequency !== undefined && frequency !== null && typeof frequency !== 'boolean' && Number.isFinite(Number(frequency));
+      const hasFreq = freq !== undefined && freq !== null && typeof freq !== 'boolean' && Number.isFinite(Number(freq));
+      const safeFreq = hasFrequency
+        ? this._finiteClamp(Number(frequency), 30, 250, 85)
+        : (hasFreq ? this._finiteClamp(Number(freq), 40, 200, 85) : 85);
+      this._bassEnhancerSettings = {
+        enabled: on,
+        amount: hasAmount ? safeAmount : this._finiteClamp(rawGainDb / 10, 0, 1, 0),
+        gainDb: this._finiteClamp(rawGainDb, -12, 12, 0),
+        freq: this._finiteClamp(safeFreq, 40, 200, 85),
+        frequency: safeFreq
+      };
       this._setParamSafe(this.bassEnhancer.filter.gain, safeGain, 0.02);
       this._setParamSafe(this.bassEnhancer.filter.frequency, safeFreq, 0.02);
+      if (this.bassEnhancer.dryGain && this.bassEnhancer.dryGain.gain) {
+        this._setParamSafe(this.bassEnhancer.dryGain.gain, on ? 0.0 : 1.0, 0.02);
+      }
+      if (this.bassEnhancer.wetGain && this.bassEnhancer.wetGain.gain) {
+        this._setParamSafe(this.bassEnhancer.wetGain.gain, on ? 1.0 : 0.0, 0.02);
+      }
+      return true;
+    }
+
+    setCenterVocalReduction({ enabled = false, strength = 0.7, lowHz = 160, highHz = 6500 } = {}) {
+      if (this._disposed || !this.midVocalReducer || !this.ctx) return false;
+      const on = Boolean(enabled);
+      const safeStrength = this._finiteClamp(Number(strength), 0, 1, 0.7);
+      const safeLowHz = this._finiteClamp(Number(lowHz), 80, 300, 160);
+      const safeHighHz = Math.max(safeLowHz + 100, this._finiteClamp(Number(highHz), 3000, 10000, 6500));
+      const active = on && safeStrength > 0;
+      this._centerVocalSettings = {
+        enabled: on,
+        strength: safeStrength,
+        lowHz: safeLowHz,
+        highHz: safeHighHz
+      };
+      if (this.midVocalReducer.highpass && this.midVocalReducer.highpass.frequency) {
+        this._setParamSafe(this.midVocalReducer.highpass.frequency, safeLowHz, 0.02);
+      }
+      if (this.midVocalReducer.lowpass && this.midVocalReducer.lowpass.frequency) {
+        this._setParamSafe(this.midVocalReducer.lowpass.frequency, safeHighHz, 0.02);
+      }
+      if (this.midVocalReducer.dryGain && this.midVocalReducer.dryGain.gain) {
+        this._setParamSafe(this.midVocalReducer.dryGain.gain, active ? 0.0 : 1.0, 0.02);
+      }
+      if (this.midVocalReducer.wetGain && this.midVocalReducer.wetGain.gain) {
+        this._setParamSafe(this.midVocalReducer.wetGain.gain, active ? 1.0 : 0.0, 0.02);
+      }
+      if (this.midVocalReducer.invertGain && this.midVocalReducer.invertGain.gain) {
+        this._setParamSafe(this.midVocalReducer.invertGain.gain, active ? -safeStrength : 0.0, 0.02);
+      }
       return true;
     }
 
     setParametricEq(deckId = 'A', config = {}) {
-      if (!this.ctx) return false;
+      if (this._disposed || !this.ctx) return false;
       const id = String(deckId || 'A').toUpperCase() === 'B' ? 'B' : 'A';
       const peq = id === 'B' ? this.deckBParametricEq : this.deckAParametricEq;
       if (!peq || !peq.input || !peq.output) return false;
@@ -1095,6 +1579,8 @@
 
       const enabled = Boolean(config && config.enabled);
       const bands = enabled && Array.isArray(config.bands) ? config.bands : [];
+      if (id === 'B') this._peqEnabledB = enabled && bands.length > 0;
+      else this._peqEnabledA = enabled && bands.length > 0;
       if (!enabled || bands.length === 0) {
         peq.input.connect(peq.output);
         return true;
@@ -1131,7 +1617,7 @@
     }
 
     setCompressor({ enabled = false, threshold = -18, ratio = 4, attack = 0.01, release = 0.15, knee = 6, makeupGainDb = 0 } = {}) {
-      if (!this.standaloneCompressor || !this.compressorMakeupGain || !this.ctx) return false;
+      if (this._disposed || !this.standaloneCompressor || !this.compressorMakeupGain || !this.ctx) return false;
       this._compressorSettings = { enabled: Boolean(enabled), threshold, ratio, attack, release, knee, makeupGainDb };
       const on = Boolean(enabled);
       if (!on) {
@@ -1153,22 +1639,60 @@
       return this.setCompressor({ ...(this._compressorSettings || {}), enabled: Boolean(enabled) });
     }
 
-    setCrossfeed({ enabled = false, level = 0.3 } = {}) {
-      if (!this.crossfeed || !this.ctx) return false;
+    getCompressorReductionDb() {
+      if (this._disposed || !this.standaloneCompressor || !this._compressorSettings || !this._compressorSettings.enabled) {
+        return 0;
+      }
+      const r = Number(this.standaloneCompressor.reduction);
+      return Number.isFinite(r) ? r : 0;
+    }
+
+    setCrossfeed({ enabled = false, level, preset, cutoffHz } = {}) {
+      if (this._disposed || !this.crossfeed || !this.ctx) return false;
+      const presets = {
+        light: { level: 0.25, cutoffHz: 650 },
+        medium: { level: 0.45, cutoffHz: 700 },
+        strong: { level: 0.65, cutoffHz: 700 }
+      };
+      const presetKey = typeof preset === 'string' ? preset.trim().toLowerCase() : '';
+      const presetCfg = presets[presetKey] || null;
       const on = Boolean(enabled);
-      const safeLevel = on ? this._finiteClamp(level, 0, 1, 0.3) : 0;
-      const dry = 1 - safeLevel * 0.5;
-      const wet = safeLevel * 0.5;
-      this._setParamSafe(this.crossfeed.dryL.gain, dry, 0.02);
-      this._setParamSafe(this.crossfeed.dryR.gain, dry, 0.02);
-      this._setParamSafe(this.crossfeed.crossLtoR.gain, wet, 0.02);
-      this._setParamSafe(this.crossfeed.crossRtoL.gain, wet, 0.02);
+      const hasLevel = level !== undefined && level !== null && typeof level !== 'boolean' && Number.isFinite(Number(level));
+      const baseLevel = hasLevel
+        ? this._finiteClamp(Number(level), 0, 1, presetCfg ? presetCfg.level : 0.45)
+        : (presetCfg ? presetCfg.level : 0.45);
+      const safeLevel = on ? baseLevel : 0;
+      const resolvedPreset = presetCfg
+        ? presetKey
+        : (baseLevel <= 0.35 ? 'light' : (baseLevel <= 0.55 ? 'medium' : 'strong'));
+      const defaultCutoff = presetCfg ? presetCfg.cutoffHz : presets[resolvedPreset].cutoffHz;
+      const safeCutoff = this._finiteClamp(
+        cutoffHz !== undefined && cutoffHz !== null && Number.isFinite(Number(cutoffHz)) ? Number(cutoffHz) : defaultCutoff,
+        300,
+        2000,
+        defaultCutoff
+      );
+      this._crossfeedSettings = { enabled: on, level: baseLevel, preset: resolvedPreset, cutoffHz: safeCutoff };
+
+      const dry = on ? (1.0 - safeLevel * 0.28) : 1.0;
+      const wet = on ? (safeLevel * 0.6) : 0.0;
+      if (this.crossfeed.lowpassL && this.crossfeed.lowpassL.frequency) {
+        this._setParamSafe(this.crossfeed.lowpassL.frequency, safeCutoff, 0.02);
+      }
+      if (this.crossfeed.lowpassR && this.crossfeed.lowpassR.frequency) {
+        this._setParamSafe(this.crossfeed.lowpassR.frequency, safeCutoff, 0.02);
+      }
+      if (this.crossfeed.dryL && this.crossfeed.dryL.gain) this._setParamSafe(this.crossfeed.dryL.gain, dry, 0.02);
+      if (this.crossfeed.dryR && this.crossfeed.dryR.gain) this._setParamSafe(this.crossfeed.dryR.gain, dry, 0.02);
+      if (this.crossfeed.crossLtoR && this.crossfeed.crossLtoR.gain) this._setParamSafe(this.crossfeed.crossLtoR.gain, wet, 0.02);
+      if (this.crossfeed.crossRtoL && this.crossfeed.crossRtoL.gain) this._setParamSafe(this.crossfeed.crossRtoL.gain, wet, 0.02);
       return true;
     }
 
     fadePlayPause(targetGain = 1.0, durationMs = 100) {
-      if (!this.fadeGain || !this.ctx) return false;
-      const safeTarget = this._finiteClamp(targetGain, 0, 1, 1.0);
+      if (this._disposed || !this.fadeGain || !this.ctx) return false;
+      const normalizedTarget = typeof targetGain === 'boolean' ? (targetGain ? 1 : 0) : targetGain;
+      const safeTarget = this._finiteClamp(normalizedTarget, 0, 1, 1.0);
       const durSec = this._finiteClamp(durationMs, 0, 2000, 100) / 1000;
       const t = this.ctx.currentTime;
       if (durSec > 0 && typeof this.fadeGain.gain.linearRampToValueAtTime === 'function') {
@@ -1216,18 +1740,21 @@
       const s = this.audioSettings;
 
       if (audioElement) {
+        let nextPreservesPitch;
+        let nextPlaybackRate;
         if (s.speedPitch !== 1.0 || s.pitch !== 0) {
-          audioElement.preservesPitch = false;
-          audioElement.webkitPreservesPitch = false;
-          audioElement.mozPreservesPitch = false;
+          nextPreservesPitch = false;
           const pitchMultiplier = Math.pow(2, s.pitch / 12);
-          audioElement.playbackRate = s.speedPitch * pitchMultiplier;
+          nextPlaybackRate = s.speedPitch * pitchMultiplier;
         } else {
-          audioElement.preservesPitch = true;
-          audioElement.webkitPreservesPitch = true;
-          audioElement.mozPreservesPitch = true;
-          audioElement.playbackRate = s.speed;
+          nextPreservesPitch = true;
+          nextPlaybackRate = s.speed;
         }
+        audioElement.preservesPitch = nextPreservesPitch;
+        audioElement.webkitPreservesPitch = nextPreservesPitch;
+        audioElement.mozPreservesPitch = nextPreservesPitch;
+        audioElement.playbackRate = nextPlaybackRate;
+        this._syncStemPlaybackSettings(nextPreservesPitch, nextPlaybackRate);
       }
 
       if (s.eq) this.setEq(s.eq);
@@ -1264,11 +1791,18 @@
       const rawVol = this.isMuted ? 0 : Math.max(0, Math.min(1, Number.isFinite(this.volume) ? this.volume : 0.85));
       // Pear-style exponential volume curve (hearing is logarithmic)
       const vol = rawVol <= 0 ? 0 : Math.pow(rawVol, 1.8);
+      this.appliedElementVolume = vol;
       if (this._attachedElement) {
         try {
           this._attachedElement.volume = vol;
-          this.appliedElementVolume = vol;
           this._attachedElement.muted = this.graphInitialized ? false : !!this.isMuted;
+        } catch (_) {}
+      }
+      for (const stemEl of [this._stemVocalsElement, this._stemInstrumentalElement]) {
+        if (!stemEl) continue;
+        try {
+          stemEl.volume = vol;
+          stemEl.muted = this.graphInitialized ? false : !!this.isMuted;
         } catch (_) {}
       }
       if (this.masterGain) {
@@ -1282,8 +1816,22 @@
       const s = this.audioSettings;
       const eqMod = s.eq ? (s.eq.low !== 0 || s.eq.mid !== 0 || s.eq.high !== 0) : false;
       const eqBandsMod = Array.isArray(s.eqBands) ? s.eqBands.some(v => v !== 0) : false;
+      const fxMod = Boolean(
+        (this.echoDelaySettings && this.echoDelaySettings.enabled) ||
+        (this.spatial8dSettings && this.spatial8dSettings.enabled) ||
+        (this._tubeWarmthSettings && this._tubeWarmthSettings.enabled) ||
+        (this._bassEnhancerSettings && this._bassEnhancerSettings.enabled) ||
+        (this._compressorSettings && this._compressorSettings.enabled) ||
+        (this._crossfeedSettings && this._crossfeedSettings.enabled) ||
+        (this._centerVocalSettings && this._centerVocalSettings.enabled) ||
+        this._peqEnabledA ||
+        this._peqEnabledB ||
+        this._replayGainDbA !== 0 ||
+        this._replayGainDbB !== 0
+      );
       return s.speed !== 1.0 || s.speedPitch !== 1.0 || s.pitch !== 0 ||
-        s.reverb !== 0 || s.distortion !== 0 || s.volume !== 1.0 || s.echo !== 0 || eqMod || eqBandsMod;
+        s.reverb !== 0 || s.distortion !== 0 || s.volume !== 1.0 || s.echo !== 0 ||
+        eqMod || eqBandsMod || fxMod;
     }
 
 
@@ -1368,21 +1916,43 @@
       return rms > 0 ? 20 * Math.log10(rms) : -120;
     }
 
-    setSpatial8d(options = {}) {
-    this.spatial8dSettings = Object.assign(this.spatial8dSettings || { enabled: false, cycleSec: 14, direction: 'cw', radius: 2.0 }, options);
-    if (this.spatial8dSettings.enabled) {
-      this._startSpatial8d();
-    } else {
-      this._stopSpatial8d();
+    _updateSpatialRouting() {
+      if (!this.analyserNode || !this.outputProtection) return;
+      const wantSpatial = Boolean(this.spatial8dSettings && this.spatial8dSettings.enabled && this.spatialPanner);
+      if (this._spatialPannerConnected === wantSpatial) return;
+      if (this.spatialPanner) {
+        try { this.analyserNode.disconnect(this.spatialPanner); } catch (_) {}
+        try { this.spatialPanner.disconnect(this.outputProtection); } catch (_) {}
+      }
+      try { this.analyserNode.disconnect(this.outputProtection); } catch (_) {}
+      if (wantSpatial) {
+        this.analyserNode.connect(this.spatialPanner);
+        this.spatialPanner.connect(this.outputProtection);
+      } else {
+        this.analyserNode.connect(this.outputProtection);
+      }
+      this._spatialPannerConnected = wantSpatial;
     }
-    return { ...this.spatial8dSettings };
-  }
+
+    setSpatial8d(options = {}) {
+      if (this._disposed) return { ...(this.spatial8dSettings || {}) };
+      this.spatial8dSettings = Object.assign(this.spatial8dSettings || { enabled: false, cycleSec: 14, direction: 'cw', radius: 2.0 }, options);
+      if (this.spatial8dSettings.enabled) {
+        this._startSpatial8d();
+      } else {
+        this._stopSpatial8d();
+      }
+      this._updateSpatialRouting();
+      return { ...this.spatial8dSettings };
+    }
 
   getSpatial8dSettings() {
     return { ...this.spatial8dSettings };
   }
 
   _startSpatial8d() {
+    if (this._disposed) return;
+    this._updateSpatialRouting();
     if (this._spatial8dLfoX || this._spatial8dLfoZ) return;
     if (!this.spatialPanner || !this.ctx) return;
 
@@ -1452,8 +2022,10 @@
     if (this.spatialPanner) {
       if (this.spatialPanner.positionX) this.spatialPanner.positionX.value = 0;
       if (this.spatialPanner.positionY) this.spatialPanner.positionY.value = 0;
-      if (this.spatialPanner.positionZ) this.spatialPanner.positionZ.value = 0;
+      if (this.spatialPanner.positionZ) this.spatialPanner.positionZ.value = 1;
     }
+    if (this.spatial8dSettings) this.spatial8dSettings.enabled = false;
+    this._updateSpatialRouting();
   }
 
   setNormalizeGainDb(db) {
@@ -1674,6 +2246,23 @@
       return new Blob([arrayBuffer], { type: 'audio/wav' });
     }
 
+    _safeDisconnectNode(node) {
+      if (!node) return;
+      if (Array.isArray(node)) {
+        for (const item of node) this._safeDisconnectNode(item);
+        return;
+      }
+      if (typeof node.disconnect === 'function') {
+        try { node.disconnect(); } catch (_) {}
+        return;
+      }
+      if (typeof node === 'object') {
+        for (const key of Object.keys(node)) {
+          this._safeDisconnectNode(node[key]);
+        }
+      }
+    }
+
     dispose() {
       if (this._disposePromise) return this._disposePromise;
       if (this._disposed && (!this.ctx || this.ctx.state === 'closed')) {
@@ -1699,17 +2288,54 @@
         this._spatial8dTimer = null;
       }
 
-      for (const el of [this._attachedElement, this._auxAudioElement]) {
+      for (const el of [this._attachedElement, this._auxAudioElement, this._stemVocalsElement, this._stemInstrumentalElement]) {
         try {
           if (el && typeof el.pause === 'function') el.pause();
+        } catch (_) {}
+      }
+
+      this._stopSpatial8d();
+
+      if (this._attachedElement && this._audioElementListeners) {
+        try {
+          this._attachedElement.removeEventListener('play', this._audioElementListeners.play);
+          this._attachedElement.removeEventListener('pause', this._audioElementListeners.pause);
+          this._attachedElement.removeEventListener('ended', this._audioElementListeners.ended);
+        } catch (_) {}
+      }
+      this._audioElementListeners = null;
+
+      const now = this.ctx && typeof this.ctx.currentTime === 'number' ? this.ctx.currentTime : 0;
+      for (const g of [this.fadeGain, this.sleepFadeGain]) {
+        try {
+          if (g && g.gain && typeof g.gain.cancelScheduledValues === 'function') {
+            g.gain.cancelScheduledValues(now);
+          }
         } catch (_) {}
       }
 
       const nodes = [
         this.mediaSource,
         this.auxMediaSource,
+        this._stemVocalsSource,
+        this._stemInstrumentalSource,
+        this.stemOriginalGain,
+        this.stemVocalsGain,
+        this.stemInstrumentalGain,
+        this.stemSumBus,
+        this.sharedBus,
         this.deckAGain,
         this.deckBGain,
+        this.deckAReplayGain,
+        this.deckBReplayGain,
+        this.deckAEq,
+        this.deckBEq,
+        this.deckAParametricEq,
+        this.deckBParametricEq,
+        this.deckAOutputGain,
+        this.deckBOutputGain,
+        this.skipSilenceAnalyserA,
+        this.skipSilenceAnalyserB,
         this.eqPreGain,
         this.stdInput,
         this.hqInput,
@@ -1733,6 +2359,12 @@
         this.eqMid,
         this.eqHigh,
         ...(Array.isArray(this.eqBands) ? this.eqBands : []),
+        this.tubeWarmth,
+        this.bassEnhancer,
+        this.standaloneCompressor,
+        this.compressorMakeupGain,
+        this.midVocalReducer,
+        this.crossfeed,
         this.bus,
         this.masterGain,
         this.normGain,
@@ -1744,16 +2376,46 @@
         this.sleepFadeGain
       ];
 
-      for (const node of nodes) {
-        try {
-          if (node && typeof node.disconnect === 'function') node.disconnect();
-        } catch (_) {}
-      }
+      this._safeDisconnectNode(nodes);
 
+      this.mediaSource = null;
+      this.auxMediaSource = null;
+      this._attachedElement = null;
+      this._stemVocalsSource = null;
+      this._stemInstrumentalSource = null;
+      this._stemVocalsElement = null;
+      this._stemInstrumentalElement = null;
+      this.stemOriginalGain = null;
+      this.stemVocalsGain = null;
+      this.stemInstrumentalGain = null;
+      this.stemSumBus = null;
+      this.sharedBus = null;
+      this.deckAGain = null;
+      this.deckBGain = null;
+      this.deckAReplayGain = null;
+      this.deckBReplayGain = null;
+      this.deckAEq = null;
+      this.deckBEq = null;
+      this.deckAParametricEq = null;
+      this.deckBParametricEq = null;
+      this.deckAOutputGain = null;
+      this.deckBOutputGain = null;
+      this.skipSilenceAnalyserA = null;
+      this.skipSilenceAnalyserB = null;
+      this.tubeWarmth = null;
+      this.bassEnhancer = null;
+      this.standaloneCompressor = null;
+      this.compressorMakeupGain = null;
+      this.midVocalReducer = null;
+      this.crossfeed = null;
+      this._spatialPannerConnected = null;
+      this.fadeGain = null;
+      this.sleepFadeGain = null;
       this.graphInitialized = false;
       this._analyserConnected = false;
 
       const ctx = this.ctx;
+      this.ctx = null;
       if (ctx && ctx.state !== 'closed' && typeof ctx.close === 'function') {
         this._disposePromise = Promise.resolve()
           .then(() => ctx.close())

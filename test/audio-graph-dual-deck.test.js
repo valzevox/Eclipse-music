@@ -327,16 +327,24 @@ test('WS1-3: Real L/R Crossfeed uses ChannelSplitterNode(2) -> direct + lowpasse
   assert.ok(cf.splitter.portConnections.some(c => c.dest === cf.lowpassR && c.outputIndex === 1));
   assert.ok(cf.crossRtoL.portConnections.some(c => c.dest === cf.merger && c.inputIndex === 0));
 
-  // Crossfeed is wired before analyserNode -> spatialPanner (8D HRTF)
+  // Crossfeed is wired before analyserNode; spatialPanner (8D HRTF) is bypassed while 8D is OFF
   assert.ok(cf.output.connections.includes(engine.analyserNode));
-  assert.ok(engine.analyserNode.connections.includes(engine.spatialPanner));
+  assert.ok(!engine.analyserNode.connections.includes(engine.spatialPanner), 'spatialPanner must be bypassed when 8D is OFF');
+  assert.ok(engine.analyserNode.connections.includes(engine.outputProtection), 'analyserNode must connect directly to outputProtection when 8D is OFF');
 
-  // Enabling 8D does not auto-disable crossfeed
+  // Enabling 8D inserts spatialPanner in series and does not auto-disable crossfeed
   engine.setCrossfeed({ enabled: true, level: 0.4 });
   engine.setSpatial8d({ enabled: true });
+  assert.ok(engine.analyserNode.connections.includes(engine.spatialPanner), 'spatialPanner must be connected when 8D is ON');
+  assert.ok(engine.spatialPanner.connections.includes(engine.outputProtection), 'spatialPanner must feed outputProtection when 8D is ON');
+  assert.ok(!engine.analyserNode.connections.includes(engine.outputProtection), 'direct bypass must disconnect when 8D is ON');
   assert.ok(cf.crossLtoR.gain.value > 0);
   assert.ok(cf.crossRtoL.gain.value > 0);
+
+  // Disabling 8D cleanly bypasses spatialPanner again
   engine.setSpatial8d({ enabled: false });
+  assert.ok(!engine.analyserNode.connections.includes(engine.spatialPanner), 'spatialPanner must bypass again when 8D is turned OFF');
+  assert.ok(engine.analyserNode.connections.includes(engine.outputProtection), 'analyserNode must reconnect directly to outputProtection when 8D is turned OFF');
 });
 
 test('WS1-4: _applyMasterVolume bounds masterGain.gain.value to [0, 1] with finite fallback and keeps outputProtection after masterGain', () => {
@@ -361,7 +369,15 @@ test('WS1-4: _applyMasterVolume bounds masterGain.gain.value to [0, 1] with fini
   engine._applyMasterVolume();
   assert.equal(engine.masterGain.gain.value, 0);
 
-  // outputProtection remains downstream of masterGain
+  // outputProtection remains downstream of masterGain (bypassing spatialPanner while 8D is OFF)
   assert.ok(engine.masterGain.connections.includes(engine.tubeWarmth.input));
+  assert.ok(!engine.analyserNode.connections.includes(engine.spatialPanner), 'spatialPanner must stay bypassed while 8D is OFF');
+  assert.ok(engine.analyserNode.connections.includes(engine.outputProtection), 'analyserNode must feed outputProtection directly while 8D is OFF');
+
+  // When 8D is enabled, outputProtection is fed via spatialPanner, and bypassed back on disable
+  engine.setSpatial8d({ enabled: true });
   assert.ok(engine.spatialPanner.connections.includes(engine.outputProtection));
+  engine.setSpatial8d({ enabled: false });
+  assert.ok(!engine.analyserNode.connections.includes(engine.spatialPanner));
+  assert.ok(engine.analyserNode.connections.includes(engine.outputProtection));
 });

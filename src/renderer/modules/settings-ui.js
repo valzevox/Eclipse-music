@@ -354,15 +354,33 @@ function initSongQualitySetting() {
   window.__eclipseQualitySettingInitialized = true;
 }
 
-function showSettingsCategory(cat) {
+function showSettingsCategory(cat, opts) {
   if (cat === 'appearance' || cat === 'overview' || !cat) cat = 'home';
+  if (!document.querySelector(`#view-settings .settings-section[data-cat="${cat}"]`)) {
+    cat = document.querySelector('#view-settings .settings-section[data-cat="home"]') ? 'home' : 'interface';
+  }
+  const options = opts || {};
+  if (!options.preserveScroll && window.EclipseSettingsShell && typeof window.EclipseSettingsShell.clearSearch === 'function') {
+    window.EclipseSettingsShell.clearSearch(true);
+  }
   document.querySelectorAll('#view-settings .setting-item').forEach(i => i.classList.remove('hidden'));
-  document.querySelectorAll('#view-settings .settings-section').forEach(s => s.classList.toggle('cat-hidden', s.dataset.cat !== cat));
+  document.querySelectorAll('#view-settings .settings-section').forEach(s => {
+    const isMatch = s.dataset.cat === cat;
+    s.style.display = '';
+    s.classList.toggle('cat-hidden', !isMatch);
+    s.classList.toggle('active', isMatch);
+  });
   document.querySelectorAll('#settings-nav .settings-nav-btn').forEach(b => b.classList.toggle('active', b.dataset.cat === cat));
-  const pane = document.querySelector('#view-settings .settings-pane'); if (pane) pane.scrollTop = 0;
+  if (!options.preserveScroll) {
+    const pane = document.querySelector('#view-settings .settings-pane');
+    if (pane) pane.scrollTop = 0;
+  }
   try { localStorage.setItem('eclipse_settings_cat', cat); } catch (e) {}
   if (cat === 'custom-themes' && typeof renderThemeCards === 'function') renderThemeCards();
   if (cat === 'plugins' && typeof reloadPluginsList === 'function') reloadPluginsList();
+  if (window.EclipseSettingsShell && typeof window.EclipseSettingsShell.onCategoryChanged === 'function') {
+    window.EclipseSettingsShell.onCategoryChanged(cat);
+  }
   refreshStacks();
   if (window.__eclipseQualitySettingInitialized) {
     logSongQualityDiagnostic('settings-reopen', window.__eclipseLastRequestedQuality || null);
@@ -373,15 +391,21 @@ window.showSettingsCategory = showSettingsCategory;
 const settingsSearchInput = document.getElementById('settings-search-input');
 if (settingsSearchInput) {
   settingsSearchInput.addEventListener('input', () => {
+    if (window.EclipseSettingsShell && typeof window.EclipseSettingsShell.handleSearchInput === 'function') {
+      window.EclipseSettingsShell.handleSearchInput(settingsSearchInput.value);
+      return;
+    }
     const q = settingsSearchInput.value.trim().toLowerCase();
     const sections = document.querySelectorAll('#view-settings .settings-section');
     const activeNavBtn = document.querySelector('#view-settings .settings-nav-btn.active');
-    const activeCat = activeNavBtn ? activeNavBtn.dataset.cat : 'interface';
+    const activeCat = activeNavBtn ? activeNavBtn.dataset.cat : 'home';
 
     if (!q) {
       sections.forEach(sec => {
+        const isMatch = sec.dataset.cat === activeCat;
         sec.style.display = '';
-        sec.classList.toggle('active', sec.dataset.cat === activeCat);
+        sec.classList.toggle('cat-hidden', !isMatch);
+        sec.classList.toggle('active', isMatch);
         sec.querySelectorAll('.setting-item, .m3-group, .settings-section-title, details, .ct-head, .ct-list, .about-hero').forEach(elNode => {
           elNode.style.display = '';
         });
@@ -390,6 +414,11 @@ if (settingsSearchInput) {
     }
 
     sections.forEach(sec => {
+      if (sec.dataset.cat === 'home') {
+        sec.classList.add('cat-hidden');
+        sec.classList.remove('active');
+        return;
+      }
       const items = Array.from(sec.querySelectorAll('.setting-item'));
       let sectionMatchCount = 0;
 
@@ -411,13 +440,9 @@ if (settingsSearchInput) {
         extra.style.display = 'none';
       });
 
-      if (sectionMatchCount > 0) {
-        sec.classList.add('active');
-        sec.style.display = 'block';
-      } else {
-        sec.classList.remove('active');
-        sec.style.display = 'none';
-      }
+      sec.classList.toggle('cat-hidden', sectionMatchCount === 0);
+      sec.classList.toggle('active', sectionMatchCount > 0);
+      sec.style.display = '';
     });
   });
 }
@@ -427,7 +452,11 @@ if (settingsNav) {
   settingsNav.addEventListener('click', (e) => {
     const btn = e.target.closest('.settings-nav-btn');
     if (btn && btn.dataset.cat) {
-      if (settingsSearchInput) settingsSearchInput.value = '';
+      if (window.EclipseSettingsShell && typeof window.EclipseSettingsShell.clearSearch === 'function') {
+        window.EclipseSettingsShell.clearSearch(true);
+      } else if (settingsSearchInput) {
+        settingsSearchInput.value = '';
+      }
       showSettingsCategory(btn.dataset.cat);
     }
   });

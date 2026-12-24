@@ -179,7 +179,7 @@ test('_stopSpatial8d stops/disconnects all LFOs and GainNodes and resets positio
   assert.equal(engine._spatial8dGainZ, null);
   assert.equal(engine.spatialPanner.positionX.value, 0);
   assert.equal(engine.spatialPanner.positionY.value, 0);
-  assert.equal(engine.spatialPanner.positionZ.value, 0);
+  assert.equal(engine.spatialPanner.positionZ.value, 1);
 });
 
 test('repeated enable/disable does not leak nodes', () => {

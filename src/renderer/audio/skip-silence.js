@@ -67,10 +67,19 @@
   class SkipSilenceDetector {
     constructor(options = {}) {
       this.options = { ...DEFAULT_OPTIONS, ...options };
+      this.analyser = options && options.analyser ? options.analyser : null;
       this.state = SKIP_SILENCE_STATES.IDLE;
       this.silenceStartMs = null;
       this.cooldownUntilMs = 0;
       this._listeners = new Map();
+    }
+
+    isEnabled() {
+      return Boolean(this.options.enabled);
+    }
+
+    setAnalyser(analyser) {
+      this.analyser = analyser || null;
     }
 
     setEnabled(enabled) {
@@ -176,6 +185,10 @@
       if (!this.options.enabled) {
         this.reset();
         return { action: 'none', state: this.state, reason: 'disabled' };
+      }
+
+      if (typeof rmsDb !== 'number' || !Number.isFinite(rmsDb)) {
+        return { action: 'none', state: this.state, reason: 'invalid_rms' };
       }
 
       if (this.state === SKIP_SILENCE_STATES.COOLDOWN) {

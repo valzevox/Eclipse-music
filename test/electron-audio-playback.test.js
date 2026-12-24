@@ -48,8 +48,16 @@ test('Electron HTMLAudioElement: real decodable WAV playback through handleAudio
         return;
     }
 
+    const proxyStats = {
+        htmlHits: 0,
+        audioHits: 0,
+        audioErrors: 0,
+        upstreamHits: 0,
+    };
+
     const wav = createWavBuffer(0.6, 8000);
     const upstream = http.createServer((req, res) => {
+        proxyStats.upstreamHits++;
         const range = req.headers.range;
         if (range) {
             const m = /bytes=(\d+)-(\d*)/.exec(range);
@@ -79,25 +87,56 @@ test('Electron HTMLAudioElement: real decodable WAV playback through handleAudio
     const proxyServer = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://127.0.0.1');
         if (u.pathname === '/player.html') {
+            proxyStats.htmlHits++;
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
             res.end(`<!doctype html><html><body><audio id="a" preload="auto"></audio><script>
                 const a = document.getElementById('a');
                 const t0 = performance.now();
+                const events = [];
+                let playRejected = null;
+                const record = (name) => {
+                    events.push({ name, t: Math.round(performance.now() - t0), rs: a.readyState, ns: a.networkState });
+                };
+                for (const ev of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'suspend', 'abort', 'error']) {
+                    a.addEventListener(ev, () => record(ev));
+                }
+                window.__eclipseAudioDiag = () => ({
+                    elapsedMs: Math.round(performance.now() - t0),
+                    readyState: a.readyState,
+                    networkState: a.networkState,
+                    paused: a.paused,
+                    ended: a.ended,
+                    currentTime: a.currentTime,
+                    duration: Number.isFinite(a.duration) ? a.duration : null,
+                    error: a.error ? { code: a.error.code, message: a.error.message || '' } : null,
+                    src: a.currentSrc || a.src || '',
+                    playRejected,
+                    events,
+                });
                 a.muted = true;
                 a.addEventListener('playing', () => {
-                    console.log('ECLIPSE_AUDIO_PLAYING:' + Math.round(performance.now() - t0));
+                    const payload = {
+                        firstPlayingMs: Math.round(performance.now() - t0),
+                        readyState: a.readyState,
+                        duration: Number.isFinite(a.duration) ? a.duration : null,
+                        error: a.error ? { code: a.error.code, message: a.error.message || '' } : null,
+                    };
+                    console.log('ECLIPSE_AUDIO_PLAYING:' + JSON.stringify(payload));
                 }, { once: true });
                 a.addEventListener('error', () => {
-                    console.log('ECLIPSE_AUDIO_ERROR:' + (a.error ? a.error.code : 'unknown'));
+                    console.log('ECLIPSE_AUDIO_ERROR:' + JSON.stringify(window.__eclipseAudioDiag()));
                 }, { once: true });
                 a.src = '/api/audio-proxy?url=' + encodeURIComponent('http://media.example.com:${upstreamPort}/test.wav');
+                console.log('ECLIPSE_AUDIO_PLAY_STARTED:' + Math.round(performance.now() - t0));
                 a.play().catch((err) => {
-                    console.log('ECLIPSE_AUDIO_PLAY_REJECT:' + (err && err.message ? err.message : String(err)));
+                    playRejected = err && err.message ? err.message : String(err);
+                    console.log('ECLIPSE_AUDIO_PLAY_REJECT:' + JSON.stringify(window.__eclipseAudioDiag()));
                 });
             </script></body></html>`);
             return;
         }
         if (u.pathname === '/api/audio-proxy') {
+            proxyStats.audioHits++;
             handleAudioProxy(req, res, u.searchParams.get('url'), 5, null, {
                 lookup: async () => [{ address: '93.184.216.34', family: 4 }],
                 httpClient: {
@@ -115,6 +154,14 @@ test('Electron HTMLAudioElement: real decodable WAV playback through handleAudio
                         }, cb);
                     },
                 },
+            }).catch((err) => {
+                proxyStats.audioErrors++;
+                if (!res.headersSent) {
+                    res.writeHead(500);
+                    res.end(err && err.message ? err.message : String(err));
+                } else {
+                    res.destroy(err);
+                }
             });
             return;
         }
@@ -126,27 +173,155 @@ test('Electron HTMLAudioElement: real decodable WAV playback through handleAudio
     const proxyPort = proxyServer.address().port;
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-audio-test-'));
+    const userDataDir = path.join(tmpDir, 'userData');
+    const appDataDir = path.join(tmpDir, 'appData');
+    fs.mkdirSync(userDataDir, { recursive: true });
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const LOAD_TIMEOUT_MS = 30000;
+    const PLAYBACK_TIMEOUT_MS = 15000;
+    const CHILD_HARD_TIMEOUT_MS = 60000;
+
     const mainScript = path.join(tmpDir, 'main.js');
     fs.writeFileSync(mainScript, `
 const { app, BrowserWindow } = require('electron');
+
+const USER_DATA_DIR = ${JSON.stringify(userDataDir)};
+const APP_DATA_DIR = ${JSON.stringify(appDataDir)};
+const PLAYER_URL = ${JSON.stringify(`http://127.0.0.1:${proxyPort}/player.html`)};
+const LOAD_TIMEOUT_MS = ${LOAD_TIMEOUT_MS};
+const PLAYBACK_TIMEOUT_MS = ${PLAYBACK_TIMEOUT_MS};
+
+app.setPath('userData', USER_DATA_DIR);
+app.setPath('appData', APP_DATA_DIR);
+app.setPath('sessionData', USER_DATA_DIR);
+app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('mute-audio');
-app.whenReady().then(() => {
-    const win = new BrowserWindow({
-        show: false,
-        webPreferences: { contextIsolation: true, nodeIntegration: false },
-    });
-    win.webContents.on('console-message', (_e, _level, message) => {
-        if (message.startsWith('ECLIPSE_AUDIO_')) {
-            process.stdout.write(message + '\\n');
-            app.exit(message.startsWith('ECLIPSE_AUDIO_PLAYING:') ? 0 : 1);
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+
+const bootAt = Date.now();
+let readyAt = null;
+let loadFinishAt = null;
+let playStartAt = null;
+let phase = 'boot';
+let settled = false;
+let loadTimer = null;
+let playbackTimer = null;
+let win = null;
+
+function clearTimers() {
+    if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+    if (playbackTimer) { clearTimeout(playbackTimer); playbackTimer = null; }
+}
+
+function finish(code, line) {
+    if (settled) return;
+    settled = true;
+    clearTimers();
+    process.stdout.write(line + '\\n');
+    app.exit(code);
+}
+
+async function reportTimeout(reason) {
+    if (settled) return;
+    const timing = {
+        reason,
+        phase,
+        elapsedSinceBootMs: Date.now() - bootAt,
+        elapsedSinceReadyMs: readyAt !== null ? Date.now() - readyAt : null,
+        elapsedSinceLoadFinishMs: loadFinishAt !== null ? Date.now() - loadFinishAt : null,
+        elapsedSincePlayStartMs: playStartAt !== null ? Date.now() - playStartAt : null,
+    };
+    let audioState = null;
+    if (win && !win.isDestroyed()) {
+        try {
+            audioState = await Promise.race([
+                win.webContents.executeJavaScript('window.__eclipseAudioDiag ? window.__eclipseAudioDiag() : null', true),
+                new Promise((resolve) => setTimeout(() => resolve({ diagTimedOut: true }), 2000)),
+            ]);
+        } catch (err) {
+            audioState = { diagError: err && err.message ? err.message : String(err) };
         }
+    }
+    const payload = { timing, audioState };
+    process.stderr.write('ECLIPSE_AUDIO_TIMEOUT_DIAG:' + JSON.stringify(payload) + '\\n');
+    finish(2, 'ECLIPSE_AUDIO_TIMEOUT:' + JSON.stringify(payload));
+}
+
+function armPlaybackTimer() {
+    if (settled || playbackTimer) return;
+    if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+    playbackTimer = setTimeout(() => {
+        reportTimeout('playback-readiness-timeout');
+    }, PLAYBACK_TIMEOUT_MS);
+}
+
+app.on('child-process-gone', (_e, details) => {
+    process.stderr.write('child-process-gone:' + JSON.stringify(details) + '\\n');
+});
+
+app.whenReady().then(() => {
+    readyAt = Date.now();
+    phase = 'window-created';
+    win = new BrowserWindow({
+        show: false,
+        webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false,
+        },
     });
-    win.loadURL('http://127.0.0.1:${proxyPort}/player.html');
-    setTimeout(() => {
-        process.stdout.write('ECLIPSE_AUDIO_TIMEOUT\\n');
-        app.exit(2);
-    }, 10000);
+    win.webContents.on('did-fail-load', (_e, code, desc, url) => {
+        const payload = { code, desc, url, phase };
+        process.stderr.write('did-fail-load:' + JSON.stringify(payload) + '\\n');
+        finish(1, 'ECLIPSE_AUDIO_LOAD_FAIL:' + JSON.stringify(payload));
+    });
+    win.webContents.on('render-process-gone', (_e, details) => {
+        const payload = { details, phase };
+        process.stderr.write('render-process-gone:' + JSON.stringify(payload) + '\\n');
+        finish(1, 'ECLIPSE_AUDIO_RENDER_GONE:' + JSON.stringify(payload));
+    });
+    win.webContents.on('unresponsive', () => {
+        process.stderr.write('renderer-unresponsive:' + JSON.stringify({ phase, elapsedSinceBootMs: Date.now() - bootAt }) + '\\n');
+    });
+    win.webContents.on('did-finish-load', () => {
+        loadFinishAt = Date.now();
+        if (phase === 'loading') phase = 'page-loaded';
+        armPlaybackTimer();
+    });
+    win.webContents.on('console-message', (details, _level, legacyMessage) => {
+        const message = (details && typeof details.message === 'string')
+            ? details.message
+            : (typeof legacyMessage === 'string' ? legacyMessage : '');
+        if (!message.startsWith('ECLIPSE_AUDIO_')) return;
+        if (message.startsWith('ECLIPSE_AUDIO_PLAY_STARTED:')) {
+            playStartAt = Date.now();
+            phase = 'play-started';
+            armPlaybackTimer();
+            return;
+        }
+        if (message.startsWith('ECLIPSE_AUDIO_PLAYING:')) {
+            phase = 'playing';
+            finish(0, message);
+            return;
+        }
+        finish(1, message);
+    });
+    phase = 'loading';
+    loadTimer = setTimeout(() => {
+        reportTimeout('load-timeout');
+    }, LOAD_TIMEOUT_MS);
+    win.loadURL(PLAYER_URL).catch((err) => {
+        if (settled) return;
+        const msg = err && err.message ? err.message : String(err);
+        process.stderr.write('loadURL-rejected:' + msg + '\\n');
+        finish(1, 'ECLIPSE_AUDIO_LOAD_FAIL:' + JSON.stringify({ msg, phase }));
+    });
+}).catch((err) => {
+    const msg = err && err.stack ? err.stack : String(err);
+    process.stderr.write('whenReady-failed:' + msg + '\\n');
+    finish(1, 'ECLIPSE_AUDIO_BOOT_FAIL:' + JSON.stringify({ msg, phase }));
 });
 `);
 
@@ -158,21 +333,50 @@ app.whenReady().then(() => {
             });
             let stdout = '';
             let stderr = '';
+            let timedOut = false;
+            let forceKillTimer = null;
+            const killTimer = setTimeout(() => {
+                timedOut = true;
+                try { child.kill('SIGTERM'); } catch (_) {}
+                forceKillTimer = setTimeout(() => {
+                    try { child.kill('SIGKILL'); } catch (_) {}
+                }, 3000);
+            }, CHILD_HARD_TIMEOUT_MS);
             child.stdout.on('data', (d) => { stdout += d.toString(); });
             child.stderr.on('data', (d) => { stderr += d.toString(); });
-            child.on('error', reject);
-            child.on('close', (code) => resolve({ code, stdout, stderr }));
+            child.on('error', (err) => {
+                clearTimeout(killTimer);
+                if (forceKillTimer) clearTimeout(forceKillTimer);
+                reject(err);
+            });
+            child.on('close', (code, signal) => {
+                clearTimeout(killTimer);
+                if (forceKillTimer) clearTimeout(forceKillTimer);
+                resolve({ code, signal, timedOut, stdout, stderr });
+            });
         });
 
-        const match = /ECLIPSE_AUDIO_PLAYING:(\d+)/.exec(result.stdout);
-        assert.equal(result.code, 0, `Electron audio test failed (code=${result.code}): stdout=${result.stdout} stderr=${result.stderr}`);
-        assert.ok(match, `Expected ECLIPSE_AUDIO_PLAYING marker, got: ${result.stdout}`);
-        const firstPlayingMs = Number(match[1]);
-        assert.ok(Number.isFinite(firstPlayingMs) && firstPlayingMs >= 0);
-        console.log(JSON.stringify({ electronRealAudioPlayback: { firstPlayingMs } }));
+        const match = /ECLIPSE_AUDIO_PLAYING:(\{[^\r\n]+\})/.exec(result.stdout);
+        const contextStr = `code=${result.code} signal=${result.signal} timedOut=${result.timedOut} proxyStats=${JSON.stringify(proxyStats)} stdout=${result.stdout} stderr=${result.stderr}`;
+        assert.equal(result.timedOut, false, `Electron audio test exceeded parent hard timeout (${CHILD_HARD_TIMEOUT_MS}ms): ${contextStr}`);
+        assert.equal(result.code, 0, `Electron audio test failed: ${contextStr}`);
+        assert.ok(match, `Expected ECLIPSE_AUDIO_PLAYING marker: ${contextStr}`);
+        const playing = JSON.parse(match[1]);
+        assert.ok(Number.isFinite(playing.firstPlayingMs) && playing.firstPlayingMs >= 0, `Invalid firstPlayingMs: ${match[1]}`);
+        assert.ok(playing.readyState >= 2, `Expected readyState >= HAVE_CURRENT_DATA (2), got ${playing.readyState}`);
+        assert.ok(Number.isFinite(playing.duration) && playing.duration > 0.3 && playing.duration < 1.2, `Unexpected decoded WAV duration: ${playing.duration}`);
+        assert.equal(playing.error, null, `Expected no HTMLMediaElement error: ${JSON.stringify(playing.error)}`);
+        assert.ok(proxyStats.audioHits >= 1, `Expected handleAudioProxy to serve audio, stats=${JSON.stringify(proxyStats)}`);
+        assert.ok(proxyStats.upstreamHits >= 1, `Expected upstream WAV server hit, stats=${JSON.stringify(proxyStats)}`);
+        assert.equal(proxyStats.audioErrors, 0, `Unexpected handleAudioProxy errors, stats=${JSON.stringify(proxyStats)}`);
+        console.log(JSON.stringify({ electronRealAudioPlayback: { firstPlayingMs: playing.firstPlayingMs, readyState: playing.readyState, duration: playing.duration, proxyStats } }));
     } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-        await new Promise((resolve) => proxyServer.close(resolve));
-        await new Promise((resolve) => upstream.close(resolve));
+        proxyServer.closeAllConnections?.();
+        upstream.closeAllConnections?.();
+        await Promise.all([
+            new Promise((resolve) => proxyServer.close(resolve)),
+            new Promise((resolve) => upstream.close(resolve)),
+        ]);
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
 });

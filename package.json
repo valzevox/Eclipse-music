@@ -33,6 +33,7 @@
     "discord-rpc": "^4.0.1",
     "electron-updater": "^6.8.9",
     "hls.js": "^1.7.1",
+    "onnxruntime-node": "1.31.1",
     "tone": "^15.1.22",
     "ws": "^8.22.2",
     "youtubei.js": "^18.3.0"
@@ -59,7 +60,19 @@
       "vendor/**/*",
       "package.json"
     ],
+    "asarUnpack": [
+      "**/node_modules/onnxruntime-node/**"
+    ],
     "win": {
+      "files": [
+        "src/**/*",
+        "assets/**/*",
+        "vendor/**/*",
+        "package.json",
+        "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**",
+        "!node_modules/onnxruntime-node/bin/napi-v6/linux/**",
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
+      ],
       "target": [
         {
           "target": "nsis",

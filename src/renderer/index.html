@@ -579,96 +579,205 @@
           <h2 class="section-title">Settings</h2>
 
           <div class="settings-layout">
-            <nav class="settings-nav" id="settings-nav">
-          <div class="settings-search-box">
-            <svg class="settings-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input type="text" id="settings-search-input" placeholder="Search settings..." data-i18n-attr="placeholder" autocomplete="off">
-          </div>
-              <button class="settings-nav-btn" data-cat="interface">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
-                  <line x1="3" x2="21" y1="9" y2="9"/>
-                  <line x1="9" x2="9" y1="21" y2="9"/>
-                </svg>
-                <span data-i18n>Interface</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="theme">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="13.5" cy="6.5" r=".5"/>
-                  <circle cx="17.5" cy="10.5" r=".5"/>
-                  <circle cx="8.5" cy="7.5" r=".5"/>
-                  <circle cx="6.5" cy="12.5" r=".5"/>
-                  <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.4-10-8.4z"/>
-                </svg>
-                <span data-i18n>Theme</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="banners">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
-                  <circle cx="9" cy="9" r="2"/>
-                  <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
-                </svg>
-                <span data-i18n>Banners</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="tracks">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M9 18V5l12-2v13"/>
-                  <circle cx="6" cy="18" r="3"/>
-                  <circle cx="18" cy="16" r="3"/>
-                </svg>
-                <span data-i18n>Tracks</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="integrations">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 22v-5"/>
-                  <path d="M9 8V2"/>
-                  <path d="M15 8V2"/>
-                  <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>
-                </svg>
-                <span data-i18n>Integrations</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="storage">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="22" x2="2" y1="12" y2="12"/>
-                  <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
-                  <line x1="6" x2="6.01" y1="16" y2="16"/>
-                  <line x1="10" x2="10.01" y1="16" y2="16"/>
-                </svg>
-                <span data-i18n>Storage</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="advanced">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <line x1="21" x2="14" y1="4" y2="4"/>
-                  <line x1="10" x2="3" y1="4" y2="4"/>
-                  <line x1="21" x2="12" y1="12" y2="12"/>
-                  <line x1="8" x2="3" y1="12" y2="12"/>
-                  <line x1="21" x2="16" y1="20" y2="20"/>
-                  <line x1="12" x2="3" y1="20" y2="20"/>
-                  <line x1="14" x2="14" y1="2" y2="6"/>
-                  <line x1="8" x2="8" y1="10" y2="14"/>
-                  <line x1="16" x2="16" y1="18" y2="22"/>
-                </svg>
-                <span data-i18n>Advanced</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="about">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"/>
-                  <path d="M12 16v-4"/>
-                  <path d="M12 8h.01"/>
-                </svg>
-                <span data-i18n>About</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="custom-themes">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.4-10-8.4z"/></svg>
-                <span data-i18n>Custom themes</span>
-              </button>
-              <button class="settings-nav-btn" data-cat="plugins">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-1.99.9-1.99 2v3.8H3.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7 1.49 0 2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5S21.88 11 20.5 11z"/></svg>
-                <span data-i18n>Plugins</span>
-              </button>
+            <nav class="settings-nav" id="settings-nav" role="tablist" aria-orientation="vertical" aria-label="Settings categories">
+              <div class="settings-nav-header">
+                <div class="settings-nav-title-row">
+                  <h2 class="settings-nav-title" data-i18n>Settings</h2>
+                </div>
+                <div class="settings-search-box">
+                  <svg class="settings-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="text" id="settings-search-input" placeholder="Search settings..." data-i18n-attr="placeholder" autocomplete="off" aria-label="Search settings">
+                  <button type="button" class="settings-search-clear hidden" id="btn-settings-search-clear" aria-label="Clear search" title="Clear search">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="settings-nav-scroll" role="presentation">
+                <div class="settings-nav-group" role="presentation">
+                  <button type="button" class="settings-nav-btn" id="settings-tab-home" data-cat="home" role="tab" aria-controls="settings-section-home" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+                      <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+                      <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+                      <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+                    </svg>
+                    <span data-i18n>Overview</span>
+                  </button>
+                </div>
+
+                <div class="settings-nav-group" role="presentation">
+                  <div class="settings-nav-group-label" role="presentation" aria-hidden="true">PREFERENCES</div>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-interface" data-cat="interface" role="tab" aria-controls="settings-section-interface" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
+                      <line x1="3" x2="21" y1="9" y2="9"/>
+                      <line x1="9" x2="9" y1="21" y2="9"/>
+                    </svg>
+                    <span data-i18n>Interface</span>
+                  </button>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-theme" data-cat="theme" role="tab" aria-controls="settings-section-theme" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="13.5" cy="6.5" r=".5"/>
+                      <circle cx="17.5" cy="10.5" r=".5"/>
+                      <circle cx="8.5" cy="7.5" r=".5"/>
+                      <circle cx="6.5" cy="12.5" r=".5"/>
+                      <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.4-10-8.4z"/>
+                    </svg>
+                    <span data-i18n>Theme &amp; Colors</span>
+                  </button>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-banners" data-cat="banners" role="tab" aria-controls="settings-section-banners" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
+                      <circle cx="9" cy="9" r="2"/>
+                      <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
+                    </svg>
+                    <span data-i18n>Banners &amp; Media</span>
+                  </button>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-tracks" data-cat="tracks" role="tab" aria-controls="settings-section-tracks" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9 18V5l12-2v13"/>
+                      <circle cx="6" cy="18" r="3"/>
+                      <circle cx="18" cy="16" r="3"/>
+                    </svg>
+                    <span data-i18n>Tracks &amp; Playback</span>
+                  </button>
+                </div>
+
+                <div class="settings-nav-group" role="presentation">
+                  <div class="settings-nav-group-label" role="presentation" aria-hidden="true">EXTENSIONS &amp; DATA</div>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-integrations" data-cat="integrations" role="tab" aria-controls="settings-section-integrations" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 22v-5"/>
+                      <path d="M9 8V2"/>
+                      <path d="M15 8V2"/>
+                      <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>
+                    </svg>
+                    <span data-i18n>Account &amp; Integrations</span>
+                  </button>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-custom-themes" data-cat="custom-themes" role="tab" aria-controls="settings-section-custom-themes" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+                    <span data-i18n>Custom Themes</span>
+                  </button>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-plugins" data-cat="plugins" role="tab" aria-controls="settings-section-plugins" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-1.99.9-1.99 2v3.8H3.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7 1.49 0 2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5S21.88 11 20.5 11z"/></svg>
+                    <span data-i18n>Plugins</span>
+                  </button>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-storage" data-cat="storage" role="tab" aria-controls="settings-section-storage" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="22" x2="2" y1="12" y2="12"/>
+                      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+                      <line x1="6" x2="6.01" y1="16" y2="16"/>
+                      <line x1="10" x2="10.01" y1="16" y2="16"/>
+                    </svg>
+                    <span data-i18n>Storage &amp; Downloads</span>
+                  </button>
+                </div>
+
+                <div class="settings-nav-group" role="presentation">
+                  <div class="settings-nav-group-label" role="presentation" aria-hidden="true">SYSTEM</div>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-advanced" data-cat="advanced" role="tab" aria-controls="settings-section-advanced" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="21" x2="14" y1="4" y2="4"/>
+                      <line x1="10" x2="3" y1="4" y2="4"/>
+                      <line x1="21" x2="12" y1="12" y2="12"/>
+                      <line x1="8" x2="3" y1="12" y2="12"/>
+                      <line x1="21" x2="16" y1="20" y2="20"/>
+                      <line x1="12" x2="3" y1="20" y2="20"/>
+                      <line x1="14" x2="14" y1="2" y2="6"/>
+                      <line x1="8" x2="8" y1="10" y2="14"/>
+                      <line x1="16" x2="16" y1="18" y2="22"/>
+                    </svg>
+                    <span data-i18n>Advanced</span>
+                  </button>
+                  <button type="button" class="settings-nav-btn" id="settings-tab-about" data-cat="about" role="tab" aria-controls="settings-section-about" aria-selected="false">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10"/>
+                      <path d="M12 16v-4"/>
+                      <path d="M12 8h.01"/>
+                    </svg>
+                    <span data-i18n>About &amp; Updates</span>
+                  </button>
+                </div>
+              </div>
             </nav>
-            <div class="settings-pane">
-              <div class="settings-section" data-cat="interface">
+            <div class="settings-pane" id="settings-pane">
+              <div class="settings-search-results hidden" id="settings-search-results" role="region" aria-label="Search results" aria-live="polite"></div>
+
+              <section class="settings-section settings-home-section" id="settings-section-home" data-cat="home" role="tabpanel" aria-labelledby="settings-tab-home">
+                <div class="settings-home-header">
+                  <h3 class="settings-home-title" data-i18n>Settings</h3>
+                  <p class="settings-home-subtitle" data-i18n>Configure Eclipse playback, appearance, library, and connected services.</p>
+                </div>
+
+                <div class="settings-status-grid" aria-label="Current configuration summary">
+                  <div class="settings-status-card">
+                    <span class="settings-status-label" data-i18n>Version</span>
+                    <span class="settings-status-value" id="settings-status-version">—</span>
+                  </div>
+                  <div class="settings-status-card">
+                    <span class="settings-status-label" data-i18n>Audio FX</span>
+                    <span class="settings-status-value" id="settings-status-fx">None active</span>
+                  </div>
+                  <div class="settings-status-card">
+                    <span class="settings-status-label" data-i18n>Appearance</span>
+                    <span class="settings-status-value" id="settings-status-theme">Dark</span>
+                  </div>
+                  <div class="settings-status-card">
+                    <span class="settings-status-label" data-i18n>Cloud Sync</span>
+                    <span class="settings-status-value" id="settings-status-account">Not connected</span>
+                  </div>
+                </div>
+
+                <div class="settings-overview-block">
+                  <div class="settings-overview-label" data-i18n>Quick actions</div>
+                  <div class="settings-quick-actions">
+                    <button type="button" class="settings-quick-btn is-accent" data-settings-quick="audio">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                      <span data-i18n>Audio Settings</span>
+                    </button>
+                    <button type="button" class="settings-quick-btn" data-settings-quick="theme">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.4-10-8.4z"/></svg>
+                      <span data-i18n>Appearance</span>
+                    </button>
+                    <button type="button" class="settings-quick-btn" data-settings-quick="tracks">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                      <span data-i18n>Tracks &amp; Playback</span>
+                    </button>
+                    <button type="button" class="settings-quick-btn" data-settings-quick="integrations">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+                      <span data-i18n>Account &amp; Sync</span>
+                    </button>
+                    <button type="button" class="settings-quick-btn" data-settings-quick="storage">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                      <span data-i18n>Storage &amp; Cache</span>
+                    </button>
+                    <button type="button" class="settings-quick-btn" data-settings-quick="updates">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                      <span data-i18n>Check Updates</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="settings-overview-block">
+                  <div class="settings-overview-label" data-i18n>All categories</div>
+                  <div class="settings-overview-grid" id="settings-overview-grid"></div>
+                </div>
+              </section>
+
+              <div class="settings-section" id="settings-section-interface" data-cat="interface" role="tabpanel" aria-labelledby="settings-tab-interface">
+                <div class="settings-cat-header">
+                  <div class="settings-cat-header-top">
+                    <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                      <span data-i18n>Overview</span>
+                    </button>
+                    <span class="settings-cat-count" data-cat-count="interface"></span>
+                  </div>
+                  <div class="settings-cat-header-body">
+                    <h3 class="settings-cat-title" data-i18n>Interface</h3>
+                    <p class="settings-cat-desc" data-i18n>Language, scaling, typography, layout, and visualizers.</p>
+                  </div>
+                </div>
                 <div class="m3-group">
             <div class="setting-item" id="setting-ui-lang-row">
               <div class="setting-item-top">
@@ -1044,7 +1153,20 @@
                 </div>
               </div>
 
-              <div class="settings-section" data-cat="custom-themes">
+              <div class="settings-section" id="settings-section-custom-themes" data-cat="custom-themes" role="tabpanel" aria-labelledby="settings-tab-custom-themes">
+                <div class="settings-cat-header">
+                  <div class="settings-cat-header-top">
+                    <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                      <span data-i18n>Overview</span>
+                    </button>
+                    <span class="settings-cat-count" data-cat-count="custom-themes"></span>
+                  </div>
+                  <div class="settings-cat-header-body">
+                    <h3 class="settings-cat-title" data-i18n>Custom Themes</h3>
+                    <p class="settings-cat-desc" data-i18n>Import, preview, toggle, and manage custom CSS theme files.</p>
+                  </div>
+                </div>
                 <div class="ct-head">
                   <div style="display: flex; flex-direction: column; gap: 4px;">
                     <div class="settings-section-title">Custom themes</div>
@@ -1059,12 +1181,38 @@
                 <div class="ct-list m3-group" id="custom-themes-list"></div>
               </div>
 
-              <div class="settings-section" data-cat="plugins">
+              <div class="settings-section" id="settings-section-plugins" data-cat="plugins" role="tabpanel" aria-labelledby="settings-tab-plugins">
+                <div class="settings-cat-header">
+                  <div class="settings-cat-header-top">
+                    <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                      <span data-i18n>Overview</span>
+                    </button>
+                    <span class="settings-cat-count" data-cat-count="plugins"></span>
+                  </div>
+                  <div class="settings-cat-header-body">
+                    <h3 class="settings-cat-title" data-i18n>Plugins</h3>
+                    <p class="settings-cat-desc" data-i18n>Manage local JavaScript extensions and reload the plugins folder.</p>
+                  </div>
+                </div>
                 <div class="ct-head"><div><div class="settings-section-title">Plugins</div><div class="setting-hint"><span class="plugins-warn">Plugins are JavaScript files with full access to Eclipse.</span> Only add plugins you trust. They live in the plugins folder: delete a file and the plugin is gone. Ctrl+Shift+R turns every plugin off.</div></div><div class="ct-actions"><button class="btn-outline-pill" id="btn-plugins-folder">Open folder</button><button class="btn-outline-pill" id="btn-plugins-reload">Reload list</button><button class="btn-pill-primary" id="btn-add-plugin">Add</button></div></div>
                 <div class="ct-list m3-group" id="plugins-list"></div>
               </div>
 
-              <div class="settings-section" data-cat="theme">
+              <div class="settings-section" id="settings-section-theme" data-cat="theme" role="tabpanel" aria-labelledby="settings-tab-theme">
+                <div class="settings-cat-header">
+                  <div class="settings-cat-header-top">
+                    <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                      <span data-i18n>Overview</span>
+                    </button>
+                    <span class="settings-cat-count" data-cat-count="theme"></span>
+                  </div>
+                  <div class="settings-cat-header-body">
+                    <h3 class="settings-cat-title" data-i18n>Theme &amp; Colors</h3>
+                    <p class="settings-cat-desc" data-i18n>Dark or light mode, studio palettes, accent color, and seasonal effects.</p>
+                  </div>
+                </div>
                 <div class="m3-group">
             <div class="setting-item">
               <div class="setting-item-top">
@@ -1214,7 +1362,20 @@
                 </div>
               </div>
 
-              <div class="settings-section" data-cat="banners">
+              <div class="settings-section" id="settings-section-banners" data-cat="banners" role="tabpanel" aria-labelledby="settings-tab-banners">
+                <div class="settings-cat-header">
+                  <div class="settings-cat-header-top">
+                    <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                      <span data-i18n>Overview</span>
+                    </button>
+                    <span class="settings-cat-count" data-cat-count="banners"></span>
+                  </div>
+                  <div class="settings-cat-header-body">
+                    <h3 class="settings-cat-title" data-i18n>Banners &amp; Media</h3>
+                    <p class="settings-cat-desc" data-i18n>Artwork banners, custom background media, blur, opacity, and fade.</p>
+                  </div>
+                </div>
                 <div class="m3-group">
             <div class="setting-item">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
@@ -1344,7 +1505,32 @@
                 </div>
               </div>
 
-              <div class="settings-section" data-cat="tracks">
+              <div class="settings-section" id="settings-section-tracks" data-cat="tracks" role="tabpanel" aria-labelledby="settings-tab-tracks">
+                <div class="settings-cat-header">
+                  <div class="settings-cat-header-top">
+                    <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                      <span data-i18n>Overview</span>
+                    </button>
+                    <span class="settings-cat-count" data-cat-count="tracks"></span>
+                  </div>
+                  <div class="settings-cat-header-body">
+                    <h3 class="settings-cat-title" data-i18n>Tracks &amp; Playback</h3>
+                    <p class="settings-cat-desc" data-i18n>Library tabs, audio output, crossfade, lyrics, and playback behavior.</p>
+                  </div>
+                </div>
+                <div class="settings-audio-launcher">
+                  <div class="settings-audio-launcher-info">
+                    <span class="settings-audio-launcher-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                    </span>
+                    <div class="settings-audio-launcher-text">
+                      <span class="settings-audio-launcher-title" data-i18n>Audio Settings</span>
+                      <span class="settings-audio-launcher-desc" data-i18n>Open Enhancer, Speed &amp; Pitch, Audio FX, Equalizer, and Sleep Timer.</span>
+                    </div>
+                  </div>
+                  <button type="button" class="btn-pill-primary" id="btn-settings-open-audio-modal" data-i18n>Open Audio Settings</button>
+                </div>
                 <div class="m3-group">
             <div class="setting-item">
               <div class="setting-item-top" style="align-items: center;">
@@ -1666,7 +1852,20 @@
                 </div>
               </div>
 
-          <div class="settings-section" data-cat="integrations">
+          <div class="settings-section" id="settings-section-integrations" data-cat="integrations" role="tabpanel" aria-labelledby="settings-tab-integrations">
+            <div class="settings-cat-header">
+              <div class="settings-cat-header-top">
+                <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                  <span data-i18n>Overview</span>
+                </button>
+                <span class="settings-cat-count" data-cat-count="integrations"></span>
+              </div>
+              <div class="settings-cat-header-body">
+                <h3 class="settings-cat-title" data-i18n>Account &amp; Integrations</h3>
+                <p class="settings-cat-desc" data-i18n>Connected services, cloud sync, scrobbling, presence, and playlist import.</p>
+              </div>
+            </div>
             <span class="settings-section-title">Integrations</span>
 
             <div class="m3-group">
@@ -1790,7 +1989,7 @@
                   <span class="setting-name">Skip Silences</span>
                   <span class="setting-hint">Automatically jump past dead air & long silent intros</span>
                 </div>
-                <button type="button" class="effect-switch-btn active" id="btn-skip-silence"><span class="thumb"></span></button>
+                <button type="button" class="effect-switch-btn" id="btn-skip-silence" aria-pressed="false"><span class="thumb"></span></button>
               </div>
             </div>
 
@@ -1931,7 +2130,20 @@
           </div>
 
 
-          <div class="settings-section" data-cat="storage">
+          <div class="settings-section" id="settings-section-storage" data-cat="storage" role="tabpanel" aria-labelledby="settings-tab-storage">
+            <div class="settings-cat-header">
+              <div class="settings-cat-header-top">
+                <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                  <span data-i18n>Overview</span>
+                </button>
+                <span class="settings-cat-count" data-cat-count="storage"></span>
+              </div>
+              <div class="settings-cat-header-body">
+                <h3 class="settings-cat-title" data-i18n>Storage &amp; Downloads</h3>
+                <p class="settings-cat-desc" data-i18n>Cache, offline tracks, folders, required tools, and backups.</p>
+              </div>
+            </div>
             <span class="settings-section-title">Storage</span>
 
             <div class="m3-group">
@@ -2093,9 +2305,22 @@
           </div>
 
 
-          <div class="settings-section" id="settings-section-advanced" data-cat="advanced">
-            <button class="adv-section-header" id="btn-toggle-adv-section" type="button">
-              <span class="settings-section-title" style="margin-bottom: 0;">Advanced</span>
+          <div class="settings-section" id="settings-section-advanced" data-cat="advanced" role="tabpanel" aria-labelledby="settings-tab-advanced">
+            <div class="settings-cat-header">
+              <div class="settings-cat-header-top">
+                <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                  <span data-i18n>Overview</span>
+                </button>
+                <span class="settings-cat-count" data-cat-count="advanced"></span>
+              </div>
+              <div class="settings-cat-header-body">
+                <h3 class="settings-cat-title" data-i18n>Advanced</h3>
+                <p class="settings-cat-desc" data-i18n>Streaming quality, proxy, tray behavior, media keys, layout flags, and CSS.</p>
+              </div>
+            </div>
+            <button class="adv-section-header" id="btn-toggle-adv-section" type="button" aria-expanded="false" aria-controls="adv-collapsible-wrapper">
+              <span class="settings-section-title" style="margin-bottom: 0;">Advanced options</span>
               <svg class="adv-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="6 9 12 15 18 9"></polyline>
               </svg>
@@ -2395,7 +2620,20 @@
             </div>
           </div>
 
-          <div class="settings-section" id="settings-section-about" data-cat="about">
+          <div class="settings-section" id="settings-section-about" data-cat="about" role="tabpanel" aria-labelledby="settings-tab-about">
+            <div class="settings-cat-header">
+              <div class="settings-cat-header-top">
+                <button type="button" class="settings-back-btn" data-settings-back-home aria-label="Back to Overview">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                  <span data-i18n>Overview</span>
+                </button>
+                <span class="settings-cat-count" data-cat-count="about"></span>
+              </div>
+              <div class="settings-cat-header-body">
+                <h3 class="settings-cat-title" data-i18n>About &amp; Updates</h3>
+                <p class="settings-cat-desc" data-i18n>Version details, software updates, diagnostics, analytics, and support.</p>
+              </div>
+            </div>
             <span class="settings-section-title">About</span>
             <div class="eclipse-hero-banner-wrap">
               <div class="eclipse-hero-banner">
@@ -2972,7 +3210,7 @@
             <div class="setting-item-top" style="align-items: center;">
               <div style="display: flex; flex-direction: column; gap: 2px;">
                 <span class="setting-name">Normalize volume</span>
-                <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Keeps loudness similar between tracks (adjusts live, up to 9 dB)</span>
+                <span class="setting-hint">Keeps loudness similar between tracks (adjusts live, up to 9 dB)</span>
               </div>
               <button class="effect-switch-btn" id="toggle-normalize"><span class="thumb"></span></button>
             </div>
@@ -3036,28 +3274,329 @@
         </div>
 
         <div class="audio-panel" data-audio-panel="effects">
-          <div class="setting-item">
-            <div class="setting-item-top">
-              <span class="setting-name">Reverb</span>
-              <span class="setting-value" id="val-reverb">0%</span>
+          <!-- Level 1 & 2: Overview Header + Compact Effect Card Grid -->
+          <section class="fx-section" id="fx-sound-effects-section">
+            <div class="fx-overview-header">
+              <button type="button" class="fx-section-header" id="fx-section-toggle" aria-expanded="true" aria-controls="fx-section-body">
+                <span class="fx-section-title-group">
+                  <span class="fx-section-title">Audio FX</span>
+                  <span class="fx-section-subtitle">Shaping &amp; spatial processing</span>
+                </span>
+                <span class="fx-overview-right">
+                  <span class="fx-section-summary fx-active-pill" id="fx-active-summary">0 Active</span>
+                  <svg class="fx-section-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </span>
+              </button>
             </div>
-            <input type="range" class="pill-range" id="slider-reverb" min="0" max="100" step="1" value="0">
-          </div>
 
-          <div class="setting-item">
-            <div class="setting-item-top">
-              <span class="setting-name">Distortion</span>
-              <span class="setting-value" id="val-distortion">0%</span>
-            </div>
-            <input type="range" class="pill-range" id="slider-distortion" min="0" max="100" step="1" value="0">
-          </div>
+            <div class="fx-section-body" id="fx-section-body">
+              <div class="fx-card-grid" id="fx-card-grid">
+                <div class="fx-card" data-fx-id="crossfeed" role="group" aria-label="Crossfeed effect">
+                  <div class="fx-card-content">
+                    <div class="fx-card-row-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3"/><path d="M8.5 13.5c1-1 2.2-1.5 3.5-1.5s2.5.5 3.5 1.5"/></svg>
+                      </span>
+                      <span class="fx-card-title-wrap">
+                        <span class="fx-card-title">Crossfeed</span>
+                      </span>
+                      <button type="button" class="fx-switch" id="toggle-crossfeed" role="switch" aria-checked="false" aria-pressed="false" aria-label="Toggle Crossfeed"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-summary" id="fx-sum-crossfeed">Medium · 700 Hz</div>
+                    <div class="fx-card-row-bottom">
+                      <span class="fx-card-val" id="fx-val-crossfeed">Off</span>
+                      <button type="button" class="fx-adjust-btn fx-tune-btn" data-fx-tune="crossfeed" aria-expanded="false" aria-controls="fx-detail-editor">Adjust</button>
+                    </div>
+                  </div>
+                  <div class="fx-card-progress" aria-hidden="true"><div class="fx-card-progress-fill"></div></div>
+                </div>
 
-          <div class="setting-item">
-            <div class="setting-item-top">
-              <span class="setting-name">Echo</span>
-              <span class="setting-value" id="val-echo">0%</span>
+                <div class="fx-card" data-fx-id="tube-warmth" role="group" aria-label="Tube Warmth effect">
+                  <div class="fx-card-content">
+                    <div class="fx-card-row-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4" width="10" height="13" rx="5"/><path d="M10 10.5c0-1.4 2-2.5 2-2.5s2 1.1 2 2.5a2 2 0 1 1-4 0z"/><path d="M9 17v3"/><path d="M12 17v3"/><path d="M15 17v3"/></svg>
+                      </span>
+                      <span class="fx-card-title-wrap">
+                        <span class="fx-card-title">Tube Warmth</span>
+                      </span>
+                      <button type="button" class="fx-switch" id="toggle-tube-warmth" role="switch" aria-checked="false" aria-pressed="false" aria-label="Toggle Tube Warmth"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-summary" id="fx-sum-tube-warmth">Drive 35% · Mix 35%</div>
+                    <div class="fx-card-row-bottom">
+                      <span class="fx-card-val" id="fx-val-tube-warmth">Off</span>
+                      <button type="button" class="fx-adjust-btn fx-tune-btn" data-fx-tune="tube-warmth" aria-expanded="false" aria-controls="fx-detail-editor">Adjust</button>
+                    </div>
+                  </div>
+                  <div class="fx-card-progress" aria-hidden="true"><div class="fx-card-progress-fill"></div></div>
+                </div>
+
+                <div class="fx-card" data-fx-id="bass-enhancer" role="group" aria-label="Bass Enhancer effect">
+                  <div class="fx-card-content">
+                    <div class="fx-card-row-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="3"/><circle cx="12" cy="14" r="4.2"/><circle cx="12" cy="14" r="1.2"/><circle cx="12" cy="6.5" r="1.2"/></svg>
+                      </span>
+                      <span class="fx-card-title-wrap">
+                        <span class="fx-card-title">Bass Enhancer</span>
+                      </span>
+                      <button type="button" class="fx-switch" id="toggle-bass-enhancer" role="switch" aria-checked="false" aria-pressed="false" aria-label="Toggle Bass Enhancer"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-summary" id="fx-sum-bass-enhancer">35% · 90 Hz</div>
+                    <div class="fx-card-row-bottom">
+                      <span class="fx-card-val" id="fx-val-bass-enhancer">Off</span>
+                      <button type="button" class="fx-adjust-btn fx-tune-btn" data-fx-tune="bass-enhancer" aria-expanded="false" aria-controls="fx-detail-editor">Adjust</button>
+                    </div>
+                  </div>
+                  <div class="fx-card-progress" aria-hidden="true"><div class="fx-card-progress-fill"></div></div>
+                </div>
+
+                <div class="fx-card" data-fx-id="compressor" role="group" aria-label="Compressor effect">
+                  <div class="fx-card-content">
+                    <div class="fx-card-row-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17h4l3-9 4 12 3-7 2 4h2"/><line x1="3" y1="7" x2="21" y2="7" stroke-dasharray="2 2.5"/></svg>
+                      </span>
+                      <span class="fx-card-title-wrap">
+                        <span class="fx-card-title">Compressor</span>
+                      </span>
+                      <button type="button" class="fx-switch" id="toggle-compressor" role="switch" aria-checked="false" aria-pressed="false" aria-label="Toggle Compressor"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-summary" id="fx-sum-compressor">-18 dB · 4:1</div>
+                    <div class="fx-card-row-bottom">
+                      <span class="fx-card-val" id="fx-val-compressor">Off</span>
+                      <button type="button" class="fx-adjust-btn fx-tune-btn" data-fx-tune="compressor" aria-expanded="false" aria-controls="fx-detail-editor">Adjust</button>
+                    </div>
+                  </div>
+                  <div class="fx-card-progress" aria-hidden="true"><div class="fx-card-progress-fill"></div></div>
+                </div>
+
+                <div class="fx-card" data-fx-id="center-vocal" role="group" aria-label="Center Vocal Reduction effect">
+                  <div class="fx-card-content">
+                    <div class="fx-card-row-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="4" y1="20" x2="20" y2="4"/></svg>
+                      </span>
+                      <span class="fx-card-title-wrap">
+                        <span class="fx-card-title">Center Vocal</span>
+                        <span class="fx-badge">Exp</span>
+                      </span>
+                      <button type="button" class="fx-switch" id="toggle-center-vocal" role="switch" aria-checked="false" aria-pressed="false" aria-label="Toggle Center Vocal Reduction"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-summary" id="fx-sum-center-vocal">Exp · Mid-band</div>
+                    <div class="fx-card-row-bottom">
+                      <span class="fx-card-val" id="fx-val-center-vocal">Off</span>
+                      <button type="button" class="fx-adjust-btn fx-tune-btn" data-fx-tune="center-vocal" aria-expanded="false" aria-controls="fx-detail-editor">Adjust</button>
+                    </div>
+                  </div>
+                  <div class="fx-card-progress" aria-hidden="true"><div class="fx-card-progress-fill"></div></div>
+                </div>
+
+                <div class="fx-card" data-fx-id="play-pause-fade" role="group" aria-label="Play/Pause Fade effect">
+                  <div class="fx-card-content">
+                    <div class="fx-card-row-top">
+                      <span class="fx-card-icon" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18C7 18 10 6 15 6h6"/><path d="M3 18h18" stroke-dasharray="2 2.5"/></svg>
+                      </span>
+                      <span class="fx-card-title-wrap">
+                        <span class="fx-card-title">Play/Pause Fade</span>
+                      </span>
+                      <button type="button" class="fx-switch" id="toggle-play-pause-fade" role="switch" aria-checked="false" aria-pressed="false" aria-label="Toggle Play/Pause Fade"><span class="thumb"></span></button>
+                    </div>
+                    <div class="fx-card-summary" id="fx-sum-play-pause-fade">120 ms fade</div>
+                    <div class="fx-card-row-bottom">
+                      <span class="fx-card-val" id="fx-val-play-pause-fade">Off</span>
+                      <button type="button" class="fx-adjust-btn fx-tune-btn" data-fx-tune="play-pause-fade" aria-expanded="false" aria-controls="fx-detail-editor">Adjust</button>
+                    </div>
+                  </div>
+                  <div class="fx-card-progress" aria-hidden="true"><div class="fx-card-progress-fill"></div></div>
+                </div>
+              </div>
+
+              <!-- Level 3: Single Dedicated In-Flow Detail Editor -->
+              <div class="fx-detail-editor fx-advanced-panel hidden" id="fx-detail-editor" role="region" aria-label="Effect detail settings">
+                <div class="fx-adv-header">
+                  <div class="fx-adv-title-wrap">
+                    <span class="fx-adv-icon" id="fx-adv-icon" aria-hidden="true"></span>
+                    <span class="fx-adv-title" id="fx-adv-title">Effect Settings</span>
+                    <span class="fx-badge hidden" id="fx-adv-badge">Experimental DSP</span>
+                  </div>
+                  <div class="fx-adv-actions">
+                    <button type="button" class="fx-mini-btn" id="fx-adv-bypass" aria-pressed="true">Bypassed</button>
+                    <button type="button" class="fx-mini-btn" id="fx-adv-reset">Reset</button>
+                    <button type="button" class="fx-icon-close" id="fx-adv-close" aria-label="Close detail editor" title="Close">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <p class="fx-adv-desc" id="fx-adv-desc"></p>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="crossfeed">
+                  <div class="fx-seg-group" id="crossfeed-preset-group" role="group" aria-label="Crossfeed presets">
+                    <button type="button" class="fx-seg-btn" data-cf-preset="light">Light</button>
+                    <button type="button" class="fx-seg-btn active" data-cf-preset="medium">Medium</button>
+                    <button type="button" class="fx-seg-btn" data-cf-preset="strong">Strong</button>
+                  </div>
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Strength</span><span class="fx-slider-val setting-value" id="val-crossfeed-level">45%</span></div>
+                    <input type="range" class="pill-range" id="slider-crossfeed-level" min="0" max="100" step="1" value="45" aria-label="Crossfeed strength">
+                  </div>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="tube-warmth">
+                  <div class="fx-slider-grid">
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Drive</span><span class="fx-slider-val setting-value" id="val-tube-drive">35%</span></div>
+                      <input type="range" class="pill-range" id="slider-tube-drive" min="0" max="100" step="1" value="35" aria-label="Tube Warmth drive">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Mix</span><span class="fx-slider-val setting-value" id="val-tube-mix">35%</span></div>
+                      <input type="range" class="pill-range" id="slider-tube-mix" min="0" max="100" step="1" value="35" aria-label="Tube Warmth mix">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="bass-enhancer">
+                  <div class="fx-slider-grid">
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Amount</span><span class="fx-slider-val setting-value" id="val-bass-amount">35%</span></div>
+                      <input type="range" class="pill-range" id="slider-bass-amount" min="0" max="100" step="1" value="35" aria-label="Bass Enhancer amount">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Frequency</span><span class="fx-slider-val setting-value" id="val-bass-freq">90 Hz</span></div>
+                      <input type="range" class="pill-range" id="slider-bass-freq" min="40" max="200" step="1" value="90" aria-label="Bass Enhancer frequency">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="compressor">
+                  <div class="fx-meter-row" aria-label="Gain reduction meter">
+                    <span class="fx-meter-label">Gain Reduction</span>
+                    <div class="fx-meter-track"><div class="fx-meter-fill" id="comp-gr-bar"></div></div>
+                    <span class="fx-slider-val fx-meter-val setting-value" id="comp-gr-val">0.0 dB</span>
+                  </div>
+                  <div class="fx-slider-grid">
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Threshold</span><span class="fx-slider-val setting-value" id="val-comp-threshold">-18 dB</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-threshold" min="-60" max="0" step="1" value="-18" aria-label="Compressor threshold">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Ratio</span><span class="fx-slider-val setting-value" id="val-comp-ratio">4:1</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-ratio" min="1" max="20" step="0.5" value="4" aria-label="Compressor ratio">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Attack</span><span class="fx-slider-val setting-value" id="val-comp-attack">10 ms</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-attack" min="1" max="1000" step="1" value="10" aria-label="Compressor attack">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Release</span><span class="fx-slider-val setting-value" id="val-comp-release">150 ms</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-release" min="10" max="1000" step="10" value="150" aria-label="Compressor release">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Knee</span><span class="fx-slider-val setting-value" id="val-comp-knee">6 dB</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-knee" min="0" max="40" step="1" value="6" aria-label="Compressor knee">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Makeup</span><span class="fx-slider-val setting-value" id="val-comp-makeup">0.0 dB</span></div>
+                      <input type="range" class="pill-range" id="slider-comp-makeup" min="-24" max="24" step="0.5" value="0" aria-label="Compressor makeup gain">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="center-vocal">
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Strength</span><span class="fx-slider-val setting-value" id="val-vocal-strength">70%</span></div>
+                    <input type="range" class="pill-range" id="slider-vocal-strength" min="0" max="100" step="1" value="70" aria-label="Center Vocal Reduction strength">
+                  </div>
+                  <div class="fx-slider-grid">
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>Low Cut</span><span class="fx-slider-val setting-value" id="val-vocal-low">160 Hz</span></div>
+                      <input type="range" class="pill-range" id="slider-vocal-low" min="80" max="300" step="5" value="160" aria-label="Center Vocal Reduction low cut">
+                    </div>
+                    <div class="fx-slider-row">
+                      <div class="fx-slider-label"><span>High Cut</span><span class="fx-slider-val setting-value" id="val-vocal-high">6500 Hz</span></div>
+                      <input type="range" class="pill-range" id="slider-vocal-high" min="3000" max="10000" step="100" value="6500" aria-label="Center Vocal Reduction high cut">
+                    </div>
+                  </div>
+                  <p class="fx-adv-warning">Reduces center-channel mid frequencies — not AI vocal isolation. May soften centered kick, bass, or snare.</p>
+                </div>
+
+                <div class="fx-adv-pane hidden" data-fx-pane="play-pause-fade">
+                  <div class="fx-slider-row">
+                    <div class="fx-slider-label"><span>Duration</span><span class="fx-slider-val setting-value" id="val-fade-duration">120 ms</span></div>
+                    <input type="range" class="pill-range" id="slider-fade-duration" min="0" max="2000" step="10" value="120" aria-label="Play/Pause Fade duration">
+                  </div>
+                </div>
+              </div>
             </div>
-            <input type="range" class="pill-range" id="slider-echo" min="0" max="100" step="1" value="0">
+          </section>
+
+          <!-- Playback & Dynamics -->
+          <section class="fx-playback-utils" id="fx-playback-utils" aria-label="Playback and dynamics">
+            <span class="fx-group-label">Playback &amp; Dynamics</span>
+
+            <div class="fx-replaygain-card" id="fx-replaygain-card">
+              <div class="fx-util-top">
+                <div class="fx-rg-meta">
+                  <span class="fx-util-title">ReplayGain</span>
+                  <span class="fx-rg-sub" id="val-replaygain-gain">No loudness tag</span>
+                </div>
+                <span class="fx-util-mode setting-value" id="val-replaygain-mode">Track</span>
+              </div>
+              <div class="fx-seg-group" id="replaygain-mode-group" role="group" aria-label="ReplayGain mode">
+                <button type="button" class="fx-seg-btn" data-rg-mode="off">Off</button>
+                <button type="button" class="fx-seg-btn active" data-rg-mode="track">Track</button>
+                <button type="button" class="fx-seg-btn" data-rg-mode="album">Album</button>
+                <button type="button" class="fx-seg-btn" data-rg-mode="track-fallback">Fallback</button>
+              </div>
+            </div>
+
+            <div class="fx-skip-silence-card" id="fx-skip-silence-card">
+              <div class="fx-util-top">
+                <div class="fx-util-left">
+                  <span class="fx-card-icon fx-util-icon" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                  </span>
+                  <div class="fx-rg-meta">
+                    <span class="fx-util-title">Skip Silence</span>
+                    <span class="fx-rg-sub">Jump past dead air &amp; long silent intros</span>
+                  </div>
+                </div>
+                <button type="button" class="fx-switch" id="toggle-skip-silence" role="switch" aria-checked="false" aria-pressed="false" aria-label="Toggle Skip Silence"><span class="thumb"></span></button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Classic Send FX Collapsible Group -->
+          <section class="fx-section fx-classic-section" id="fx-classic-section">
+            <button type="button" class="fx-section-header" id="fx-classic-toggle" aria-expanded="false" aria-controls="fx-classic-body">
+              <span class="fx-section-title-group">
+                <span class="fx-section-title">Classic Send FX</span>
+                <span class="fx-section-summary" id="fx-classic-summary">Off</span>
+              </span>
+              <svg class="fx-section-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="fx-classic-body hidden" id="fx-classic-body">
+              <div class="fx-classic-row">
+                <div class="fx-slider-label"><span>Reverb</span><span class="fx-slider-val setting-value" id="val-reverb">0%</span></div>
+                <input type="range" class="pill-range" id="slider-reverb" min="0" max="100" step="1" value="0" aria-label="Reverb">
+              </div>
+
+              <div class="fx-classic-row">
+                <div class="fx-slider-label"><span>Distortion</span><span class="fx-slider-val setting-value" id="val-distortion">0%</span></div>
+                <input type="range" class="pill-range" id="slider-distortion" min="0" max="100" step="1" value="0" aria-label="Distortion">
+              </div>
+
+              <div class="fx-classic-row">
+                <div class="fx-slider-label"><span>Echo</span><span class="fx-slider-val setting-value" id="val-echo">0%</span></div>
+                <input type="range" class="pill-range" id="slider-echo" min="0" max="100" step="1" value="0" aria-label="Echo">
+              </div>
+            </div>
+          </section>
+
+          <!-- Strictly Separate AI Stem Separation Panel -->
+          <div class="fx-stem-section">
+            <div id="stem-separation-panel" class="stem-panel-mount"></div>
           </div>
         </div>
 
@@ -3099,15 +3638,112 @@
               </div>
             </div>
           </div>
+
+          <div class="setting-item peq-card" id="eq-peq-autoeq-section">
+            <div class="peq-header">
+              <div class="peq-title-group">
+                <span class="setting-name">Parametric EQ &amp; AutoEQ</span>
+                <div class="fx-seg-group peq-view-switch" role="group" aria-label="Parametric EQ view">
+                  <button type="button" class="fx-seg-btn active" id="btn-peq-view-curve" aria-pressed="true">Curve</button>
+                  <button type="button" class="fx-seg-btn" id="btn-peq-view-sliders" aria-pressed="false">Sliders</button>
+                </div>
+              </div>
+              <button type="button" class="effect-switch-btn" id="toggle-peq-enabled" aria-pressed="false" aria-label="Toggle Parametric EQ"><span class="thumb"></span></button>
+            </div>
+
+            <div class="peq-toolbar">
+              <div class="peq-preamp-group">
+                <span class="peq-mini-label">Preamp</span>
+                <input type="range" class="pill-range" id="slider-peq-preamp" min="-18" max="12" step="0.5" value="0" aria-label="Parametric EQ preamp">
+                <span class="setting-value peq-preamp-val" id="val-peq-preamp">0.0 dB</span>
+              </div>
+              <div class="peq-toolbar-btns">
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-peq-add-band">+ Add Band</button>
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-peq-reset">Reset</button>
+              </div>
+            </div>
+
+            <div class="peq-curve-wrap" id="peq-curve-wrap">
+              <svg id="peq-curve-svg" viewBox="0 0 400 140" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Parametric EQ frequency response curve">
+                <defs>
+                  <linearGradient id="peqAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0.28"/>
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0.02"/>
+                  </linearGradient>
+                </defs>
+                <g id="peq-grid" aria-hidden="true"></g>
+                <path id="peq-area-path" class="peq-area-path" d=""></path>
+                <path id="peq-band-path" class="peq-band-path" d=""></path>
+                <path id="peq-curve-path" class="peq-curve-path" d=""></path>
+                <g id="peq-nodes"></g>
+              </svg>
+              <span class="peq-curve-hint">Double-click to add · Drag node to tune · Scroll to adjust Q</span>
+            </div>
+
+            <div class="peq-sliders-view hidden" id="peq-sliders-view"></div>
+
+            <div class="peq-chips-row" id="peq-band-chips" role="list" aria-label="Parametric EQ bands"></div>
+
+            <div class="peq-band-editor hidden" id="peq-band-editor">
+              <div class="peq-editor-top">
+                <span class="peq-editor-label" id="peq-editor-label">Band 1</span>
+                <select class="peq-select" id="peq-band-type" aria-label="Filter type">
+                  <option value="PK">Peaking</option>
+                  <option value="LSC">Low Shelf</option>
+                  <option value="HSC">High Shelf</option>
+                  <option value="LP">Low Pass</option>
+                  <option value="HP">High Pass</option>
+                </select>
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-peq-band-toggle" aria-pressed="true">On</button>
+                <button type="button" class="btn-outline-pill fx-mini-btn peq-btn-danger" id="btn-peq-band-delete" aria-label="Delete band">Delete</button>
+              </div>
+              <div class="peq-editor-grid">
+                <div class="fx-slider-row">
+                  <div class="fx-slider-label"><span>Freq</span><span class="setting-value" id="val-peq-band-freq">1000 Hz</span></div>
+                  <input type="range" class="pill-range" id="slider-peq-band-freq" min="0" max="1000" step="1" value="566" aria-label="Band frequency">
+                </div>
+                <div class="fx-slider-row">
+                  <div class="fx-slider-label"><span>Gain</span><span class="setting-value" id="val-peq-band-gain">0.0 dB</span></div>
+                  <input type="range" class="pill-range" id="slider-peq-band-gain" min="-18" max="18" step="0.5" value="0" aria-label="Band gain">
+                </div>
+                <div class="fx-slider-row">
+                  <div class="fx-slider-label"><span>Q</span><span class="setting-value" id="val-peq-band-q">1.41</span></div>
+                  <input type="range" class="pill-range" id="slider-peq-band-q" min="0.1" max="12" step="0.05" value="1.41" aria-label="Band Q factor">
+                </div>
+              </div>
+            </div>
+
+            <div class="peq-presets-row">
+              <select class="peq-select peq-preset-select" id="peq-preset-select" aria-label="Parametric EQ preset">
+                <option value="">Presets…</option>
+              </select>
+              <input type="text" class="peq-text-input" id="peq-preset-name" placeholder="Preset name" maxlength="40" aria-label="New preset name">
+              <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-peq-preset-save">Save</button>
+              <button type="button" class="btn-outline-pill fx-mini-btn peq-btn-danger" id="btn-peq-preset-delete">Delete</button>
+            </div>
+
+            <div class="peq-autoeq-row">
+              <input type="search" class="peq-text-input" id="autoeq-search-input" placeholder="Search AutoEQ headphones…" aria-label="Search AutoEQ headphone profiles">
+              <select class="peq-select peq-autoeq-select" id="autoeq-profile-select" aria-label="AutoEQ headphone profile">
+                <option value="">Select profile…</option>
+              </select>
+              <div class="peq-autoeq-actions">
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-autoeq-apply">Apply</button>
+                <button type="button" class="btn-outline-pill fx-mini-btn" id="btn-autoeq-import">Import .txt / .json</button>
+                <input type="file" id="autoeq-file-input" accept=".json,.txt,application/json,text/plain" style="display: none;" />
+              </div>
+              <span class="peq-status-text" id="val-autoeq-status">No profile loaded</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>
 
-      <div class="settings-footer">
-        <button class="btn-outline-pill" id="btn-reset-audio">Reset audio settings</button>
-      </div>
+    <div class="settings-footer">
+      <button class="btn-outline-pill" id="btn-reset-audio">Reset audio settings</button>
     </div>
   </div>
+</div>
 
   <div class="modal-backdrop hidden" id="rename-track-modal">
     <div class="dialog-card">
@@ -4631,6 +5267,7 @@
   <script src="modules/artist.js"></script>
   <script src="modules/library.js"></script>
   <script src="modules/settings-ui.js"></script>
+  <script src="modules/settings-shell.js"></script>
   <script src="modules/import.js"></script>
   <script src="modules/lan-sync.js"></script>
   <script src="app.js"></script>

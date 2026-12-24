@@ -2176,6 +2176,70 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const audioEngine = new window.EclipseAudioEngine();
   window.audioEngine = audioEngine;
+  const getStemMasterState = () => ({
+    currentTime: el.nativeAudio && Number.isFinite(el.nativeAudio.currentTime) ? el.nativeAudio.currentTime : 0,
+    playbackRate: el.nativeAudio && Number.isFinite(el.nativeAudio.playbackRate) && el.nativeAudio.playbackRate > 0 ? el.nativeAudio.playbackRate : 1.0,
+    paused: !(el.nativeAudio && !el.nativeAudio.paused),
+    seeking: Boolean(el.nativeAudio && el.nativeAudio.seeking),
+    preservesPitch: el.nativeAudio ? el.nativeAudio.preservesPitch : undefined,
+    webkitPreservesPitch: el.nativeAudio ? el.nativeAudio.webkitPreservesPitch : undefined,
+    mozPreservesPitch: el.nativeAudio ? el.nativeAudio.mozPreservesPitch : undefined,
+  });
+  const unpinStemTrack = (trackId) => {
+    try {
+      if (!trackId) return;
+      const fn = window.electronAPI && window.electronAPI.separation && window.electronAPI.separation.setActiveMode;
+      if (typeof fn === 'function') {
+        Promise.resolve(fn({ trackId: String(trackId), mode: 'original' })).catch(() => {});
+      }
+    } catch (_) {}
+  };
+  const releaseActiveStemsForTrack = (fallbackTrackId = null) => {
+    const mixer = window.stemMixer;
+    const ui = window.stemUI;
+    const prevTrackId = (mixer && mixer._activeTrackId)
+      || (ui && ui.state && ui.state.trackId)
+      || fallbackTrackId
+      || null;
+    const hadPinnedStem = Boolean(
+      (mixer && (mixer._activeTrackId || mixer._activeCacheKey || mixer.mode !== 'original'))
+      || (ui && ui.state && ui.state.activeMode !== 'original')
+    );
+    if (prevTrackId && hadPinnedStem) {
+      unpinStemTrack(prevTrackId);
+    }
+  };
+  const syncActiveStems = (targetTime) => {
+    try {
+      if (window.stemMixer && window.stemMixer.mode !== 'original' && window.stemMixer.stemsReady && Number.isFinite(targetTime)) {
+        const rate = (el.nativeAudio && Number.isFinite(el.nativeAudio.playbackRate) && el.nativeAudio.playbackRate > 0) ? el.nativeAudio.playbackRate : 1.0;
+        window.stemMixer.syncStems(targetTime, rate);
+      }
+    } catch (_) {}
+  };
+  if (typeof EclipseStemMixer !== 'undefined' && EclipseStemMixer && typeof EclipseStemMixer.StemMixer === 'function') {
+    window.stemMixer = new EclipseStemMixer.StemMixer({
+      audioEngine,
+      onFallback: ({ reason, error }) => {
+        try { window.stemUI?.setFallbackNotice?.(reason, error); } catch (_) {}
+      },
+    });
+  }
+  if (typeof EclipseStemUI !== 'undefined' && EclipseStemUI && typeof EclipseStemUI.StemUIController === 'function') {
+    window.stemUI = new EclipseStemUI.StemUIController({
+      container: document.getElementById('stem-separation-panel'),
+      mixer: window.stemMixer || null,
+      api: (window.electronAPI && window.electronAPI.separation) ? window.electronAPI.separation : null,
+      getCurrentTrack: () => state.currentTrack,
+      getPlaybackState: getStemMasterState,
+      onFallbackNotice: ({ message }) => {
+        if (typeof showToast === 'function' && message) showToast(message, 'info');
+      },
+    });
+    if (typeof window.stemUI.hydrate === 'function') {
+      window.stemUI.hydrate().catch(() => {});
+    }
+  }
   window.state = state;
   window.el = el;
   window.showToast = showToast;
@@ -3433,18 +3497,50 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (!track || !el.nativeAudio) return;
     try {
       if (typeof SkipSilenceDetector === 'function' && audioEngine && typeof audioEngine.getPreDspAnalyser === 'function' && !window._eclipseSkipSilenceDetector) {
-        const preAnalyser = audioEngine.getPreDspAnalyser();
+        const preAnalyser = audioEngine.getPreDspAnalyser('A');
         if (preAnalyser) {
-          window._eclipseSkipSilenceDetector = new SkipSilenceDetector({ analyser: preAnalyser });
+          const skipRaw = localStorage.getItem('eclipse_skip_silence_enabled');
+          window._eclipseSkipSilenceDetector = new SkipSilenceDetector({
+            enabled: skipRaw === '1' || skipRaw === 'true',
+            analyser: preAnalyser
+          });
         }
       }
-      if (typeof EclipsePerTrackAudioConfig !== 'undefined' && EclipsePerTrackAudioConfig && typeof EclipsePerTrackAudioConfig.applyForTrack === 'function') {
-        EclipsePerTrackAudioConfig.applyForTrack(track, audioEngine);
+      if (typeof EclipsePerTrackAudioConfig !== 'undefined' && EclipsePerTrackAudioConfig) {
+        if (typeof EclipsePerTrackAudioConfig.resolveEffectiveConfig === 'function') {
+          const ptcStore = typeof loadPerTrackConfigStore === 'function' ? loadPerTrackConfigStore() : null;
+          const peqState = (typeof window !== 'undefined' && window.EclipsePeqCore && typeof window.EclipsePeqCore.getState === 'function')
+            ? window.EclipsePeqCore.getState()
+            : null;
+          const globalCfg = peqState ? { peq: peqState } : {};
+          const provider = track.platform || track.source || 'youtube';
+          const canonicalId = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(track) : '') || track.videoId || track.id;
+          const cfg = EclipsePerTrackAudioConfig.resolveEffectiveConfig(ptcStore, globalCfg, provider, canonicalId);
+          if (cfg) {
+            if (cfg.peq && audioEngine && typeof audioEngine.setParametricEq === 'function') {
+              const peqPayload = {
+                ...cfg.peq,
+                bands: Array.isArray(cfg.peq.bands) ? cfg.peq.bands.filter((b) => b && b.enabled !== false) : []
+              };
+              audioEngine.setParametricEq('A', peqPayload);
+              audioEngine.setParametricEq('B', peqPayload);
+            }
+            if (Number.isFinite(cfg.replayGainDb) && audioEngine && typeof audioEngine.setReplayGainDb === 'function') {
+              audioEngine.setReplayGainDb(cfg.replayGainDb);
+            }
+          }
+        } else if (typeof EclipsePerTrackAudioConfig.applyForTrack === 'function') {
+          EclipsePerTrackAudioConfig.applyForTrack(track, audioEngine);
+        }
       }
     } catch (_) {}
     if (el.nativeAudio && !el.nativeAudio.paused) {
       try { el.nativeAudio.pause(); } catch (_) {}
     }
+    try {
+      releaseActiveStemsForTrack(state.currentTrack && state.currentTrack.id);
+      window.stemMixer?.teardown?.();
+    } catch (_) {}
     resetLevelWatcher();
     vizPrev = null;
     if (state.currentTrack && state.currentTrack.id !== track.id && !navigatingBack) pushPlayHistory(state.currentTrack);
@@ -3480,7 +3576,13 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       ))
     );
 
-    if (!isHandoverTarget) {
+    if (isHandoverTarget) {
+      try {
+        releaseActiveStemsForTrack(state.currentTrack && state.currentTrack.id);
+        window.stemMixer?.resetToOriginal?.('automix_transition', null, window.stemMixer?.mode === 'original' ? { silent: true } : undefined);
+        window.stemMixer?.teardown?.();
+      } catch (_) {}
+    } else {
       try {
         el.nativeAudio.pause();
         el.nativeAudio.removeAttribute('src');
@@ -3536,6 +3638,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     }, 40000);
 
     state.currentTrack = track;
+    try { window.stemUI?.setCurrentTrack?.(track); } catch (_) {}
     try { window.dispatchEvent(new CustomEvent('eclipse:track', { detail: track })); } catch (_) {}
     try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
     try { mvController.onTrackChanged(track); } catch (_) {}
@@ -3621,6 +3724,11 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       });
 
       if (handoverResult && handoverResult.status === 'handled') {
+        try {
+          releaseActiveStemsForTrack(state.currentTrack && state.currentTrack.id);
+          window.stemMixer?.resetToOriginal?.('automix_transition', null, window.stemMixer?.mode === 'original' ? { silent: true } : undefined);
+          window.stemMixer?.teardown?.();
+        } catch (_) {}
         if (hlsInstance) { try { hlsInstance.destroy(); } catch (_) {} hlsInstance = null; }
         return;
       }
@@ -4514,6 +4622,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (el.timeCurrent) el.timeCurrent.textContent = formatDuration(targetTime);
       if (el.nativeAudio && Number.isFinite(targetTime) && dur > 0) {
         el.nativeAudio.currentTime = targetTime;
+        syncActiveStems(targetTime);
         updateMediaPositionState();
       }
     };
@@ -4562,6 +4671,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     isAppClosing = true;
     appTeardownPromise = Promise.resolve().then(() => {
       try { stopVisualizers(); } catch (_) {}
+      try { window.stemMixer?.dispose?.(); } catch (_) {}
+      try { window.stemUI?.destroy?.(); } catch (_) {}
       try { _eclipseMvPlayer?.dispose?.(); } catch (_) {}
       try { return audioEngine?.dispose?.(); } catch (_) {}
     }).catch(() => {});
@@ -4619,13 +4730,22 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (state.secondaryAudio) {
         try { state.secondaryAudio.pause(); } catch (e) {}
       }
+      try { window.stemMixer?.pauseStems?.(); } catch (_) {}
       if (audioEngine && audioEngine.flushEffects) {
         audioEngine.flushEffects();
       }
       return;
     }
 
-    if (audioEngine && audioEngine.fadeGain && audioEngine.ctx) {
+    const ppFadeCfg = (window.EclipsePlayPauseFade && typeof window.EclipsePlayPauseFade.getState === 'function')
+      ? window.EclipsePlayPauseFade.getState()
+      : null;
+    const useCustomFade = Boolean(ppFadeCfg && ppFadeCfg.enabled && audioEngine && typeof audioEngine.fadePlayPause === 'function');
+    const pauseDelayMs = useCustomFade ? Math.max(0, Number(ppFadeCfg.durationMs) || 0) + 20 : 170;
+
+    if (useCustomFade) {
+      try { audioEngine.fadePlayPause(0, ppFadeCfg.durationMs); } catch (e) {}
+    } else if (audioEngine && audioEngine.fadeGain && audioEngine.ctx) {
       try {
         const ct = audioEngine.ctx.currentTime;
         audioEngine.fadeGain.gain.cancelScheduledValues(ct);
@@ -4641,10 +4761,11 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (state.secondaryAudio) {
         try { state.secondaryAudio.pause(); } catch (e) {}
       }
+      try { window.stemMixer?.pauseStems?.(); } catch (_) {}
       if (audioEngine && audioEngine.flushEffects) {
         audioEngine.flushEffects();
       }
-    }, 170);
+    }, pauseDelayMs);
   }
 
   async function playSmooth() {
@@ -4664,7 +4785,19 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       audioEngine.ctx.resume().catch(() => {});
     }
 
-    if (audioEngine && audioEngine.fadeGain && audioEngine.ctx) {
+    const ppFadeCfg = (window.EclipsePlayPauseFade && typeof window.EclipsePlayPauseFade.getState === 'function')
+      ? window.EclipsePlayPauseFade.getState()
+      : null;
+    if (ppFadeCfg && ppFadeCfg.enabled && audioEngine && typeof audioEngine.fadePlayPause === 'function') {
+      try {
+        if (audioEngine.fadeGain && audioEngine.ctx) {
+          const ct = audioEngine.ctx.currentTime;
+          audioEngine.fadeGain.gain.cancelScheduledValues(ct);
+          audioEngine.fadeGain.gain.setValueAtTime(0, ct);
+        }
+        audioEngine.fadePlayPause(1, ppFadeCfg.durationMs);
+      } catch (_) {}
+    } else if (audioEngine && audioEngine.fadeGain && audioEngine.ctx) {
       try {
         const ct = audioEngine.ctx.currentTime;
         audioEngine.fadeGain.gain.cancelScheduledValues(ct);
@@ -4681,6 +4814,23 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       } catch (e) {
         console.warn('Play error:', e);
       }
+    }
+    if (window.stemMixer && window.stemMixer.mode !== 'original' && (window.stemMixer.stemsReady || window.stemMixer._stemsLoaded) && el.nativeAudio) {
+      const stemTime = Number.isFinite(el.nativeAudio.currentTime) ? el.nativeAudio.currentTime : 0;
+      const stemRate = Number.isFinite(el.nativeAudio.playbackRate) && el.nativeAudio.playbackRate > 0 ? el.nativeAudio.playbackRate : 1.0;
+      window.stemMixer.playStems(stemTime, stemRate)
+        .then((res) => {
+          if (curToken !== smoothFadeToken) return;
+          if (res && res.ok) {
+            window.stemMixer.startSyncLoop(getStemMasterState);
+          } else {
+            window.stemUI?.setFallbackNotice?.('Original playback restored', res && res.error);
+          }
+        })
+        .catch((err) => {
+          try { window.stemMixer?.resetToOriginal?.('stem_play_rejected', err); } catch (_) {}
+          try { window.stemUI?.setFallbackNotice?.('Original playback restored', err); } catch (_) {}
+        });
     }
 
     hasDrawnPausedFrame = false;
@@ -5618,6 +5768,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         const tr = getTrackTrim(state.currentTrack);
         if (tr && Number.isFinite(tr.end) && tr.end > (tr.start || 0) + 1.5 && el.nativeAudio.currentTime < tr.start) {
           el.nativeAudio.currentTime = tr.start;
+          syncActiveStems(tr.start);
         }
       } catch (_) {}
       const audio = el.nativeAudio;
@@ -5650,6 +5801,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         const tr = getTrackTrim(state.currentTrack);
         if (tr && Number.isFinite(tr.end) && tr.end > (tr.start || 0) + 1.5 && el.nativeAudio.currentTime < tr.start) {
           el.nativeAudio.currentTime = tr.start;
+          syncActiveStems(tr.start);
         }
       } catch (_) {}
       emitPluginEvent('play');
@@ -5813,6 +5965,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     el.nativeAudio.addEventListener('seeked', () => {
       try { mvController.onSeek(el.nativeAudio.currentTime); } catch (_) {}
+      syncActiveStems(el.nativeAudio.currentTime);
       lastDisplayedSec = -1;
       lastTimeupdateSec = -1;
       const seekCur = el.nativeAudio.currentTime || 0;
@@ -5849,15 +6002,53 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         }
       } catch (_) {}
       try {
-        if (localStorage.getItem('eclipse_skip_silence_enabled') === '1' && audioEngine && el.nativeAudio && !el.nativeAudio.paused && !isDraggingScrubber) {
-          const cur = el.nativeAudio.currentTime;
-          if (cur >= 0.5 && cur < 12.0 && audioEngine.isSilent(-52)) {
-            el.nativeAudio.currentTime += 0.5;
+        const rawSkip = localStorage.getItem('eclipse_skip_silence_enabled');
+        const skipSilenceOn = rawSkip === 'true' || rawSkip === '1';
+        const autoMixRunning = typeof state !== 'undefined' && state && state._autoMixActive;
+        if (skipSilenceOn && audioEngine && el.nativeAudio && !el.nativeAudio.paused && !el.nativeAudio.seeking && !isDraggingScrubber && !autoMixRunning) {
+          const detector = window._eclipseSkipSilenceDetector;
+          const analyser = typeof audioEngine.getPreDspAnalyser === 'function' ? audioEngine.getPreDspAnalyser('A') : null;
+          if (detector && typeof detector.evaluateFrame === 'function' && analyser && typeof analyser.getFloatTimeDomainData === 'function') {
+            if (typeof detector.setEnabled === 'function') detector.setEnabled(true);
+            const bufLen = analyser.fftSize || 1024;
+            if (!window._eclipseSkipSilenceBuf || window._eclipseSkipSilenceBuf.length !== bufLen) {
+              window._eclipseSkipSilenceBuf = new Float32Array(bufLen);
+            }
+            analyser.getFloatTimeDomainData(window._eclipseSkipSilenceBuf);
+            let sumSq = 0;
+            for (let i = 0; i < window._eclipseSkipSilenceBuf.length; i++) {
+              const s = window._eclipseSkipSilenceBuf[i];
+              if (Number.isFinite(s)) sumSq += s * s;
+            }
+            const rms = Math.sqrt(sumSq / Math.max(1, window._eclipseSkipSilenceBuf.length));
+            const rmsDb = rms <= 1e-6 ? -120 : 20 * Math.log10(rms);
+            const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            const currentTimeSec = el.nativeAudio.currentTime || 0;
+            const res = detector.evaluateFrame({
+              rmsDb,
+              nowMs,
+              currentTimeSec,
+              context: {
+                paused: !!el.nativeAudio.paused,
+                seeking: !!el.nativeAudio.seeking,
+                autoMixActive: !!autoMixRunning,
+                isCrossfading: !!autoMixRunning,
+                isDraggingScrubber: typeof isDraggingScrubber !== 'undefined' ? !!isDraggingScrubber : false,
+                audio: el.nativeAudio
+              }
+            });
+            if (res && res.action === 'seek' && Number.isFinite(res.seekToSec) && res.seekToSec > currentTimeSec) {
+              el.nativeAudio.currentTime = res.seekToSec;
+            }
+          } else {
+            const cur = el.nativeAudio.currentTime;
+            if (cur >= 0.5 && cur < 12.0 && typeof audioEngine.isSilent === 'function' && audioEngine.isSilent(-52)) {
+              el.nativeAudio.currentTime += 0.5;
+            }
           }
         }
       } catch (_) {}
       try {
-        try { window.EclipseABLoop && window.EclipseABLoop.onTimeUpdate(el.nativeAudio, isDraggingScrubber); } catch (_) {}
         if (localStorage.getItem('eclipse_sponsorblock_enabled') !== '0' && currentTrackSponsorSegments.length > 0 && el.nativeAudio && !isDraggingScrubber) {
           const curTime = el.nativeAudio.currentTime;
           const enabledCats = typeof getEnabledSponsorBlockCategories === 'function' ? getEnabledSponsorBlockCategories() : null;
@@ -5866,6 +6057,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
             if (curTime >= seg.start - 0.25 && curTime < seg.end - 0.5 && lastSkippedSegmentEnd !== seg.end) {
               lastSkippedSegmentEnd = seg.end;
               el.nativeAudio.currentTime = seg.end;
+              syncActiveStems(seg.end);
               const catName = seg.category ? seg.category.replace('_', ' ') : 'non-music';
               showToast(`Skipped ${catName} segment`, 'info');
               break;
@@ -5879,9 +6071,11 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         if (activeTrim && Number.isFinite(activeTrim.end) && activeTrim.end > (activeTrim.start || 0) + 1.5 && el.nativeAudio && !isDraggingScrubber) {
           if (activeTrim.start > 0 && el.nativeAudio.currentTime < activeTrim.start - 0.25) {
             el.nativeAudio.currentTime = activeTrim.start;
+            syncActiveStems(activeTrim.start);
           } else if (activeTrim.end > activeTrim.start && el.nativeAudio.currentTime >= activeTrim.end) {
             if (state.isRepeat) {
               el.nativeAudio.currentTime = activeTrim.start;
+              syncActiveStems(activeTrim.start);
               playSmooth();
             } else {
               state._isNaturalEnding = true;
@@ -5990,6 +6184,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     const targetTime = updateScrubberPositionFromEvent(e);
     if (!isNaN(targetTime) && el.nativeAudio) {
       el.nativeAudio.currentTime = targetTime;
+      syncActiveStems(targetTime);
       if (mvController && mvController.active) {
         try { mvController.onSeek(targetTime); } catch (_) {}
       }
@@ -6038,6 +6233,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       const targetTime = updateTvkScrubberPositionFromEvent(e);
       if (!isNaN(targetTime) && el.nativeAudio) {
         el.nativeAudio.currentTime = targetTime;
+        syncActiveStems(targetTime);
         if (mvController && mvController.active) {
           try { mvController.onSeek(targetTime); } catch (_) {}
         }
@@ -8614,34 +8810,76 @@ function bindCoverHoldZoom(wrapEl) {
   wheelTracks.forEach(tr => attachWheelStepCarousel(tr));
   if (el.presetsContainer) attachWheelStepCarousel(el.presetsContainer, '.preset-chip');
 
+  let connectedCloseTimer = null;
+  function shouldSkipDrawerAnimation() {
+    const htmlPaused = document.documentElement?.classList?.contains('eclipse-governor-paused');
+    const bodyPaused = document.body?.classList?.contains('app-paused') || document.body?.classList?.contains('hidden-window');
+    const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return Boolean(htmlPaused || bodyPaused || reduced);
+  }
+  function finalizeCloseConnected() {
+    if (!audioCard) return;
+    if (connectedCloseTimer) { clearTimeout(connectedCloseTimer); connectedCloseTimer = null; }
+    audioCard.classList.remove('connected-editor', 'connected-closing');
+    audioCard.style.transform = '';
+    audioCard.setAttribute('aria-hidden', 'true');
+    if (el.audioSettingsModal && audioCard.parentElement !== el.audioSettingsModal) {
+      el.audioSettingsModal.appendChild(audioCard);
+    }
+  }
   function closeConnected() {
     if (!audioCard?.classList.contains('connected-editor')) return;
+    if (typeof window.stopCompMeterLoop === 'function') window.stopCompMeterLoop();
+    if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'false');
+    audioCard.setAttribute('aria-hidden', 'true');
+    if (shouldSkipDrawerAnimation()) {
+      finalizeCloseConnected();
+      return;
+    }
     audioCard.classList.add('connected-closing');
-    setTimeout(() => {
-      audioCard.classList.remove('connected-editor', 'connected-closing');
-      audioCard.style.transform = '';
-      if (el.audioSettingsModal) el.audioSettingsModal.appendChild(audioCard);
-    }, 200);
+    if (connectedCloseTimer) clearTimeout(connectedCloseTimer);
+    connectedCloseTimer = setTimeout(() => {
+      finalizeCloseConnected();
+    }, 180);
   }
   function toggleConnectedAudio(open) {
     const playbar = document.getElementById('playbar');
     if (!getAdv('connected_audio', true)) {
+      if (connectedCloseTimer) { clearTimeout(connectedCloseTimer); connectedCloseTimer = null; }
       if (audioCard && el.audioSettingsModal && audioCard.parentElement !== el.audioSettingsModal) {
         audioCard.classList.remove('connected-editor', 'connected-closing');
         audioCard.style.transform = '';
         el.audioSettingsModal.appendChild(audioCard);
       }
-      if (open !== false && el.audioSettingsModal) openModal(el.audioSettingsModal);
+      if (open === false) {
+        if (typeof window.stopCompMeterLoop === 'function') window.stopCompMeterLoop();
+        if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'false');
+        if (audioCard) audioCard.setAttribute('aria-hidden', 'true');
+        if (el.audioSettingsModal) closeModal(el.audioSettingsModal);
+        return;
+      }
+      if (el.audioSettingsModal) {
+        openModal(el.audioSettingsModal);
+        if (audioCard) audioCard.setAttribute('aria-hidden', 'false');
+        if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'true');
+        if (typeof window.syncAudioFxUiState === 'function') window.syncAudioFxUiState();
+        if (typeof window.ensureCompMeterLoop === 'function') window.ensureCompMeterLoop();
+      }
       return;
     }
     const isOpen = audioCard?.classList.contains('connected-editor');
     if (open === false || (open === undefined && isOpen)) {
       closeConnected();
     } else if (audioCard && playbar) {
+      if (connectedCloseTimer) { clearTimeout(connectedCloseTimer); connectedCloseTimer = null; }
       audioCard.classList.remove('connected-closing');
       audioCard.classList.add('connected-editor');
       audioCard.style.transform = '';
+      audioCard.setAttribute('aria-hidden', 'false');
+      if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'true');
       playbar.parentNode.insertBefore(audioCard, playbar);
+      if (typeof window.syncAudioFxUiState === 'function') window.syncAudioFxUiState();
+      if (typeof window.ensureCompMeterLoop === 'function') window.ensureCompMeterLoop();
     }
   }
 
@@ -8658,17 +8896,35 @@ function bindCoverHoldZoom(wrapEl) {
   if (el.btnCloseSettings) {
     el.btnCloseSettings.addEventListener('click', () => {
       if (audioCard?.classList.contains('connected-editor')) toggleConnectedAudio(false);
-      else if (el.audioSettingsModal) closeModal(el.audioSettingsModal);
+      else if (el.audioSettingsModal) {
+        if (typeof window.stopCompMeterLoop === 'function') window.stopCompMeterLoop();
+        if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'false');
+        if (audioCard) audioCard.setAttribute('aria-hidden', 'true');
+        closeModal(el.audioSettingsModal);
+      }
     });
   }
 
   document.addEventListener('click', (e) => {
-    if (audioCard?.classList.contains('connected-editor') && !audioCard.contains(e.target) && !el.btnOpenSettings?.contains(e.target)) toggleConnectedAudio(false);
+    if (!audioCard?.classList.contains('connected-editor')) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+    const clickedInsideCard = path
+      ? path.includes(audioCard)
+      : (e.target && e.target.isConnected === false ? true : audioCard.contains(e.target));
+    const clickedToggle = path
+      ? Boolean(el.btnOpenSettings && path.includes(el.btnOpenSettings))
+      : Boolean(el.btnOpenSettings?.contains(e.target));
+    if (!clickedInsideCard && !clickedToggle) toggleConnectedAudio(false);
   });
 
   if (el.audioSettingsModal) {
     el.audioSettingsModal.addEventListener('click', (e) => {
-      if (e.target === el.audioSettingsModal) closeModal(el.audioSettingsModal);
+      if (e.target === el.audioSettingsModal) {
+        if (typeof window.stopCompMeterLoop === 'function') window.stopCompMeterLoop();
+        if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'false');
+        if (audioCard) audioCard.setAttribute('aria-hidden', 'true');
+        closeModal(el.audioSettingsModal);
+      }
     });
   }
 
@@ -8788,6 +9044,7 @@ function bindCoverHoldZoom(wrapEl) {
       if (el.valSpeed) el.valSpeed.textContent = `${val.toFixed(2)}x`;
       state.activePresetId = null;
       applyAudioSettings();
+      syncActiveStems(el.nativeAudio ? el.nativeAudio.currentTime : NaN);
       renderPresets();
     });
   }
@@ -8803,6 +9060,7 @@ function bindCoverHoldZoom(wrapEl) {
       if (el.valSpeedPitch) el.valSpeedPitch.textContent = `${val.toFixed(2)}x`;
       state.activePresetId = null;
       applyAudioSettings();
+      syncActiveStems(el.nativeAudio ? el.nativeAudio.currentTime : NaN);
       renderPresets();
     });
   }
@@ -8828,6 +9086,7 @@ function bindCoverHoldZoom(wrapEl) {
       state.activePresetId = null;
       applyAudioSettings();
       renderPresets();
+      if (typeof window.syncClassicFxSummary === 'function') window.syncClassicFxSummary();
     });
   }
 
@@ -8840,6 +9099,7 @@ function bindCoverHoldZoom(wrapEl) {
       state.activePresetId = null;
       applyAudioSettings();
       renderPresets();
+      if (typeof window.syncClassicFxSummary === 'function') window.syncClassicFxSummary();
     });
   }
 
@@ -8864,6 +9124,7 @@ function bindCoverHoldZoom(wrapEl) {
       state.activePresetId = null;
       applyAudioSettings();
       renderPresets();
+      if (typeof window.syncClassicFxSummary === 'function') window.syncClassicFxSummary();
     });
   }
 
@@ -11056,7 +11317,8 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   const btnResetAudio = el.btnResetAudio || document.getElementById('btn-reset-audio');
-  if (btnResetAudio) {
+  if (btnResetAudio && btnResetAudio.dataset.masterResetBound !== 'true') {
+    btnResetAudio.dataset.masterResetBound = 'true';
     btnResetAudio.addEventListener('click', () => {
       state.activePresetId = 'p_default';
       state.audioSettings = { speed: 1.0, speedPitch: 1.0, pitch: 0, reverb: 0, distortion: 0, volume: 1.0, echo: 0, eq: { low: 0, mid: 0, high: 0 }, eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
@@ -11072,11 +11334,34 @@ function bindCoverHoldZoom(wrapEl) {
       if (audioEngine && typeof audioEngine.setNormalizeGainDb === 'function') {
         audioEngine.setNormalizeGainDb(0);
       }
-      document.querySelectorAll('#audio-settings-modal .effect-switch-btn').forEach(btn => btn.classList.remove('active'));
+
+      // Reset 8D Spatial Audio state, DSP, and UI
+      try { localStorage.removeItem('eclipse_spatial_8d'); } catch (_) {}
+      const engine = window.audioEngine || (typeof audioEngine !== 'undefined' ? audioEngine : null);
+      if (engine && typeof engine.setSpatial8d === 'function') {
+        try { engine.setSpatial8d({ enabled: false, cycleSec: 10, direction: 'cw' }); } catch (_) {}
+      }
+      if (typeof window.resetSpatial8dUi === 'function') window.resetSpatial8dUi();
+
+      document.querySelectorAll('#audio-settings-modal .effect-switch-btn, .audio-menu-card .effect-switch-btn, .audio-menu-card .fx-switch').forEach(btn => {
+        btn.classList.remove('active');
+        btn.setAttribute('aria-pressed', 'false');
+        if (btn.getAttribute('role') === 'switch') btn.setAttribute('aria-checked', 'false');
+      });
+
+      if (typeof window.resetAudioFxControls === 'function') {
+        window.resetAudioFxControls();
+      } else if (typeof resetAudioFxControls === 'function') {
+        resetAudioFxControls();
+      } else if (window.EclipseCenterVocal && typeof window.EclipseCenterVocal.reset === 'function') {
+        window.EclipseCenterVocal.reset();
+      }
 
       syncSettingsSlidersToState();
+      if (typeof window.syncClassicFxSummary === 'function') window.syncClassicFxSummary();
+      if (typeof window.syncSkipSilenceUiState === 'function') window.syncSkipSilenceUiState();
 
-      document.querySelectorAll('#audio-settings-modal input[type="range"]').forEach(input => {
+      document.querySelectorAll('.audio-menu-card input[type="range"], #audio-settings-modal input[type="range"]').forEach(input => {
         const wrap = input.closest('.sl');
         if (wrap) {
           const min = input.min === '' ? 0 : parseFloat(input.min);
@@ -11161,6 +11446,10 @@ function bindCoverHoldZoom(wrapEl) {
       });
     });
 
+    window.resetSpatial8dUi = () => {
+      cfg = { enabled: false, cycleSec: 10, direction: 'cw' };
+      applySpatial8d(false);
+    };
     applySpatial8d(false);
   })();
 
@@ -11615,6 +11904,14 @@ function bindCoverHoldZoom(wrapEl) {
 
     if ((e.code === 'KeyK' && (e.ctrlKey || e.metaKey)) || (!inInput && (e.code === 'Slash' || e.key === '/'))) {
       e.preventDefault();
+      const isSlash = !(e.code === 'KeyK' && (e.ctrlKey || e.metaKey));
+      const settingsView = document.getElementById('view-settings');
+      const settingsSearch = document.getElementById('settings-search-input');
+      if (isSlash && settingsView && settingsView.classList.contains('active') && settingsSearch) {
+        settingsSearch.focus();
+        settingsSearch.select();
+        return;
+      }
       if (el.searchInput) {
         el.searchInput.focus();
         el.searchInput.select();
@@ -11834,12 +12131,23 @@ function bindCoverHoldZoom(wrapEl) {
 
   const btnSkipSilence = document.getElementById('btn-skip-silence');
   if (btnSkipSilence) {
-    const on = localStorage.getItem('eclipse_skip_silence_enabled') === '1';
+    const rawSkipInit = localStorage.getItem('eclipse_skip_silence_enabled');
+    const on = rawSkipInit === '1' || rawSkipInit === 'true';
     btnSkipSilence.classList.toggle('active', on);
+    btnSkipSilence.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.setEnabled === 'function') {
+      window._eclipseSkipSilenceDetector.setEnabled(on);
+    }
+    if (typeof window.syncSkipSilenceUiState === 'function') window.syncSkipSilenceUiState();
     btnSkipSilence.addEventListener('click', () => {
       const next = !btnSkipSilence.classList.contains('active');
       btnSkipSilence.classList.toggle('active', next);
+      btnSkipSilence.setAttribute('aria-pressed', next ? 'true' : 'false');
       localStorage.setItem('eclipse_skip_silence_enabled', next ? '1' : '0');
+      if (window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.setEnabled === 'function') {
+        window._eclipseSkipSilenceDetector.setEnabled(next);
+      }
+      if (typeof window.syncSkipSilenceUiState === 'function') window.syncSkipSilenceUiState();
       showToast(next ? 'Skip silences enabled' : 'Skip silences disabled', 'info');
     });
   }
@@ -11927,6 +12235,7 @@ function bindCoverHoldZoom(wrapEl) {
 
   if (el.nativeAudio) {
     el.nativeAudio.addEventListener('seeked', () => {
+      syncActiveStems(el.nativeAudio.currentTime);
       if (state.discordRpcEnabled && state.currentTrack) {
         sendDiscordRpcUpdate(state.currentTrack, state.isPlaying);
       }

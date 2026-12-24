@@ -23,13 +23,23 @@
     return clampGainDb(-l, maxBoostDb, DEFAULT_MIN_GAIN_DB);
   }
 
+  function parseDecimalNumber(val) {
+    if (val == null || val === '') return null;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    let str = String(val).trim();
+    if (!str) return null;
+    if (/^[+-]?\d+,\d+$/.test(str)) {
+      str = str.replace(',', '.');
+    }
+    const num = Number(str);
+    return Number.isFinite(num) ? num : null;
+  }
+
   function parseGainDb(val) {
     if (val == null || val === '') return null;
     if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-    const str = String(val).trim().replace(/\s*dB$/i, '');
-    if (!str) return null;
-    const num = Number(str);
-    return Number.isFinite(num) ? num : null;
+    const str = String(val).trim().replace(/\s*dB$/i, '').trim();
+    return parseDecimalNumber(str);
   }
 
   function parseR128GainDb(val) {
@@ -37,15 +47,14 @@
     if (typeof val === 'string' && /dB$/i.test(val.trim())) {
       return parseGainDb(val);
     }
-    const num = Number(val);
-    if (!Number.isFinite(num)) return null;
+    const num = parseDecimalNumber(val);
+    if (num == null) return null;
     return num / 256;
   }
 
   function parsePeak(val) {
-    if (val == null || val === '') return null;
-    const num = Number(String(val).trim());
-    if (!Number.isFinite(num) || num <= 0) return null;
+    const num = parseDecimalNumber(val);
+    if (num == null || num <= 0) return null;
     return num;
   }
 
@@ -108,6 +117,7 @@
     const m = String(mode || 'track').trim().toLowerCase();
     if (m === 'off' || m === '0' || m === 'false' || m === 'none') return 'off';
     if (m === 'album') return 'album';
+    if (m === 'track-fallback') return 'track-fallback';
     return 'track';
   }
 
@@ -137,7 +147,7 @@
     let source = null;
     let peak = null;
 
-    if (mode === 'album') {
+    if (mode === 'album' || mode === 'track-fallback') {
       if (meta.albumGainDb != null) {
         rawGain = meta.albumGainDb;
         source = 'replaygain_album';
