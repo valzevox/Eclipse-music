@@ -42,8 +42,44 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Version consistency preflight
-        run: node scripts/release-preflight.js --allow-dirty
+      - name: Version, tag & commit consistency preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ inputs.version }}"
+          node scripts/release-preflight.js --allow-dirty --tag "$TAG" --commit "${{ inputs.commit_sha }}"
+
+          node -e '
+            const fs = require("fs");
+            const expected = process.env.INPUT_VERSION;
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+            const rootLock = lock.packages && lock.packages[""] ? lock.packages[""].version : undefined;
+            if (pkg.version !== expected || lock.version !== expected || rootLock !== expected) {
+              console.error("Version mismatch:", { expected, pkg: pkg.version, lock: lock.version, rootLock });
+              process.exit(1);
+            }
+            console.log("Verified version consistency:", expected);
+          ' INPUT_VERSION="${{ inputs.version }}"
+
+          git fetch origin "refs/tags/$TAG:refs/tags/$TAG" --force
+          PEELED_SHA=$(git rev-parse "refs/tags/$TAG^{commit}")
+          if [ "$PEELED_SHA" != "${{ inputs.commit_sha }}" ]; then
+            echo "ERROR: Tag $TAG resolves to $PEELED_SHA, expected ${{ inputs.commit_sha }}"
+            exit 1
+          fi
+          echo "Verified tag $TAG -> $PEELED_SHA"
+
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' >/tmp/release_is_draft 2>/dev/null; then
+            IS_DRAFT=$(cat /tmp/release_is_draft)
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "ERROR: Release $TAG is already published (isDraft=$IS_DRAFT). Refusing to overwrite."
+              exit 1
+            fi
+            echo "Release $TAG exists as draft; proceeding."
+          else
+            echo "Release $TAG does not exist yet; will create as draft."
+          fi
 
       - name: Run Architecture & Integration Verification
         run: node test-integration-verification.js
@@ -228,21 +264,37 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Build unified cross-platform latest.yml & verify legacy parser matrix
+      - name: Build unified cross-platform latest.yml & latest.json
         shell: pwsh
         run: |
           $ver = "${{ inputs.version }}"
           $files = Get-ChildItem dist -File | Where-Object { $_.Name -match '\.(exe|AppImage|deb|tar\.gz|dmg|zip)$' -and $_.Name -notmatch 'win-x64\.zip$' }
           $entries = @()
+          $jsonFiles = @()
           $univ = $null
           foreach ($f in $files) {
             $sha = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::Create().ComputeHash([System.IO.File]::ReadAllBytes($f.FullName)))
-            $entries += "  - url: $($f.Name)`n    sha512: $sha`n    size: $($f.Length)"
+            $size = [int64]$f.Length
+            $entries += "  - url: $($f.Name)`n    sha512: $sha`n    size: $size"
+            $jsonFiles += [ordered]@{
+              url = $f.Name
+              sha512 = $sha
+              size = $size
+            }
             if ($f.Name -eq "eclipse-$ver-win.exe") { $univ = @{ name = $f.Name; sha = $sha } }
           }
           if (-not $univ) { throw "Missing universal Windows installer eclipse-$ver-win.exe" }
-          $yml = "version: $ver`nfiles:`n$($entries -join "`n")`npath: $($univ.name)`nsha512: $($univ.sha)`nreleaseDate: '$(Get-Date -Format o)'`n"
+          $releaseDate = (Get-Date).ToUniversalTime().ToString('o')
+          $yml = "version: $ver`nfiles:`n$($entries -join "`n")`npath: $($univ.name)`nsha512: $($univ.sha)`nreleaseDate: '$releaseDate'`n"
           Set-Content -Path dist/latest.yml -Value $yml -Encoding UTF8
+          $jsonObj = [ordered]@{
+            version = $ver
+            path = $univ.name
+            sha512 = $univ.sha
+            releaseDate = $releaseDate
+            files = $jsonFiles
+          }
+          $jsonObj | ConvertTo-Json -Depth 5 | Set-Content -Path dist/latest.json -Encoding UTF8
           node scripts/verify-release-manifest.js --manifest dist/latest.yml --version $ver
           node scripts/generate-provenance.js --commit "${{ inputs.commit_sha }}" --run-id "${{ github.run_id }}" --runner-os "unified" --out dist/release-provenance.json
 
@@ -252,55 +304,191 @@ jobs:
           name: release-manifest-and-provenance
           path: |
             dist/latest.yml
+            dist/latest.json
             dist/release-provenance.json
           if-no-files-found: error
 
-      - name: Publish all release assets to GitHub Release v${{ inputs.version }}
+      - name: Create draft release & upload all assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ inputs.version }}"
-          echo "Publishing assets to GitHub Release $TAG..."
-          
-          # Upload binaries, zips, blockmaps, provenance (excluding latest.yml initially)
-          ASSET_FILES=$(find dist -maxdepth 1 -type f ! -name "latest.yml" ! -name ".*")
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' >/tmp/release_is_draft 2>/dev/null; then
+            IS_DRAFT=$(cat /tmp/release_is_draft)
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "ERROR: Release $TAG is already published (isDraft=$IS_DRAFT). Refusing --clobber."
+              exit 1
+            fi
+            # Fail-closed: verify remote tag exists and peels to inputs.commit_sha before reusing draft
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "ERROR: Remote tag $TAG does not exist; refusing to reuse draft release."
+              exit 1
+            fi
+            git fetch origin "refs/tags/$TAG:refs/tags/$TAG" --force
+            PEELED_SHA=$(git rev-parse "refs/tags/$TAG^{commit}" 2>/dev/null || true)
+            if [ -z "$PEELED_SHA" ] || [ "$PEELED_SHA" != "${{ inputs.commit_sha }}" ]; then
+              echo "ERROR: Remote tag $TAG peels to '$PEELED_SHA', expected '${{ inputs.commit_sha }}'. Refusing to reuse draft."
+              exit 1
+            fi
+            echo "Verified remote tag $TAG -> $PEELED_SHA; reusing existing draft release."
+          else
+            echo "Creating draft release $TAG..."
+            gh release create "$TAG" --draft --title "$TAG" --notes "Release $TAG" --target "${{ inputs.commit_sha }}"
+          fi
+
+          # Delete any stale or leftover remote assets on the draft release not in current finalized dist/
+          gh release view "$TAG" --json assets --jq '.assets[].name' > /tmp/existing_draft_assets.txt
+          find dist -maxdepth 1 -type f ! -name ".*" -exec basename {} \; | sort -u > /tmp/expected_dist_assets.txt
+          while IFS= read -r remote_name; do
+            [ -z "$remote_name" ] && continue
+            if ! grep -Fxq "$remote_name" /tmp/expected_dist_assets.txt; then
+              echo "Deleting stale draft asset: $remote_name"
+              gh release delete-asset "$TAG" "$remote_name" --yes
+            fi
+          done < /tmp/existing_draft_assets.txt
+
+          # Upload binaries, zips, blockmaps, provenance (excluding manifests initially)
+          ASSET_FILES=$(find dist -maxdepth 1 -type f ! -name "latest.yml" ! -name "latest.json" ! -name ".*")
           for file in $ASSET_FILES; do
             echo "Uploading $file..."
             gh release upload "$TAG" "$file" --clobber
           done
-          
-          # Upload latest.yml last to guarantee manifest points to present assets
-          echo "Uploading dist/latest.yml..."
-          gh release upload "$TAG" "dist/latest.yml" --clobber
 
-      - name: Verify GitHub Release assets completeness
+          # Upload latest.yml and latest.json last to guarantee manifests point to present assets
+          echo "Uploading dist/latest.yml and dist/latest.json..."
+          gh release upload "$TAG" "dist/latest.yml" "dist/latest.json" --clobber
+
+      - name: Verify draft release assets, remote sizes, digests & downloaded bytes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ inputs.version }}"
-          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
-          echo "Release $TAG assets:"
-          echo "$ASSETS"
-          
-          REQUIRED_PATTERNS=(
-            "eclipse-${{ inputs.version }}-win-x64.exe"
-            "eclipse-${{ inputs.version }}-win-ia32.exe"
-            "eclipse-${{ inputs.version }}-win.exe"
-            "eclipse-${{ inputs.version }}-win-x64.zip"
-            "Eclipse-${{ inputs.version }}-mac-arm64.dmg"
-            "Eclipse-${{ inputs.version }}-mac-x64.dmg"
-            "Eclipse-${{ inputs.version }}-mac-arm64.zip"
-            "Eclipse-${{ inputs.version }}-mac-x64.zip"
-            "eclipse-${{ inputs.version }}-linux-x64.AppImage"
-            "eclipse-${{ inputs.version }}-linux-x64.tar.gz"
-            "latest.yml"
-          )
-          
-          for pattern in "${REQUIRED_PATTERNS[@]}"; do
-            if ! echo "$ASSETS" | grep -F -q "$pattern"; then
-              echo "ERROR: Missing required asset pattern: $pattern"
-              exit 1
-            fi
-            echo "Found asset: $pattern"
+          VER="${{ inputs.version }}"
+          gh release view "$TAG" --json assets > /tmp/remote_assets.json
+
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const path = require("path");
+
+            const ver = process.env.VER;
+            const remote = JSON.parse(fs.readFileSync("/tmp/remote_assets.json", "utf8"));
+            const assetsByName = new Map((remote.assets || []).map(a => [a.name, a]));
+            const manifest = JSON.parse(fs.readFileSync("dist/latest.json", "utf8"));
+            const ymlText = fs.readFileSync("dist/latest.yml", "utf8");
+            const ymlUrls = [...ymlText.matchAll(/^\s*-\s*url:\s*(.+)$/gm)].map(m => m[1].trim());
+            const ymlPathMatch = ymlText.match(/^path:\s*(.+)$/m);
+            const ymlPath = ymlPathMatch ? ymlPathMatch[1].trim() : null;
+
+            const expectedDist = new Set(
+              fs.readdirSync("dist", { withFileTypes: true })
+                .filter(d => d.isFile() && !d.name.startsWith("."))
+                .map(d => d.name)
+            );
+            for (const name of assetsByName.keys()) {
+              if (!expectedDist.has(name)) {
+                console.error("ERROR: Unexpected stale remote asset present on draft release:", name);
+                process.exit(1);
+              }
+            }
+            for (const url of ymlUrls) {
+              if (!assetsByName.has(url)) {
+                console.error("ERROR: latest.yml entry missing from remote assets:", url);
+                process.exit(1);
+              }
+            }
+            if (!ymlPath || !assetsByName.has(ymlPath)) {
+              console.error("ERROR: latest.yml path missing from remote assets:", ymlPath);
+              process.exit(1);
+            }
+
+            const required = [
+              `eclipse-${ver}-win-x64.exe`,
+              `eclipse-${ver}-win-ia32.exe`,
+              `eclipse-${ver}-win.exe`,
+              `eclipse-${ver}-win-x64.zip`,
+              `Eclipse-${ver}-mac-arm64.dmg`,
+              `Eclipse-${ver}-mac-x64.dmg`,
+              `Eclipse-${ver}-mac-arm64.zip`,
+              `Eclipse-${ver}-mac-x64.zip`,
+              `eclipse-${ver}-linux-x64.AppImage`,
+              `eclipse-${ver}-linux-x64.tar.gz`,
+              "latest.yml",
+              "latest.json",
+              "release-provenance.json"
+            ];
+
+            for (const name of required) {
+              const a = assetsByName.get(name);
+              if (!a) {
+                console.error("ERROR: Missing required remote asset:", name);
+                process.exit(1);
+              }
+              if (a.state !== "uploaded") {
+                console.error("ERROR: Asset not in uploaded state:", name, a.state);
+                process.exit(1);
+              }
+              const localPath = path.join("dist", name);
+              const localBuf = fs.readFileSync(localPath);
+              if (a.size !== localBuf.length) {
+                console.error(`ERROR: Remote size mismatch for ${name}: remote=${a.size} local=${localBuf.length}`);
+                process.exit(1);
+              }
+              if (a.digest && a.digest.startsWith("sha256:")) {
+                const localSha256 = "sha256:" + crypto.createHash("sha256").update(localBuf).digest("hex");
+                if (a.digest !== localSha256) {
+                  console.error(`ERROR: Remote digest mismatch for ${name}: remote=${a.digest} local=${localSha256}`);
+                  process.exit(1);
+                }
+              }
+            }
+
+            for (const entry of manifest.files) {
+              const a = assetsByName.get(entry.url);
+              if (!a || a.size !== entry.size) {
+                console.error(`ERROR: Manifest size mismatch for ${entry.url}: remote=${a ? a.size : "missing"} manifest=${entry.size}`);
+                process.exit(1);
+              }
+            }
+            console.log("Remote asset metadata, state, size, and digest checks passed.");
+          ' VER="$VER"
+
+          rm -rf /tmp/verify-dl && mkdir -p /tmp/verify-dl
+          gh release download "$TAG" --dir /tmp/verify-dl --pattern "latest.yml" --pattern "latest.json"
+          for f in $(node -e 'const m=JSON.parse(require("fs").readFileSync("/tmp/verify-dl/latest.json","utf8")); console.log(m.files.map(x=>x.url).join("\n"))'); do
+            gh release download "$TAG" --dir /tmp/verify-dl --pattern "$f"
           done
-          echo "All cross-platform release assets verified successfully!"
+
+          node scripts/verify-release-manifest.js --manifest /tmp/verify-dl/latest.yml --version "$VER"
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const path = require("path");
+            const manifest = JSON.parse(fs.readFileSync("/tmp/verify-dl/latest.json", "utf8"));
+            if (manifest.version !== process.env.VER || !Array.isArray(manifest.files) || manifest.files.length === 0) {
+              console.error("ERROR: Invalid downloaded latest.json");
+              process.exit(1);
+            }
+            for (const entry of manifest.files) {
+              const p = path.join("/tmp/verify-dl", entry.url);
+              const buf = fs.readFileSync(p);
+              if (buf.length !== entry.size) {
+                console.error(`ERROR: Downloaded size mismatch for ${entry.url}: got=${buf.length} expected=${entry.size}`);
+                process.exit(1);
+              }
+              const sha512 = crypto.createHash("sha512").update(buf).digest("base64");
+              if (sha512 !== entry.sha512) {
+                console.error(`ERROR: Downloaded sha512 mismatch for ${entry.url}`);
+                process.exit(1);
+              }
+            }
+            console.log("Downloaded manifests and installable assets verified byte-for-byte.");
+          ' VER="$VER"
+
+      - name: Publish verified GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ inputs.version }}"
+          gh release edit "$TAG" --draft=false
+          echo "Published GitHub Release $TAG!"
