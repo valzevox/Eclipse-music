@@ -180,6 +180,19 @@ function verifyBufferSha512Base64(buffer, expectedSha512Base64) {
   return actualHash === expectedSha512Base64.trim();
 }
 
+function parseAssetDigest(digest) {
+  if (typeof digest !== 'string') return null;
+  const m = digest.trim().match(/^sha256:([a-f0-9]{64})$/i);
+  if (!m) return null;
+  return { algorithm: 'sha256', hex: m[1].toLowerCase() };
+}
+
+function verifyBufferSha256Hex(buffer, expectedHex) {
+  if (!buffer || !expectedHex || typeof expectedHex !== 'string') return false;
+  const actualHash = crypto.createHash('sha256').update(buffer).digest('hex').toLowerCase();
+  return actualHash === expectedHex.trim().toLowerCase();
+}
+
 function evaluateBlockedVersion(manifest, currentVer, targetVer) {
   if (!manifest) return { allowed: true, currentBlocked: false, targetBlocked: false, status: 'ok' };
   const blockedList = Array.isArray(manifest.blocked)
@@ -250,6 +263,8 @@ module.exports = {
   computeRateLimitDelayMs,
   parseLatestYml,
   verifyBufferSha512Base64,
+  parseAssetDigest,
+  verifyBufferSha256Hex,
   evaluateBlockedVersion,
   evaluateMinSupported,
   decideRangeResume

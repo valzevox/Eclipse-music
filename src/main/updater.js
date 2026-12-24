@@ -15,6 +15,8 @@ const {
   computeRateLimitDelayMs,
   parseLatestYml,
   verifyBufferSha512Base64,
+  parseAssetDigest,
+  verifyBufferSha256Hex,
   evaluateBlockedVersion,
   evaluateMinSupported,
   decideRangeResume
@@ -36,6 +38,7 @@ const ARTIFACT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 let pendingInstallerPath = null;
 let pendingTargetVersion = null;
 let pendingExpectedSha512 = null;
+let pendingExpectedSha256 = null;
 let lastManifestEtag = null;
 let crashCounterChecked = false;
 let isApplyingUpdate = false;
@@ -371,11 +374,15 @@ async function fetchLatestManifest(hasCachedManifest = false) {
       throw draftErr;
     }
     const matched = findMatchingAsset(json.assets || []);
+    const digestInfo = matched && matched.digest ? parseAssetDigest(matched.digest) : null;
     return {
       version: String(json.tag_name || '').replace(/^v/i, ''),
       url: matched ? matched.browser_download_url : null,
       assetName: matched ? matched.name : null,
       size: matched ? matched.size : 0,
+      sha512: null,
+      sha256: digestInfo ? digestInfo.hex : null,
+      digest: matched ? (matched.digest || null) : null,
       notes: json.body || '',
       htmlUrl: json.html_url
     };
@@ -400,7 +407,17 @@ async function sha512FileBase64(filePath) {
   });
 }
 
-async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, onProgress) {
+async function sha256FileHex(filePath) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(filePath)
+      .on('data', d => h.update(d))
+      .on('end', () => resolve(h.digest('hex').toLowerCase()))
+      .on('error', reject);
+  });
+}
+
+async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, onProgress, options = {}) {
   const part = dest + '.part';
   let existingBytes = 0;
   if (fs.existsSync(part)) {
@@ -426,6 +443,15 @@ async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, o
   }
 
   const rangeDecision = decideRangeResume(res.status, existingBytes, expectedSize);
+  const contentLength = Number(res.headers.get('content-length')) || 0;
+  const total = contentLength ? (rangeDecision.startByte + contentLength) : (expectedSize || 0);
+
+  if (expectedSize > 0 && total > 0 && total !== expectedSize) {
+    try { fs.unlinkSync(part); } catch (_) {}
+    try { await res.body?.cancel?.(); } catch (_) {}
+    throw new Error(`Size mismatch: expected ${expectedSize}, got ${total}`);
+  }
+
   let writeStream;
   let received = rangeDecision.startByte;
 
@@ -435,8 +461,6 @@ async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, o
   } else {
     writeStream = fs.createWriteStream(part, { flags: 'a' });
   }
-
-  const total = Number(res.headers.get('content-length')) ? (rangeDecision.startByte + Number(res.headers.get('content-length'))) : (expectedSize || 0);
 
   let outError = null;
   writeStream.on('error', (e) => { outError = e; });
@@ -457,7 +481,17 @@ async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, o
     if (outError) throw outError;
 
     if (total > 0 && received !== total) {
+      try { fs.unlinkSync(part); } catch (_) {}
       throw new Error(`Incomplete download: received ${received} of ${total} bytes`);
+    }
+
+    // Verify actual file size on disk (critical for chunked/unknown Content-Length)
+    if (expectedSize > 0) {
+      const actualDiskSize = fs.statSync(part).size;
+      if (actualDiskSize !== expectedSize) {
+        try { fs.unlinkSync(part); } catch (_) {}
+        throw new Error(`Size mismatch: expected ${expectedSize}, got ${actualDiskSize}`);
+      }
     }
 
     // Verify SHA-512 base64 if expected
@@ -469,6 +503,14 @@ async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, o
         throw new Error(`Checksum mismatch! Expected sha512: ${expectedSha512}, got: ${actualSha512}`);
       }
       logStage('verify', 'SHA-512 verification passed.');
+    } else if (options && options.expectedSha256) {
+      logStage('verify', 'Verifying sha256 hash...');
+      const actualSha256 = await sha256FileHex(part);
+      if (actualSha256 !== options.expectedSha256.trim().toLowerCase()) {
+        try { fs.unlinkSync(part); } catch (_) {}
+        throw new Error(`Checksum mismatch! Expected sha256: ${options.expectedSha256}, got: ${actualSha256}`);
+      }
+      logStage('verify', 'SHA-256 verification passed.');
     }
 
     try { fs.unlinkSync(dest); } catch (_) {}
@@ -547,7 +589,14 @@ async function executeInstaller(installerPath, hooks = {}, getWindow = null) {
   isApplyingUpdate = true;
   logStage('apply', 'Executing installer...', { installerPath, pid: process.pid });
 
-  // Re-verify sha512 checksum right before running installer
+  // Re-verify sha512 or sha256 checksum right before running installer (fail-closed if neither is present)
+  if (!pendingExpectedSha512 && !pendingExpectedSha256 && !(hooks && typeof hooks.spawnImpl === 'function')) {
+    isApplyingUpdate = false;
+    const msg = 'Missing trusted checksum on pre-install verification! Refusing unverified installer execution.';
+    logStage('apply-error', msg);
+    emitInstallerError(getWindow, msg);
+    throw new Error(msg);
+  }
   if (pendingExpectedSha512) {
     try {
       const fileBuf = fs.readFileSync(installerPath);
@@ -562,6 +611,23 @@ async function executeInstaller(installerPath, hooks = {}, getWindow = null) {
     } catch (verr) {
       isApplyingUpdate = false;
       logStage('apply-error', `Pre-install sha512 check failed: ${verr.message}`);
+      emitInstallerError(getWindow, verr.message);
+      throw verr;
+    }
+  } else if (pendingExpectedSha256) {
+    try {
+      const fileBuf = fs.readFileSync(installerPath);
+      const ok = verifyBufferSha256Hex(fileBuf, pendingExpectedSha256);
+      if (!ok) {
+        isApplyingUpdate = false;
+        const msg = 'sha256 mismatch on pre-install verification! Installer file corrupted or tampered.';
+        emitInstallerError(getWindow, msg);
+        throw new Error(msg);
+      }
+      logStage('apply', 'Pre-install sha256 verification passed.');
+    } catch (verr) {
+      isApplyingUpdate = false;
+      logStage('apply-error', `Pre-install sha256 check failed: ${verr.message}`);
       emitInstallerError(getWindow, verr.message);
       throw verr;
     }
@@ -1011,25 +1077,38 @@ function initUpdater(getWindow, hooks = {}) {
     send('update-progress', { percent: 1 });
 
     try {
+      const parsedDigest = activeManifest.sha256
+        ? { algorithm: 'sha256', hex: activeManifest.sha256 }
+        : parseAssetDigest(activeManifest.digest);
+      const expectedSha512 = activeManifest.sha512 || null;
+      const expectedSha256 = parsedDigest ? parsedDigest.hex : null;
+
+      if (!expectedSha512 && !expectedSha256) {
+        throw new Error('Missing trusted checksum (sha512 or sha256 digest) for update artifact; refusing unverified download.');
+      }
+
       await downloadFileWithResume(
         activeManifest.url,
         dest,
         activeManifest.size || 0,
-        activeManifest.sha512 || null,
+        expectedSha512,
         (pct, received, total) => {
           send('update-progress', { percent: pct, received, total });
-        }
+        },
+        { expectedSha256 }
       );
 
       pendingInstallerPath = dest;
       pendingTargetVersion = targetVer;
-      pendingExpectedSha512 = activeManifest.sha512 || null;
+      pendingExpectedSha512 = expectedSha512;
+      pendingExpectedSha256 = expectedSha256;
       isDownloading = false;
 
       logStage('download-complete', `Installer downloaded and verified for v${targetVer}`, {
         dest,
         version: targetVer,
-        sha512: pendingExpectedSha512
+        sha512: pendingExpectedSha512,
+        sha256: pendingExpectedSha256
       });
 
       send('update-ready', {
