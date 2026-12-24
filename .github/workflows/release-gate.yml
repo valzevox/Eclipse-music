@@ -9,6 +9,11 @@ on:
       version:
         description: 'Expected SemVer (e.g. 1.5.2)'
         required: true
+      publish_release:
+        description: 'Publish release after verification (false keeps it as a Draft pre-release)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -486,9 +491,19 @@ jobs:
           ' VER="$VER"
 
       - name: Publish verified GitHub Release
+        if: ${{ inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ inputs.version }}"
           gh release edit "$TAG" --draft=false
           echo "Published GitHub Release $TAG!"
+
+      - name: Mark verified Draft as Pre-release
+        if: ${{ inputs.publish_release != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ inputs.version }}"
+          gh release edit "$TAG" --prerelease=true
+          echo "Kept GitHub Release $TAG as Draft Pre-release."
