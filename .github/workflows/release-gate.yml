@@ -54,7 +54,7 @@ jobs:
           TAG="v${{ inputs.version }}"
           node scripts/release-preflight.js --allow-dirty --tag "$TAG" --commit "${{ inputs.commit_sha }}"
 
-          node -e '
+          INPUT_VERSION="${{ inputs.version }}" node -e '
             const fs = require("fs");
             const expected = process.env.INPUT_VERSION;
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
@@ -65,7 +65,7 @@ jobs:
               process.exit(1);
             }
             console.log("Verified version consistency:", expected);
-          ' INPUT_VERSION="${{ inputs.version }}"
+          '
 
           git fetch origin "refs/tags/$TAG:refs/tags/$TAG" --force
           PEELED_SHA=$(git rev-parse "refs/tags/$TAG^{commit}")
@@ -371,9 +371,7 @@ jobs:
           VER="${{ inputs.version }}"
           gh release view "$TAG" --json assets > /tmp/remote_assets.json
 
-          node -e '
-            const fs = require("fs");
-            const crypto = require("crypto");
+          VER="$VER" node -e '
             const path = require("path");
 
             const ver = process.env.VER;
@@ -465,9 +463,7 @@ jobs:
           done
 
           node scripts/verify-release-manifest.js --manifest /tmp/verify-dl/latest.yml --version "$VER"
-          node -e '
-            const fs = require("fs");
-            const crypto = require("crypto");
+          VER="$VER" node -e '
             const path = require("path");
             const manifest = JSON.parse(fs.readFileSync("/tmp/verify-dl/latest.json", "utf8"));
             if (manifest.version !== process.env.VER || !Array.isArray(manifest.files) || manifest.files.length === 0) {
