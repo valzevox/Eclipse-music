@@ -919,7 +919,7 @@ test('RIFF/WAVE parser: accepts non-44-byte headers & chunk alignment, rejects m
 });
 
 test('P0 #2: server.js resolveContainedRegularFile runs lstat symlink check before realpath', async () => {
-    const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'server.js'), 'utf8');
+    const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server', 'server.js'), 'utf8').replace(/\r\n/g, '\n');
     const startIdx = serverSrc.indexOf('async function resolveContainedRegularFile(');
     assert.ok(startIdx >= 0, 'resolveContainedRegularFile must exist in server.js');
     const endIdx = serverSrc.indexOf('\n}\n', startIdx);
