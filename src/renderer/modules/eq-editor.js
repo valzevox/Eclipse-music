@@ -596,6 +596,7 @@ function toggleConnectedAudioEditor(open) {
       modal.setAttribute('aria-hidden', 'false');
     }
     if (btnOpen) btnOpen.setAttribute('aria-expanded', 'true');
+    if (typeof ensureCompMeterLoop === 'function') ensureCompMeterLoop();
   } else {
     if (card && card.classList.contains('connected-editor')) {
       card.classList.remove('connected-editor', 'connected-closing');
@@ -662,6 +663,25 @@ function setSwitchState(btn, enabled) {
   if (!btn) return;
   btn.classList.toggle('active', !!enabled);
   btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+  if (btn.getAttribute('role') === 'switch') {
+    btn.setAttribute('aria-checked', enabled ? 'true' : 'false');
+  }
+}
+
+function deriveCrossfeedPreset(level) {
+  const n = Number(level);
+  if (!Number.isFinite(n)) return null;
+  if (Math.abs(n - 0.25) <= 0.03) return 'light';
+  if (Math.abs(n - 0.45) <= 0.03) return 'medium';
+  if (Math.abs(n - 0.65) <= 0.03) return 'strong';
+  return null;
+}
+
+function formatCrossfeedPresetLabel(preset) {
+  if (preset === 'light') return 'Light';
+  if (preset === 'medium') return 'Medium';
+  if (preset === 'strong') return 'Strong';
+  return 'Custom';
 }
 
 function ensureFxAudioReady() {
@@ -723,11 +743,18 @@ const FX_META = {
     global: 'EclipseCrossfeed',
     toggleId: 'toggle-crossfeed',
     valId: 'fx-val-crossfeed',
+    sumId: 'fx-sum-crossfeed',
     title: 'Crossfeed',
     badge: null,
     desc: 'Subtle binaural blend between channels for natural headphone staging.',
-    getFill: (s) => clampFx(s.level ?? 0.25, 0, 1, 0.25),
-    getReadout: (s) => `${Math.round(clampFx(s.level ?? 0.25, 0, 1, 0.25) * 100)}%`,
+    getFill: (s) => clampFx(s.level ?? 0.45, 0, 1, 0.45),
+    getReadout: (s) => `${Math.round(clampFx(s.level ?? 0.45, 0, 1, 0.45) * 100)}%`,
+    getSummary: (s) => {
+      const lvl = clampFx(s.level ?? 0.45, 0, 1, 0.45);
+      const preset = deriveCrossfeedPreset(lvl);
+      const cutoff = Math.round(clampFx(s.cutoffHz ?? 700, 300, 2000, 700));
+      return `${formatCrossfeedPresetLabel(preset)} · ${cutoff} Hz`;
+    },
     applyDrag: (ctrl, ratio) => {
       const lvl = Math.round(clampFx(ratio, 0, 1, 0) * 100) / 100;
       if (ctrl && typeof ctrl.setLevel === 'function') ctrl.setLevel(lvl);
@@ -737,11 +764,13 @@ const FX_META = {
     global: 'EclipseTubeWarmth',
     toggleId: 'toggle-tube-warmth',
     valId: 'fx-val-tube-warmth',
+    sumId: 'fx-sum-tube-warmth',
     title: 'Tube Warmth',
     badge: null,
     desc: 'Soft even/odd harmonic saturation with gentle high-frequency roll-off.',
     getFill: (s) => clampFx(s.drive ?? 0.35, 0, 1, 0.35),
     getReadout: (s) => `${Math.round(clampFx(s.drive ?? 0.35, 0, 1, 0.35) * 100)}%`,
+    getSummary: (s) => `Drive ${Math.round(unitToPct(s.drive, 35))}% · Mix ${Math.round(unitToPct(s.mix, 35))}%`,
     applyDrag: (ctrl, ratio) => {
       const drive = Math.round(clampFx(ratio, 0, 1, 0) * 100) / 100;
       if (ctrl && typeof ctrl.setDrive === 'function') ctrl.setDrive(drive);
@@ -752,11 +781,13 @@ const FX_META = {
     global: 'EclipseBassEnhancer',
     toggleId: 'toggle-bass-enhancer',
     valId: 'fx-val-bass-enhancer',
+    sumId: 'fx-sum-bass-enhancer',
     title: 'Bass Enhancer',
     badge: null,
     desc: 'Parallel low-shelf boost with headroom limiting for fuller low end.',
     getFill: (s) => clampFx(s.amount ?? 0.35, 0, 1, 0.35),
     getReadout: (s) => `${Math.round(clampFx(s.amount ?? 0.35, 0, 1, 0.35) * 100)}%`,
+    getSummary: (s) => `${Math.round(unitToPct(s.amount, 35))}% · ${Math.round(clampFx(s.freq ?? 90, 40, 200, 90))} Hz`,
     applyDrag: (ctrl, ratio) => {
       const amount = Math.round(clampFx(ratio, 0, 1, 0) * 100) / 100;
       if (ctrl && typeof ctrl.setAmount === 'function') ctrl.setAmount(amount);
@@ -767,13 +798,19 @@ const FX_META = {
     global: 'EclipseCompressor',
     toggleId: 'toggle-compressor',
     valId: 'fx-val-compressor',
+    sumId: 'fx-sum-compressor',
     title: 'Compressor',
     badge: null,
     desc: 'Smooth dynamics control with live gain reduction metering.',
-    getFill: (s) => clampFx((-6 - clampFx(s.threshold ?? -18, -48, -6, -18)) / 42, 0, 1, 0.28),
+    getFill: (s) => clampFx(-clampFx(s.threshold ?? -18, -60, 0, -18) / 60, 0, 1, 0.3),
     getReadout: (s) => `${Math.round(clampFx(s.threshold ?? -18, -60, 0, -18))} dB`,
+    getSummary: (s) => {
+      const thresh = Math.round(clampFx(s.threshold ?? -18, -60, 0, -18));
+      const ratio = Number(clampFx(s.ratio ?? 4, 1, 20, 4).toFixed(1));
+      return `${thresh} dB · ${ratio}:1`;
+    },
     applyDrag: (ctrl, ratio) => {
-      const threshold = Math.round(-6 - clampFx(ratio, 0, 1, 0) * 42);
+      const threshold = Math.round(-clampFx(ratio, 0, 1, 0) * 60);
       if (ctrl && typeof ctrl.setThreshold === 'function') ctrl.setThreshold(threshold);
       else if (ctrl && typeof ctrl.setParams === 'function') ctrl.setParams({ threshold });
     }
@@ -782,11 +819,13 @@ const FX_META = {
     global: 'EclipseCenterVocal',
     toggleId: 'toggle-center-vocal',
     valId: 'fx-val-center-vocal',
+    sumId: 'fx-sum-center-vocal',
     title: 'Center Vocal Reduction',
-    badge: 'DSP · Exp',
-    desc: 'Band-targeted stereo mid-channel subtraction keeping sub-bass and side stereo intact.',
+    badge: 'Experimental DSP',
+    desc: 'Band-targeted stereo mid-channel subtraction — not AI vocal isolation.',
     getFill: (s) => clampFx(s.strength ?? 0.7, 0, 1, 0.7),
     getReadout: (s) => `${Math.round(clampFx(s.strength ?? 0.7, 0, 1, 0.7) * 100)}%`,
+    getSummary: () => 'Exp · Mid-band',
     applyDrag: (ctrl, ratio) => {
       const strength = Math.round(clampFx(ratio, 0, 1, 0) * 100) / 100;
       if (ctrl && typeof ctrl.setStrength === 'function') ctrl.setStrength(strength);
@@ -797,13 +836,15 @@ const FX_META = {
     global: 'EclipsePlayPauseFade',
     toggleId: 'toggle-play-pause-fade',
     valId: 'fx-val-play-pause-fade',
+    sumId: 'fx-sum-play-pause-fade',
     title: 'Play/Pause Fade',
     badge: null,
     desc: 'Smooth amplitude ramp when starting or pausing playback.',
-    getFill: (s) => clampFx((clampFx(s.durationMs ?? 150, 50, 1000, 150) - 50) / 950, 0, 1, 0.1),
-    getReadout: (s) => `${Math.round(clampFx(s.durationMs ?? 150, 50, 1000, 150))} ms`,
+    getFill: (s) => clampFx(clampFx(s.durationMs ?? 120, 0, 2000, 120) / 2000, 0, 1, 0.06),
+    getReadout: (s) => `${Math.round(clampFx(s.durationMs ?? 120, 0, 2000, 120))} ms`,
+    getSummary: (s) => `${Math.round(clampFx(s.durationMs ?? 120, 0, 2000, 120))} ms fade`,
     applyDrag: (ctrl, ratio) => {
-      const durationMs = Math.round((50 + clampFx(ratio, 0, 1, 0) * 950) / 10) * 10;
+      const durationMs = Math.round((clampFx(ratio, 0, 1, 0) * 2000) / 10) * 10;
       if (ctrl && typeof ctrl.setDurationMs === 'function') ctrl.setDurationMs(durationMs);
       else if (ctrl && typeof ctrl.setDuration === 'function') ctrl.setDuration(durationMs);
     }
@@ -876,9 +917,14 @@ function setSectionExpanded(toggleId, bodyId, expanded) {
   if (body) body.classList.toggle('hidden', !expanded);
 }
 
+function getFxDetailEditorPanel() {
+  if (typeof document === 'undefined') return null;
+  return document.getElementById('fx-detail-editor') || document.getElementById('fx-advanced-panel');
+}
+
 function syncAdvancedPanelHeader() {
   if (typeof document === 'undefined') return;
-  const panel = document.getElementById('fx-advanced-panel');
+  const panel = getFxDetailEditorPanel();
   if (!panel) return;
   if (!activeFxTuneId || !FX_META[activeFxTuneId]) {
     panel.classList.add('hidden');
@@ -893,11 +939,20 @@ function syncAdvancedPanelHeader() {
     ? ctrl.getState()
     : { enabled: Boolean(ctrl && typeof ctrl.isEnabled === 'function' && ctrl.isEnabled()) };
   panel.classList.remove('hidden');
+  const iconSlot = document.getElementById('fx-adv-icon');
+  if (iconSlot && typeof iconSlot.cloneNode === 'function' && iconSlot.dataset?.fxIconId !== activeFxTuneId) {
+    const srcCard = document.querySelector(`.fx-card[data-fx-id="${activeFxTuneId}"] .fx-card-icon svg`);
+    iconSlot.innerHTML = '';
+    if (srcCard && typeof srcCard.cloneNode === 'function') {
+      iconSlot.appendChild(srcCard.cloneNode(true));
+    }
+    if (iconSlot.dataset) iconSlot.dataset.fxIconId = activeFxTuneId;
+  }
   const titleEl = document.getElementById('fx-adv-title');
   const badgeEl = document.getElementById('fx-adv-badge');
   const descEl = document.getElementById('fx-adv-desc');
   const bypassBtn = document.getElementById('fx-adv-bypass');
-  if (titleEl) titleEl.textContent = meta.title;
+  if (titleEl) titleEl.textContent = `${meta.title} Settings`;
   if (badgeEl) {
     badgeEl.textContent = meta.badge || '';
     badgeEl.classList.toggle('hidden', !meta.badge);
@@ -928,6 +983,12 @@ function openFxTunePanel(fxId) {
     activeFxTuneId = FX_META[fxId] ? fxId : null;
   }
   syncAdvancedPanelHeader();
+  if (activeFxTuneId) {
+    const panel = getFxDetailEditorPanel();
+    if (panel && typeof panel.scrollIntoView === 'function') {
+      try { panel.scrollIntoView({ block: 'nearest', behavior: 'auto' }); } catch (_) {}
+    }
+  }
 }
 
 function updateFxCardVisual(fxId, fxState) {
@@ -939,6 +1000,10 @@ function updateFxCardVisual(fxId, fxState) {
   setSwitchState(document.getElementById(meta.toggleId), enabled);
   const valEl = document.getElementById(meta.valId);
   if (valEl) valEl.textContent = enabled ? meta.getReadout(st) : 'Off';
+  const sumEl = meta.sumId ? document.getElementById(meta.sumId) : null;
+  if (sumEl && typeof meta.getSummary === 'function') {
+    sumEl.textContent = meta.getSummary(st);
+  }
   const card = document.querySelector(`.fx-card[data-fx-id="${fxId}"]`);
   if (card) {
     card.classList.toggle('is-enabled', enabled);
@@ -958,12 +1023,20 @@ function getClassicFxActiveCount() {
   return count;
 }
 
-function syncAudioFxUiState() {
-  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+function syncClassicFxSummary() {
+  if (typeof document === 'undefined') return;
+  const classicCount = getClassicFxActiveCount();
+  const classicSummary = document.getElementById('fx-classic-summary');
+  if (classicSummary) {
+    classicSummary.textContent = classicCount > 0 ? `${classicCount} Active` : 'Off';
+    classicSummary.classList.toggle('is-active', classicCount > 0);
+  }
+}
 
-  // ReplayGain
+function syncReplayGainUi() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
   const rg = getAudioFxGlobal('EclipseReplayGain');
-  const rgMode = (rg && typeof rg.getMode === 'function' ? rg.getMode() : 'off') || 'off';
+  const rgMode = (rg && typeof rg.getMode === 'function' ? rg.getMode() : 'track') || 'track';
   const rgNames = { off: 'Off', track: 'Track', album: 'Album', 'track-fallback': 'Fallback' };
   const rgLabel = document.getElementById('val-replaygain-mode');
   if (rgLabel) rgLabel.textContent = rgNames[rgMode] || rgMode;
@@ -977,24 +1050,43 @@ function syncAudioFxUiState() {
       rgGainEl.textContent = 'Bypassed';
     } else if (last && Number.isFinite(last.gainDb)) {
       const sign = last.gainDb > 0 ? '+' : '';
-      const src = last.source ? ` (${last.source})` : '';
+      const src = last.source ? ` (${last.source.replace(/^replaygain_/, '')})` : '';
       rgGainEl.textContent = `${sign}${last.gainDb.toFixed(1)} dB${src}`;
     } else {
-      rgGainEl.textContent = 'No gain tag';
+      rgGainEl.textContent = 'No loudness tag';
     }
   }
+}
+
+function syncSkipSilenceUiState() {
+  if (typeof document === 'undefined') return;
+  let on = false;
+  try {
+    const raw = localStorage.getItem('eclipse_skip_silence_enabled');
+    on = raw === '1' || raw === 'true';
+  } catch (_) {}
+  setSwitchState(document.getElementById('toggle-skip-silence'), on);
+  setSwitchState(document.getElementById('btn-skip-silence'), on);
+}
+
+function syncAudioFxOnly() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+
+  syncReplayGainUi();
+  syncSkipSilenceUiState();
 
   let activeCount = 0;
 
   // Crossfeed
   const cf = getAudioFxGlobal('EclipseCrossfeed');
-  const cfState = cf && typeof cf.getState === 'function' ? cf.getState() : { enabled: false, level: 0.25, preset: 'light' };
+  const cfState = cf && typeof cf.getState === 'function' ? cf.getState() : { enabled: false, level: 0.45, preset: 'medium', cutoffHz: 700 };
   if (cfState.enabled) activeCount++;
   updateFxCardVisual('crossfeed', cfState);
+  const derivedCfPreset = deriveCrossfeedPreset(cfState.level ?? 0.45);
   document.querySelectorAll('#crossfeed-preset-group [data-cf-preset]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.cfPreset === (cfState.preset || 'light'));
+    btn.classList.toggle('active', Boolean(derivedCfPreset && btn.dataset.cfPreset === derivedCfPreset));
   });
-  const cfPct = Math.round(clampFx(cfState.level ?? 0.25, 0, 1, 0.25) * 100);
+  const cfPct = Math.round(clampFx(cfState.level ?? 0.45, 0, 1, 0.45) * 100);
   setFxSliderValue('slider-crossfeed-level', cfPct, 'val-crossfeed-level', `${cfPct}%`);
 
   // Tube Warmth
@@ -1029,7 +1121,7 @@ function syncAudioFxUiState() {
   const compAttackMs = Math.round(compSecondsToMs(compState.attack, 10));
   const compReleaseMs = Math.round(compSecondsToMs(compState.release, 150));
   const compKnee = Math.round(clampFx(compState.knee ?? 6, 0, 40, 6));
-  const compMakeup = clampFx(compState.makeupGainDb ?? 0, -12, 12, 0);
+  const compMakeup = clampFx(compState.makeupGainDb ?? 0, -24, 24, 0);
   setFxSliderValue('slider-comp-threshold', compThresh, 'val-comp-threshold', `${compThresh} dB`);
   setFxSliderValue('slider-comp-ratio', compRatio, 'val-comp-ratio', `${Number(compRatio.toFixed(1))}:1`);
   setFxSliderValue('slider-comp-attack', compAttackMs, 'val-comp-attack', `${compAttackMs} ms`);
@@ -1051,30 +1143,26 @@ function syncAudioFxUiState() {
 
   // Play/Pause Fade
   const fade = getAudioFxGlobal('EclipsePlayPauseFade');
-  const fadeState = fade && typeof fade.getState === 'function' ? fade.getState() : { enabled: false, durationMs: 150 };
+  const fadeState = fade && typeof fade.getState === 'function' ? fade.getState() : { enabled: false, durationMs: 120 };
   if (fadeState.enabled) activeCount++;
   updateFxCardVisual('play-pause-fade', fadeState);
-  const fadeMs = Math.round(clampFx(fadeState.durationMs ?? 150, 50, 1000, 150));
+  const fadeMs = Math.round(clampFx(fadeState.durationMs ?? 120, 0, 2000, 120));
   setFxSliderValue('slider-fade-duration', fadeMs, 'val-fade-duration', `${fadeMs} ms`);
 
-  // Section summary & auto-expand when any FX active
+  // Level 1 active pill (strictly State A enabled count; never overrides user collapse)
   const summaryEl = document.getElementById('fx-active-summary');
   if (summaryEl) {
-    summaryEl.textContent = activeCount > 0 ? `${activeCount} active` : 'Off';
+    summaryEl.textContent = `${activeCount} Active`;
     summaryEl.classList.toggle('is-active', activeCount > 0);
   }
-  if (activeCount > 0) setSectionExpanded('fx-section-toggle', 'fx-section-body', true);
 
-  // Classic Send FX summary & auto-expand when any send > 0
-  const classicCount = getClassicFxActiveCount();
-  const classicSummary = document.getElementById('fx-classic-summary');
-  if (classicSummary) {
-    classicSummary.textContent = classicCount > 0 ? `${classicCount} active` : 'Off';
-    classicSummary.classList.toggle('is-active', classicCount > 0);
-  }
-  if (classicCount > 0) setSectionExpanded('fx-classic-toggle', 'fx-classic-body', true);
-
+  // Classic Send FX summary (never overrides user collapse)
+  syncClassicFxSummary();
   syncAdvancedPanelHeader();
+}
+
+function syncAudioFxUiState() {
+  syncAudioFxOnly();
   syncPeqUi();
 }
 
@@ -1443,7 +1531,32 @@ function renderPeqCurve(st) {
     bandPath.setAttribute('d', '');
   }
 
-  // Nodes
+  // Nodes: update in-place during pointer drag so capture/listeners never detach
+  if (peqIsDraggingNode && nodesG.children && nodesG.children.length === st.bands.length) {
+    st.bands.forEach((b, idx) => {
+      const isPass = b.type === 'HP' || b.type === 'LP';
+      const cx = freqToX(b.frequency);
+      const cy = dbToY(isPass ? 0 : b.gain, axisMax);
+      const g = nodesG.children[idx];
+      if (!g) return;
+      g.setAttribute('class', `peq-node${b.id === peqSelectedBandId ? ' is-selected' : ''}${b.enabled === false ? ' is-disabled' : ''}`);
+      g.setAttribute('data-band-id', b.id);
+      const circle = g.querySelector ? g.querySelector('circle') : g.children[0];
+      const text = g.querySelector ? g.querySelector('text') : g.children[1];
+      if (circle) {
+        circle.setAttribute('cx', cx.toFixed(1));
+        circle.setAttribute('cy', cy.toFixed(1));
+        circle.setAttribute('r', b.id === peqSelectedBandId ? '8' : '6.5');
+      }
+      if (text) {
+        text.setAttribute('x', cx.toFixed(1));
+        text.setAttribute('y', cy.toFixed(1));
+        text.textContent = String(idx + 1);
+      }
+    });
+    return;
+  }
+
   nodesG.innerHTML = '';
   st.bands.forEach((b, idx) => {
     const isPass = b.type === 'HP' || b.type === 'LP';
@@ -1471,7 +1584,8 @@ function renderPeqCurve(st) {
       if (typeof g.setPointerCapture === 'function') {
         try { g.setPointerCapture(e.pointerId); } catch (_) {}
       }
-      syncPeqUi();
+      syncPeqEditorFields(readPeqState());
+      renderPeqCurve(readPeqState());
 
       const onMove = (ev) => {
         if (!peqIsDraggingNode) return;
@@ -1479,7 +1593,9 @@ function renderPeqCurve(st) {
         const nextFreq = xToFreq(pt.x);
         const nextGain = isPass ? 0 : yToDb(pt.y, peqAxisMaxDb);
         updatePeqBandState(b.id, { frequency: nextFreq, gain: nextGain });
-        syncPeqUi();
+        const curState = readPeqState();
+        syncPeqEditorFields(curState);
+        renderPeqCurve(curState);
       };
       const onUp = (ev) => {
         peqIsDraggingNode = false;
@@ -1628,6 +1744,45 @@ function setAutoEqStatus(message, kind = '') {
   else if (kind === 'ok') elStatus.classList.add('is-ok');
 }
 
+function syncPeqEditorFields(st) {
+  if (typeof document === 'undefined') return;
+  const editor = document.getElementById('peq-band-editor');
+  const selIdx = st.bands.findIndex((b) => b.id === peqSelectedBandId);
+  const selBand = selIdx !== -1 ? st.bands[selIdx] : null;
+  if (editor) {
+    editor.classList.toggle('hidden', !selBand);
+    if (selBand) {
+      const isPass = selBand.type === 'HP' || selBand.type === 'LP';
+      const lbl = document.getElementById('peq-editor-label');
+      if (lbl) lbl.textContent = `Band ${selIdx + 1}`;
+      const typeSel = document.getElementById('peq-band-type');
+      if (typeSel) typeSel.value = normalizePeqBandType(selBand.type);
+      const toggleBtn = document.getElementById('btn-peq-band-toggle');
+      if (toggleBtn) {
+        const isOn = selBand.enabled !== false;
+        toggleBtn.textContent = isOn ? 'On' : 'Off';
+        toggleBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+        toggleBtn.classList.toggle('active', isOn);
+      }
+      setFxSliderValue('slider-peq-band-freq', freqToSlider(selBand.frequency), 'val-peq-band-freq', formatFreqFull(selBand.frequency));
+      setFxSliderValue('slider-peq-band-gain', isPass ? 0 : selBand.gain, 'val-peq-band-gain', isPass ? 'N/A' : `${selBand.gain > 0 ? '+' : ''}${selBand.gain.toFixed(1)} dB`);
+      const gainSlider = document.getElementById('slider-peq-band-gain');
+      if (gainSlider) gainSlider.disabled = isPass;
+      setFxSliderValue('slider-peq-band-q', selBand.q, 'val-peq-band-q', Number(selBand.q).toFixed(2));
+    }
+  }
+  const chipsRow = document.getElementById('peq-band-chips');
+  if (chipsRow && chipsRow.children) {
+    st.bands.forEach((b, idx) => {
+      const chip = chipsRow.children[idx];
+      if (!chip) return;
+      chip.className = `peq-chip${b.id === peqSelectedBandId ? ' is-selected' : ''}${b.enabled === false ? ' is-disabled' : ''}`;
+      const gText = (b.type === 'HP' || b.type === 'LP') ? (PEQ_TYPE_LABELS[b.type] || b.type) : `${b.gain > 0 ? '+' : ''}${b.gain.toFixed(1)}`;
+      chip.textContent = `${idx + 1}: ${formatFreqLabel(b.frequency)} · ${gText}`;
+    });
+  }
+}
+
 function syncPeqUi() {
   if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
   const st = readPeqState();
@@ -1666,31 +1821,7 @@ function syncPeqUi() {
   }
 
   // Inline Band Editor
-  const editor = document.getElementById('peq-band-editor');
-  const selIdx = st.bands.findIndex((b) => b.id === peqSelectedBandId);
-  const selBand = selIdx !== -1 ? st.bands[selIdx] : null;
-  if (editor) {
-    editor.classList.toggle('hidden', !selBand);
-    if (selBand) {
-      const isPass = selBand.type === 'HP' || selBand.type === 'LP';
-      const lbl = document.getElementById('peq-editor-label');
-      if (lbl) lbl.textContent = `Band ${selIdx + 1}`;
-      const typeSel = document.getElementById('peq-band-type');
-      if (typeSel) typeSel.value = normalizePeqBandType(selBand.type);
-      const toggleBtn = document.getElementById('btn-peq-band-toggle');
-      if (toggleBtn) {
-        const isOn = selBand.enabled !== false;
-        toggleBtn.textContent = isOn ? 'On' : 'Off';
-        toggleBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
-        toggleBtn.classList.toggle('active', isOn);
-      }
-      setFxSliderValue('slider-peq-band-freq', freqToSlider(selBand.frequency), 'val-peq-band-freq', formatFreqFull(selBand.frequency));
-      setFxSliderValue('slider-peq-band-gain', isPass ? 0 : selBand.gain, 'val-peq-band-gain', isPass ? 'N/A' : `${selBand.gain > 0 ? '+' : ''}${selBand.gain.toFixed(1)} dB`);
-      const gainSlider = document.getElementById('slider-peq-band-gain');
-      if (gainSlider) gainSlider.disabled = isPass;
-      setFxSliderValue('slider-peq-band-q', selBand.q, 'val-peq-band-q', Number(selBand.q).toFixed(2));
-    }
-  }
+  syncPeqEditorFields(st);
 
   renderPeqCurve(st);
   if (peqViewMode === 'sliders') renderPeqSlidersView(st);
@@ -1699,7 +1830,11 @@ function syncPeqUi() {
 
 function resetAudioFxControls() {
   const rg = getAudioFxGlobal('EclipseReplayGain');
-  if (rg && typeof rg.setMode === 'function') rg.setMode('off');
+  if (rg && typeof rg.setMode === 'function') rg.setMode('track');
+  try { localStorage.setItem('eclipse_skip_silence_enabled', '0'); } catch (_) {}
+  if (typeof window !== 'undefined' && window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.setEnabled === 'function') {
+    window._eclipseSkipSilenceDetector.setEnabled(false);
+  }
   const cf = getAudioFxGlobal('EclipseCrossfeed');
   if (cf && typeof cf.reset === 'function') cf.reset();
   else if (cf && typeof cf.setEnabled === 'function') cf.setEnabled(false);
@@ -1738,7 +1873,7 @@ function wireFxCardDrag(card) {
   let startX = 0;
 
   card.addEventListener('pointerdown', (e) => {
-    if (e.target && typeof e.target.closest === 'function' && (e.target.closest('.fx-switch') || e.target.closest('.fx-tune-btn'))) return;
+    if (e.target && typeof e.target.closest === 'function' && (e.target.closest('.fx-switch') || e.target.closest('.fx-tune-btn') || e.target.closest('.fx-adjust-btn'))) return;
     if (!card.classList.contains('is-enabled')) return;
     dragging = true;
     moved = false;
@@ -1754,7 +1889,7 @@ function wireFxCardDrag(card) {
       const ctrl = getAudioFxGlobal(meta.global);
       ensureFxAudioReady();
       meta.applyDrag(ctrl, ratio);
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     };
 
     const onMove = (ev) => {
@@ -1817,7 +1952,7 @@ function initAudioFxControls() {
         const ctrl = getAudioFxGlobal(meta.global);
         const next = !toggleBtn.classList.contains('active');
         if (ctrl && typeof ctrl.setEnabled === 'function') ctrl.setEnabled(next);
-        syncAudioFxUiState();
+        syncAudioFxOnly();
       });
     }
   });
@@ -1829,7 +1964,23 @@ function initAudioFxControls() {
   });
   document.querySelectorAll('.fx-card').forEach(wireFxCardDrag);
 
-  // Shared Advanced Panel buttons
+  // Skip Silence toggle inside Audio FX Playback & Dynamics block
+  const skipSilenceFxToggle = document.getElementById('toggle-skip-silence');
+  if (skipSilenceFxToggle) {
+    skipSilenceFxToggle.addEventListener('click', () => {
+      const next = !skipSilenceFxToggle.classList.contains('active');
+      try { localStorage.setItem('eclipse_skip_silence_enabled', next ? '1' : '0'); } catch (_) {}
+      if (typeof window !== 'undefined' && window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.setEnabled === 'function') {
+        window._eclipseSkipSilenceDetector.setEnabled(next);
+      }
+      syncSkipSilenceUiState();
+      if (typeof showToast === 'function') {
+        showToast(next ? 'Skip silences enabled' : 'Skip silences disabled', 'info');
+      }
+    });
+  }
+
+  // Shared Detail Editor buttons
   const advBypass = document.getElementById('fx-adv-bypass');
   if (advBypass) {
     advBypass.addEventListener('click', () => {
@@ -1838,7 +1989,7 @@ function initAudioFxControls() {
       const ctrl = getAudioFxGlobal(FX_META[activeFxTuneId].global);
       const curEnabled = Boolean(ctrl && (typeof ctrl.getState === 'function' ? ctrl.getState().enabled : (typeof ctrl.isEnabled === 'function' && ctrl.isEnabled())));
       if (ctrl && typeof ctrl.setEnabled === 'function') ctrl.setEnabled(!curEnabled);
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
   const advReset = document.getElementById('fx-adv-reset');
@@ -1847,7 +1998,7 @@ function initAudioFxControls() {
       if (!activeFxTuneId || !FX_META[activeFxTuneId]) return;
       const ctrl = getAudioFxGlobal(FX_META[activeFxTuneId].global);
       if (ctrl && typeof ctrl.reset === 'function') ctrl.reset();
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
   const advClose = document.getElementById('fx-adv-close');
@@ -1865,9 +2016,17 @@ function initAudioFxControls() {
       const rg = getAudioFxGlobal('EclipseReplayGain');
       const track = (typeof window !== 'undefined' && window._eclipseCurrentTrack) || null;
       if (rg && typeof rg.setMode === 'function') rg.setMode(btn.dataset.rgMode, track);
-      syncAudioFxUiState();
+      syncReplayGainUi();
     });
   });
+
+  // Live ReplayGain readout refresh on track change
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window._eclipseFxTrackListenerBound) {
+    window._eclipseFxTrackListenerBound = true;
+    window.addEventListener('eclipse:track', () => {
+      setTimeout(() => syncReplayGainUi(), 0);
+    });
+  }
 
   // Crossfeed
   document.querySelectorAll('#crossfeed-preset-group [data-cf-preset]').forEach((btn) => {
@@ -1876,17 +2035,17 @@ function initAudioFxControls() {
       const cf = getAudioFxGlobal('EclipseCrossfeed');
       if (cf && typeof cf.setPreset === 'function') cf.setPreset(btn.dataset.cfPreset);
       else if (cf && typeof cf.setLevel === 'function') cf.setLevel(btn.dataset.cfPreset);
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   });
   const cfSlider = document.getElementById('slider-crossfeed-level');
   if (cfSlider) {
     cfSlider.addEventListener('input', () => {
       ensureFxAudioReady();
-      const level = clampFx(Number(cfSlider.value) / 100, 0, 1, 0.25);
+      const level = clampFx(Number(cfSlider.value) / 100, 0, 1, 0.45);
       const cf = getAudioFxGlobal('EclipseCrossfeed');
       if (cf && typeof cf.setLevel === 'function') cf.setLevel(level);
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
 
@@ -1899,7 +2058,7 @@ function initAudioFxControls() {
       const tw = getAudioFxGlobal('EclipseTubeWarmth');
       if (tw && typeof tw.setDrive === 'function') tw.setDrive(drive);
       else if (tw && typeof tw.setParams === 'function') tw.setParams({ drive });
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
   const twMix = document.getElementById('slider-tube-mix');
@@ -1910,7 +2069,7 @@ function initAudioFxControls() {
       const tw = getAudioFxGlobal('EclipseTubeWarmth');
       if (tw && typeof tw.setMix === 'function') tw.setMix(mix);
       else if (tw && typeof tw.setParams === 'function') tw.setParams({ mix });
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
 
@@ -1923,7 +2082,7 @@ function initAudioFxControls() {
       const be = getAudioFxGlobal('EclipseBassEnhancer');
       if (be && typeof be.setAmount === 'function') be.setAmount(amount);
       else if (be && typeof be.setParams === 'function') be.setParams({ amount });
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
   const beFreq = document.getElementById('slider-bass-freq');
@@ -1934,7 +2093,7 @@ function initAudioFxControls() {
       const be = getAudioFxGlobal('EclipseBassEnhancer');
       if (be && typeof be.setFreq === 'function') be.setFreq(freq);
       else if (be && typeof be.setParams === 'function') be.setParams({ freq });
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
 
@@ -1951,15 +2110,15 @@ function initAudioFxControls() {
         const keyMap = { setThreshold: 'threshold', setRatio: 'ratio', setAttack: 'attack', setRelease: 'release', setKnee: 'knee', setMakeupGain: 'makeupGainDb' };
         comp.setParams({ [keyMap[setter]]: val });
       }
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   };
   wireCompSlider('slider-comp-threshold', 'setThreshold', (v) => clampFx(v, -60, 0, -18));
   wireCompSlider('slider-comp-ratio', 'setRatio', (v) => clampFx(v, 1, 20, 4));
-  wireCompSlider('slider-comp-attack', 'setAttack', (v) => clampFx(v, 1, 200, 10) / 1000);
-  wireCompSlider('slider-comp-release', 'setRelease', (v) => clampFx(v, 20, 1000, 150) / 1000);
+  wireCompSlider('slider-comp-attack', 'setAttack', (v) => clampFx(v, 1, 1000, 10) / 1000);
+  wireCompSlider('slider-comp-release', 'setRelease', (v) => clampFx(v, 10, 1000, 150) / 1000);
   wireCompSlider('slider-comp-knee', 'setKnee', (v) => clampFx(v, 0, 40, 6));
-  wireCompSlider('slider-comp-makeup', 'setMakeupGain', (v) => clampFx(v, -12, 12, 0));
+  wireCompSlider('slider-comp-makeup', 'setMakeupGain', (v) => clampFx(v, -24, 24, 0));
 
   // Center Vocal Reduction
   const cvStrength = document.getElementById('slider-vocal-strength');
@@ -1970,7 +2129,7 @@ function initAudioFxControls() {
       const cv = getAudioFxGlobal('EclipseCenterVocal');
       if (cv && typeof cv.setStrength === 'function') cv.setStrength(strength);
       else if (cv && typeof cv.setParams === 'function') cv.setParams({ strength });
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
   const cvLow = document.getElementById('slider-vocal-low');
@@ -1980,7 +2139,7 @@ function initAudioFxControls() {
       const lowHz = clampFx(Number(cvLow.value), 80, 300, 160);
       const cv = getAudioFxGlobal('EclipseCenterVocal');
       if (cv && typeof cv.setParams === 'function') cv.setParams({ lowHz });
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
   const cvHigh = document.getElementById('slider-vocal-high');
@@ -1990,7 +2149,7 @@ function initAudioFxControls() {
       const highHz = clampFx(Number(cvHigh.value), 3000, 10000, 6500);
       const cv = getAudioFxGlobal('EclipseCenterVocal');
       if (cv && typeof cv.setParams === 'function') cv.setParams({ highHz });
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
 
@@ -1998,11 +2157,11 @@ function initAudioFxControls() {
   const fadeSlider = document.getElementById('slider-fade-duration');
   if (fadeSlider) {
     fadeSlider.addEventListener('input', () => {
-      const durationMs = clampFx(Number(fadeSlider.value), 50, 1000, 150);
+      const durationMs = clampFx(Number(fadeSlider.value), 0, 2000, 120);
       const fade = getAudioFxGlobal('EclipsePlayPauseFade');
       if (fade && typeof fade.setDurationMs === 'function') fade.setDurationMs(durationMs);
       else if (fade && typeof fade.setDuration === 'function') fade.setDuration(durationMs);
-      syncAudioFxUiState();
+      syncAudioFxOnly();
     });
   }
 
@@ -2256,15 +2415,27 @@ function initAudioFxControls() {
     });
   }
 
-  // Only bind reset listener if app.js hasn't already claimed it
-  const resetAllBtn = document.getElementById('btn-reset-audio');
-  if (resetAllBtn && resetAllBtn.dataset.fxResetBound !== 'true') {
-    resetAllBtn.dataset.fxResetBound = 'true';
-    resetAllBtn.addEventListener('click', resetAudioFxControls);
+  // Expose Audio FX hooks for app.js master reset, drawer lifecycle, and live summaries
+  if (typeof window !== 'undefined') {
+    window.resetAudioFxControls = resetAudioFxControls;
+    window.syncAudioFxUiState = syncAudioFxUiState;
+    window.syncSkipSilenceUiState = syncSkipSilenceUiState;
+    window.syncClassicFxSummary = syncClassicFxSummary;
+    window.stopCompMeterLoop = stopCompMeterLoop;
+    window.ensureCompMeterLoop = ensureCompMeterLoop;
   }
 
   renderAutoEqProfiles('');
   syncAudioFxUiState();
+}
+
+if (typeof window !== 'undefined') {
+  window.resetAudioFxControls = resetAudioFxControls;
+  window.syncAudioFxUiState = syncAudioFxUiState;
+  window.syncSkipSilenceUiState = syncSkipSilenceUiState;
+  window.syncClassicFxSummary = syncClassicFxSummary;
+  window.stopCompMeterLoop = stopCompMeterLoop;
+  window.ensureCompMeterLoop = ensureCompMeterLoop;
 }
 
 if (typeof document !== 'undefined') {

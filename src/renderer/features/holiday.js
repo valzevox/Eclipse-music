@@ -502,7 +502,7 @@
   function openThemeSettings() {
     const settingsBtn = document.querySelector('[data-nav="settings"], #nav-settings, #btn-settings');
     if (settingsBtn && typeof settingsBtn.click === 'function') settingsBtn.click();
-    const themeTab = document.querySelector('.settings-nav-item[data-cat="theme"], [data-settings-cat="theme"]');
+    const themeTab = document.querySelector('.settings-nav-btn[data-cat="theme"], [data-settings-cat="theme"]');
     if (themeTab && typeof themeTab.click === 'function') themeTab.click();
     const card = document.getElementById('btn-holiday-theme');
     if (card && typeof card.scrollIntoView === 'function') {

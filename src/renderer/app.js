@@ -8810,34 +8810,76 @@ function bindCoverHoldZoom(wrapEl) {
   wheelTracks.forEach(tr => attachWheelStepCarousel(tr));
   if (el.presetsContainer) attachWheelStepCarousel(el.presetsContainer, '.preset-chip');
 
+  let connectedCloseTimer = null;
+  function shouldSkipDrawerAnimation() {
+    const htmlPaused = document.documentElement?.classList?.contains('eclipse-governor-paused');
+    const bodyPaused = document.body?.classList?.contains('app-paused') || document.body?.classList?.contains('hidden-window');
+    const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return Boolean(htmlPaused || bodyPaused || reduced);
+  }
+  function finalizeCloseConnected() {
+    if (!audioCard) return;
+    if (connectedCloseTimer) { clearTimeout(connectedCloseTimer); connectedCloseTimer = null; }
+    audioCard.classList.remove('connected-editor', 'connected-closing');
+    audioCard.style.transform = '';
+    audioCard.setAttribute('aria-hidden', 'true');
+    if (el.audioSettingsModal && audioCard.parentElement !== el.audioSettingsModal) {
+      el.audioSettingsModal.appendChild(audioCard);
+    }
+  }
   function closeConnected() {
     if (!audioCard?.classList.contains('connected-editor')) return;
+    if (typeof window.stopCompMeterLoop === 'function') window.stopCompMeterLoop();
+    if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'false');
+    audioCard.setAttribute('aria-hidden', 'true');
+    if (shouldSkipDrawerAnimation()) {
+      finalizeCloseConnected();
+      return;
+    }
     audioCard.classList.add('connected-closing');
-    setTimeout(() => {
-      audioCard.classList.remove('connected-editor', 'connected-closing');
-      audioCard.style.transform = '';
-      if (el.audioSettingsModal) el.audioSettingsModal.appendChild(audioCard);
-    }, 200);
+    if (connectedCloseTimer) clearTimeout(connectedCloseTimer);
+    connectedCloseTimer = setTimeout(() => {
+      finalizeCloseConnected();
+    }, 180);
   }
   function toggleConnectedAudio(open) {
     const playbar = document.getElementById('playbar');
     if (!getAdv('connected_audio', true)) {
+      if (connectedCloseTimer) { clearTimeout(connectedCloseTimer); connectedCloseTimer = null; }
       if (audioCard && el.audioSettingsModal && audioCard.parentElement !== el.audioSettingsModal) {
         audioCard.classList.remove('connected-editor', 'connected-closing');
         audioCard.style.transform = '';
         el.audioSettingsModal.appendChild(audioCard);
       }
-      if (open !== false && el.audioSettingsModal) openModal(el.audioSettingsModal);
+      if (open === false) {
+        if (typeof window.stopCompMeterLoop === 'function') window.stopCompMeterLoop();
+        if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'false');
+        if (audioCard) audioCard.setAttribute('aria-hidden', 'true');
+        if (el.audioSettingsModal) closeModal(el.audioSettingsModal);
+        return;
+      }
+      if (el.audioSettingsModal) {
+        openModal(el.audioSettingsModal);
+        if (audioCard) audioCard.setAttribute('aria-hidden', 'false');
+        if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'true');
+        if (typeof window.syncAudioFxUiState === 'function') window.syncAudioFxUiState();
+        if (typeof window.ensureCompMeterLoop === 'function') window.ensureCompMeterLoop();
+      }
       return;
     }
     const isOpen = audioCard?.classList.contains('connected-editor');
     if (open === false || (open === undefined && isOpen)) {
       closeConnected();
     } else if (audioCard && playbar) {
+      if (connectedCloseTimer) { clearTimeout(connectedCloseTimer); connectedCloseTimer = null; }
       audioCard.classList.remove('connected-closing');
       audioCard.classList.add('connected-editor');
       audioCard.style.transform = '';
+      audioCard.setAttribute('aria-hidden', 'false');
+      if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'true');
       playbar.parentNode.insertBefore(audioCard, playbar);
+      if (typeof window.syncAudioFxUiState === 'function') window.syncAudioFxUiState();
+      if (typeof window.ensureCompMeterLoop === 'function') window.ensureCompMeterLoop();
     }
   }
 
@@ -8854,7 +8896,12 @@ function bindCoverHoldZoom(wrapEl) {
   if (el.btnCloseSettings) {
     el.btnCloseSettings.addEventListener('click', () => {
       if (audioCard?.classList.contains('connected-editor')) toggleConnectedAudio(false);
-      else if (el.audioSettingsModal) closeModal(el.audioSettingsModal);
+      else if (el.audioSettingsModal) {
+        if (typeof window.stopCompMeterLoop === 'function') window.stopCompMeterLoop();
+        if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'false');
+        if (audioCard) audioCard.setAttribute('aria-hidden', 'true');
+        closeModal(el.audioSettingsModal);
+      }
     });
   }
 
@@ -8872,7 +8919,12 @@ function bindCoverHoldZoom(wrapEl) {
 
   if (el.audioSettingsModal) {
     el.audioSettingsModal.addEventListener('click', (e) => {
-      if (e.target === el.audioSettingsModal) closeModal(el.audioSettingsModal);
+      if (e.target === el.audioSettingsModal) {
+        if (typeof window.stopCompMeterLoop === 'function') window.stopCompMeterLoop();
+        if (el.btnOpenSettings) el.btnOpenSettings.setAttribute('aria-expanded', 'false');
+        if (audioCard) audioCard.setAttribute('aria-hidden', 'true');
+        closeModal(el.audioSettingsModal);
+      }
     });
   }
 
@@ -9034,6 +9086,7 @@ function bindCoverHoldZoom(wrapEl) {
       state.activePresetId = null;
       applyAudioSettings();
       renderPresets();
+      if (typeof window.syncClassicFxSummary === 'function') window.syncClassicFxSummary();
     });
   }
 
@@ -9046,6 +9099,7 @@ function bindCoverHoldZoom(wrapEl) {
       state.activePresetId = null;
       applyAudioSettings();
       renderPresets();
+      if (typeof window.syncClassicFxSummary === 'function') window.syncClassicFxSummary();
     });
   }
 
@@ -9070,6 +9124,7 @@ function bindCoverHoldZoom(wrapEl) {
       state.activePresetId = null;
       applyAudioSettings();
       renderPresets();
+      if (typeof window.syncClassicFxSummary === 'function') window.syncClassicFxSummary();
     });
   }
 
@@ -11262,8 +11317,8 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   const btnResetAudio = el.btnResetAudio || document.getElementById('btn-reset-audio');
-  if (btnResetAudio && btnResetAudio.dataset.fxResetBound !== 'true') {
-    btnResetAudio.dataset.fxResetBound = 'true';
+  if (btnResetAudio && btnResetAudio.dataset.masterResetBound !== 'true') {
+    btnResetAudio.dataset.masterResetBound = 'true';
     btnResetAudio.addEventListener('click', () => {
       state.activePresetId = 'p_default';
       state.audioSettings = { speed: 1.0, speedPitch: 1.0, pitch: 0, reverb: 0, distortion: 0, volume: 1.0, echo: 0, eq: { low: 0, mid: 0, high: 0 }, eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
@@ -11279,17 +11334,34 @@ function bindCoverHoldZoom(wrapEl) {
       if (audioEngine && typeof audioEngine.setNormalizeGainDb === 'function') {
         audioEngine.setNormalizeGainDb(0);
       }
-      document.querySelectorAll('#audio-settings-modal .effect-switch-btn').forEach(btn => btn.classList.remove('active'));
 
-      if (typeof resetAudioFxControls === 'function') {
+      // Reset 8D Spatial Audio state, DSP, and UI
+      try { localStorage.removeItem('eclipse_spatial_8d'); } catch (_) {}
+      const engine = window.audioEngine || (typeof audioEngine !== 'undefined' ? audioEngine : null);
+      if (engine && typeof engine.setSpatial8d === 'function') {
+        try { engine.setSpatial8d({ enabled: false, cycleSec: 10, direction: 'cw' }); } catch (_) {}
+      }
+      if (typeof window.resetSpatial8dUi === 'function') window.resetSpatial8dUi();
+
+      document.querySelectorAll('#audio-settings-modal .effect-switch-btn, .audio-menu-card .effect-switch-btn, .audio-menu-card .fx-switch').forEach(btn => {
+        btn.classList.remove('active');
+        btn.setAttribute('aria-pressed', 'false');
+        if (btn.getAttribute('role') === 'switch') btn.setAttribute('aria-checked', 'false');
+      });
+
+      if (typeof window.resetAudioFxControls === 'function') {
+        window.resetAudioFxControls();
+      } else if (typeof resetAudioFxControls === 'function') {
         resetAudioFxControls();
       } else if (window.EclipseCenterVocal && typeof window.EclipseCenterVocal.reset === 'function') {
         window.EclipseCenterVocal.reset();
       }
 
       syncSettingsSlidersToState();
+      if (typeof window.syncClassicFxSummary === 'function') window.syncClassicFxSummary();
+      if (typeof window.syncSkipSilenceUiState === 'function') window.syncSkipSilenceUiState();
 
-      document.querySelectorAll('#audio-settings-modal input[type="range"]').forEach(input => {
+      document.querySelectorAll('.audio-menu-card input[type="range"], #audio-settings-modal input[type="range"]').forEach(input => {
         const wrap = input.closest('.sl');
         if (wrap) {
           const min = input.min === '' ? 0 : parseFloat(input.min);
@@ -11374,6 +11446,10 @@ function bindCoverHoldZoom(wrapEl) {
       });
     });
 
+    window.resetSpatial8dUi = () => {
+      cfg = { enabled: false, cycleSec: 10, direction: 'cw' };
+      applySpatial8d(false);
+    };
     applySpatial8d(false);
   })();
 
@@ -11828,6 +11904,14 @@ function bindCoverHoldZoom(wrapEl) {
 
     if ((e.code === 'KeyK' && (e.ctrlKey || e.metaKey)) || (!inInput && (e.code === 'Slash' || e.key === '/'))) {
       e.preventDefault();
+      const isSlash = !(e.code === 'KeyK' && (e.ctrlKey || e.metaKey));
+      const settingsView = document.getElementById('view-settings');
+      const settingsSearch = document.getElementById('settings-search-input');
+      if (isSlash && settingsView && settingsView.classList.contains('active') && settingsSearch) {
+        settingsSearch.focus();
+        settingsSearch.select();
+        return;
+      }
       if (el.searchInput) {
         el.searchInput.focus();
         el.searchInput.select();
@@ -12050,16 +12134,20 @@ function bindCoverHoldZoom(wrapEl) {
     const rawSkipInit = localStorage.getItem('eclipse_skip_silence_enabled');
     const on = rawSkipInit === '1' || rawSkipInit === 'true';
     btnSkipSilence.classList.toggle('active', on);
+    btnSkipSilence.setAttribute('aria-pressed', on ? 'true' : 'false');
     if (window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.setEnabled === 'function') {
       window._eclipseSkipSilenceDetector.setEnabled(on);
     }
+    if (typeof window.syncSkipSilenceUiState === 'function') window.syncSkipSilenceUiState();
     btnSkipSilence.addEventListener('click', () => {
       const next = !btnSkipSilence.classList.contains('active');
       btnSkipSilence.classList.toggle('active', next);
+      btnSkipSilence.setAttribute('aria-pressed', next ? 'true' : 'false');
       localStorage.setItem('eclipse_skip_silence_enabled', next ? '1' : '0');
       if (window._eclipseSkipSilenceDetector && typeof window._eclipseSkipSilenceDetector.setEnabled === 'function') {
         window._eclipseSkipSilenceDetector.setEnabled(next);
       }
+      if (typeof window.syncSkipSilenceUiState === 'function') window.syncSkipSilenceUiState();
       showToast(next ? 'Skip silences enabled' : 'Skip silences disabled', 'info');
     });
   }
