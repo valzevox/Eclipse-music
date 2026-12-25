@@ -372,6 +372,8 @@ jobs:
           gh release view "$TAG" --json assets > /tmp/remote_assets.json
 
           VER="$VER" node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
             const path = require("path");
 
             const ver = process.env.VER;
@@ -454,7 +456,7 @@ jobs:
               }
             }
             console.log("Remote asset metadata, state, size, and digest checks passed.");
-          ' VER="$VER"
+          '
 
           rm -rf /tmp/verify-dl && mkdir -p /tmp/verify-dl
           gh release download "$TAG" --dir /tmp/verify-dl --pattern "latest.yml" --pattern "latest.json"
@@ -464,6 +466,8 @@ jobs:
 
           node scripts/verify-release-manifest.js --manifest /tmp/verify-dl/latest.yml --version "$VER"
           VER="$VER" node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
             const path = require("path");
             const manifest = JSON.parse(fs.readFileSync("/tmp/verify-dl/latest.json", "utf8"));
             if (manifest.version !== process.env.VER || !Array.isArray(manifest.files) || manifest.files.length === 0) {
@@ -484,7 +488,7 @@ jobs:
               }
             }
             console.log("Downloaded manifests and installable assets verified byte-for-byte.");
-          ' VER="$VER"
+          '
 
       - name: Publish verified GitHub Release
         if: ${{ inputs.publish_release == true }}
@@ -492,7 +496,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ inputs.version }}"
-          gh release edit "$TAG" --draft=false
+          gh release edit "$TAG" --draft=false --prerelease=false --latest
           echo "Published GitHub Release $TAG!"
 
       - name: Mark verified Draft as Pre-release
