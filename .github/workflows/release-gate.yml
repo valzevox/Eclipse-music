@@ -117,7 +117,7 @@ jobs:
       - name: Build Windows NSIS installers (x64 + ia32 + zip)
         run: npm run dist -- --win --publish never
 
-      - name: Windows NSIS silent install & --updated --force-run E2E
+      - name: Windows NSIS silent install & --updated /S E2E
         shell: pwsh
         run: |
           $ver = "${{ inputs.version }}"
@@ -196,6 +196,13 @@ jobs:
             dist/linux-provenance.json
           if-no-files-found: error
 
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-artifact
+          path: dist/extension/eclipse-connect.zip
+          if-no-files-found: error
+
   macos-build-verify:
     needs: preflight-and-ubuntu-tests
     runs-on: macos-latest
@@ -250,6 +257,8 @@ jobs:
   manifest-and-provenance-gate:
     needs: [windows-tests-and-nsis-e2e, linux-build-verify, macos-build-verify]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4
@@ -273,7 +282,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ inputs.version }}"
-          $files = Get-ChildItem dist -File | Where-Object { $_.Name -match '\.(exe|AppImage|deb|tar\.gz|dmg|zip)$' -and $_.Name -notmatch 'win-x64\.zip$' }
+          $files = Get-ChildItem dist -File | Where-Object { $_.Name -match '\.(exe|AppImage|deb|tar\.gz|dmg|zip)$' -and $_.Name -notmatch '(win-x64|eclipse-connect)\.zip$' }
           $entries = @()
           $jsonFiles = @()
           $univ = $null
@@ -416,12 +425,23 @@ jobs:
               `Eclipse-${ver}-mac-x64.dmg`,
               `Eclipse-${ver}-mac-arm64.zip`,
               `Eclipse-${ver}-mac-x64.zip`,
-              `eclipse-${ver}-linux-x64.AppImage`,
+              `eclipse-${ver}-linux-x86_64.AppImage`,
               `eclipse-${ver}-linux-x64.tar.gz`,
+              "eclipse-connect.zip",
               "latest.yml",
               "latest.json",
               "release-provenance.json"
             ];
+
+            const expectedAppImage = `eclipse-${ver}-linux-x86_64.AppImage`;
+            if (!ymlUrls.includes(expectedAppImage)) {
+              console.error("ERROR: latest.yml missing expected Linux AppImage entry:", expectedAppImage);
+              process.exit(1);
+            }
+            if (!manifest.files.some(entry => entry.url === expectedAppImage)) {
+              console.error("ERROR: latest.json missing expected Linux AppImage entry:", expectedAppImage);
+              process.exit(1);
+            }
 
             for (const name of required) {
               const a = assetsByName.get(name);
