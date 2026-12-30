@@ -19096,7 +19096,13 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
-    if (btnOpen) btnOpen.addEventListener('click', () => controller.open());
+    if (btnOpen) btnOpen.addEventListener('click', () => {
+      if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
+        window.IntegrationCenter.open('spotify');
+        return;
+      }
+      controller.open();
+    });
     if (btnClose) btnClose.addEventListener('click', () => controller.close());
     if (chkConsent) chkConsent.addEventListener('change', () => controller.applyState(controller.state));
     if (tabBridge) tabBridge.addEventListener('click', () => controller.switchTab('bridge'));

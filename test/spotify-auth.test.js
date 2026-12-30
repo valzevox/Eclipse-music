@@ -68,10 +68,12 @@ test('server.js removes duplicate PKCE store and private scraping paths, and iso
 test('ExternalPkceAuth enforces minimum scopes, strips playback scopes, and blocks callback replay', async () => {
   const {
     ExternalPkceAuth,
-    DEFAULT_SCOPES
+    DEFAULT_SCOPES,
+    LIBRARY_SCOPES
   } = require('../src/main/browser-login/external-pkce-auth');
 
-  assert.deepStrictEqual(DEFAULT_SCOPES, ['user-read-private', 'user-read-email']);
+  assert.deepStrictEqual(DEFAULT_SCOPES, ['user-read-private']);
+  assert.deepStrictEqual(LIBRARY_SCOPES, ['user-library-read', 'playlist-read-private']);
 
   const auth = new ExternalPkceAuth({
     clientId: 'a'.repeat(32),
@@ -111,14 +113,14 @@ test('ExternalPkceAuth enforces minimum scopes, strips playback scopes, and bloc
   assert.ok(replayStatus === 409 || replayStatus === 'closed' || replayStatus === null);
 });
 
-test('ExternalSessionVault migrates v1 records to v2 atomically without accessToken', () => {
+test('ExternalSessionVault migrates v1 and v2 records to v3 atomically without accessToken and isolates providers', () => {
   const {
     ExternalSessionVault,
     VAULT_SCHEMA_VERSION,
     VaultStatus
   } = require('../src/main/browser-login/external-session-vault');
 
-  assert.strictEqual(VAULT_SCHEMA_VERSION, 2);
+  assert.strictEqual(VAULT_SCHEMA_VERSION, 3);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-vault-mig-'));
   const vaultPath = path.join(dir, 'external-session.vault.json');
   const safeStorage = {
@@ -128,6 +130,7 @@ test('ExternalSessionVault migrates v1 records to v2 atomically without accessTo
   };
 
   try {
+    // v1 -> v3 migration strips accessToken, expiresAt, and clientSecret
     const v1Payload = {
       authType: 'pkce',
       connectionMethod: 'pkce',
@@ -155,7 +158,41 @@ test('ExternalSessionVault migrates v1 records to v2 atomically without accessTo
     assert.strictEqual(loaded.data.clientSecret, undefined);
 
     const diskEnvelope = JSON.parse(fs.readFileSync(vaultPath, 'utf8'));
-    assert.strictEqual(diskEnvelope.schemaVersion, 2);
+    assert.strictEqual(diskEnvelope.schemaVersion, 3);
+    const decryptedV3 = JSON.parse(safeStorage.decryptString(Buffer.from(diskEnvelope.payload, 'base64')));
+    assert.ok(decryptedV3.providers && decryptedV3.providers.spotify);
+    assert.strictEqual(decryptedV3.providers.spotify.refreshToken, 'legacy-refresh-token');
+
+    // v2 -> v3 migration preserves spotify record and supports isolated sibling providers
+    const v2Payload = {
+      authType: 'web_session',
+      connectionMethod: 'extension_pairing',
+      spDc: 'legacy-sp-dc-preserved',
+      clientSecret: 'strip-me'
+    };
+    const v2Envelope = {
+      schemaVersion: 2,
+      updatedAt: Date.now(),
+      payload: Buffer.from(safeStorage.encryptString(JSON.stringify(v2Payload))).toString('base64')
+    };
+    fs.writeFileSync(vaultPath, JSON.stringify(v2Envelope), 'utf8');
+
+    const loadedV2 = vault.getProvider('spotify');
+    assert.strictEqual(loadedV2.ok, true);
+    assert.strictEqual(loadedV2.migrated, true);
+    assert.strictEqual(loadedV2.data.spDc, 'legacy-sp-dc-preserved');
+    assert.strictEqual(loadedV2.data.clientSecret, undefined);
+
+    const scSave = vault.saveProvider('soundcloud', { provider: 'soundcloud', refreshToken: 'sc-ref-1' });
+    assert.strictEqual(scSave.ok, true);
+    assert.deepStrictEqual(vault.listProviders().providers.sort(), ['soundcloud', 'spotify']);
+
+    const delSp = vault.deleteProvider('spotify');
+    assert.strictEqual(delSp.ok, true);
+    assert.strictEqual(delSp.deleted, true);
+    assert.deepStrictEqual(delSp.remainingProviders, ['soundcloud']);
+    assert.strictEqual(fs.existsSync(vaultPath), true);
+    assert.strictEqual(vault.getProvider('soundcloud').data.refreshToken, 'sc-ref-1');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

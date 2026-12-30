@@ -58,7 +58,12 @@
       "src/**/*",
       "assets/**/*",
       "vendor/**/*",
-      "package.json"
+      "package.json",
+      "!**/.env*",
+      "!**/*.key",
+      "!**/*.pem",
+      "!**/integration-config.json",
+      "!**/external-session.vault.json"
     ],
     "asarUnpack": [
       "**/node_modules/onnxruntime-node/**"
@@ -69,6 +74,11 @@
         "assets/**/*",
         "vendor/**/*",
         "package.json",
+        "!**/.env*",
+        "!**/*.key",
+        "!**/*.pem",
+        "!**/integration-config.json",
+        "!**/external-session.vault.json",
         "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/linux/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"

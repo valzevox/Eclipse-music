@@ -66,6 +66,33 @@ function normalizeTrackItem(entry) {
   };
 }
 
+function normalizeAlbumItem(entry) {
+  const album = entry && typeof entry === 'object'
+    ? (entry.album && typeof entry.album === 'object' ? entry.album : null)
+    : null;
+  if (!album || typeof album.name !== 'string' || !album.name.trim()) return null;
+  const artists = Array.isArray(album.artists)
+    ? album.artists.map((a) => (a && typeof a.name === 'string' ? a.name.trim() : '')).filter(Boolean)
+    : [];
+  const images = Array.isArray(album.images) ? album.images : [];
+  const coverUrl = images[0] && typeof images[0].url === 'string' ? images[0].url : null;
+  const externalUrl = album.external_urls && typeof album.external_urls.spotify === 'string'
+    ? album.external_urls.spotify
+    : null;
+  return {
+    id: typeof album.id === 'string' ? album.id : null,
+    title: album.name.trim(),
+    artist: artists.join(', '),
+    artists,
+    releaseDate: typeof album.release_date === 'string' ? album.release_date : null,
+    totalTracks: Number.isFinite(album.total_tracks) ? album.total_tracks : null,
+    albumType: typeof album.album_type === 'string' ? album.album_type : null,
+    coverUrl,
+    externalUrl,
+    addedAt: typeof entry.added_at === 'string' ? entry.added_at : null
+  };
+}
+
 class ExternalApiClient {
   constructor(options = {}) {
     this.baseUrl = assertHttpsBaseUrl(options.baseUrl || DEFAULT_API_BASE_URL);
@@ -86,7 +113,10 @@ class ExternalApiClient {
   }
 
   async request(endpointPath, options = {}) {
-    if (!this.getAccessToken) {
+    const explicitToken = typeof options.accessToken === 'string' && options.accessToken.trim()
+      ? options.accessToken.trim()
+      : null;
+    if (!explicitToken && !this.getAccessToken) {
       throw createApiError('SIGNED_OUT', 'External session is not connected');
     }
 
@@ -99,7 +129,7 @@ class ExternalApiClient {
     let serverRetries = 0;
 
     while (true) {
-      const accessToken = await this.getAccessToken({ forceRefresh: false });
+      const accessToken = explicitToken || await this.getAccessToken({ forceRefresh: false });
       if (!accessToken || typeof accessToken !== 'string') {
         throw createApiError('SIGNED_OUT', 'External session is not connected');
       }
@@ -119,7 +149,7 @@ class ExternalApiClient {
       }
 
       if (res.status === 401) {
-        if (!refreshedOn401 && this.refreshAccessToken) {
+        if (!explicitToken && !refreshedOn401 && this.refreshAccessToken) {
           refreshedOn401 = true;
           await this.refreshAccessToken({ force: true });
           continue;
@@ -219,6 +249,21 @@ class ExternalApiClient {
     };
   }
 
+  async getSavedAlbums({ accessToken, limit = 50, offset = 0 } = {}) {
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 50));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const reqOpts = typeof accessToken === 'string' && accessToken.trim()
+      ? { accessToken: accessToken.trim() }
+      : {};
+    const data = await this.request(`/me/albums?limit=${safeLimit}&offset=${safeOffset}`, reqOpts);
+    const rawItems = Array.isArray(data && data.items) ? data.items : [];
+    return {
+      items: rawItems.map(normalizeAlbumItem).filter(Boolean),
+      total: Number.isFinite(data && data.total) ? data.total : rawItems.length,
+      next: data && typeof data.next === 'string' ? data.next : null
+    };
+  }
+
   async getUserPlaylists({ limit = 50, offset = 0 } = {}) {
     const safeLimit = Math.min(50, Math.max(1, Number(limit) || 50));
     const safeOffset = Math.max(0, Number(offset) || 0);
@@ -284,5 +329,6 @@ module.exports = {
   ExternalApiClient,
   DEFAULT_API_BASE_URL,
   parseRetryAfterMs,
-  normalizeTrackItem
+  normalizeTrackItem,
+  normalizeAlbumItem
 };

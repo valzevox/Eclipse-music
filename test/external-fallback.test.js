@@ -471,50 +471,68 @@ test('LoginWindow: detects Google SSO disallowed_useragent via URL and DOM and r
   }
 });
 
-test('LoginWindow + ExternalSessionService: verifies before persisting and never leaks credentials in status', async () => {
+test('LoginWindow + ExternalSessionService: routes sp_dc to verifyCookieSession (never Pathfinder/connected), preserves legacy vault record, and leaks zero secrets', async () => {
   const tmpDir = makeTempDir('ext-svc-win-');
   const vault = new ExternalSessionVault({
     vaultPath: path.join(tmpDir, 'vault.json'),
     allowInMemoryFallback: true
   });
 
-  let verifyCalls = 0;
+  let webClientCalls = 0;
   const service = new ExternalSessionService({
     vault,
     webClient: {
-      getProfile: async (spDc) => {
-        verifyCalls += 1;
-        if (spDc === 'bad-cookie') {
-          const err = new Error('Expired');
-          err.code = 'EXPIRED';
-          throw err;
-        }
-        return { id: 'web-user-1', displayName: 'Web User', avatarUrl: null };
+      getProfile: async () => {
+        webClientCalls += 1;
+        throw new Error('Private Pathfinder webClient must never be called');
       },
       clearCache: () => {}
     },
     loginWindowFactory: (opts) => ({
       open: async () => ({
-        cookies: [{ name: 'sp_dc', value: opts.cookieValue, domain: 'open.spotify.com', path: '/', secure: true }]
+        cookies: opts.cookieValue
+          ? [{ name: 'sp_dc', value: opts.cookieValue, domain: 'open.spotify.com', path: '/', secure: true }]
+          : []
       }),
       cancel: () => {}
     })
   });
 
   try {
-    const rejected = await service.openLoginWindow({ cookieValue: 'bad-cookie' });
-    assert.equal(rejected.connected, false);
-    assert.equal(rejected.sessionStatus, ExternalSessionStatus.EXPIRED);
+    // Missing cookie -> INVALID_COOKIE, not connected
+    const missing = await service.openLoginWindow({ cookieValue: '' });
+    assert.equal(missing.connected, false);
+    assert.equal(missing.state, 'REAUTH_REQUIRED');
+    assert.equal(missing.sessionStatus, ExternalSessionStatus.INVALID_COOKIE);
     assert.equal(vault.load().data, null);
 
-    const accepted = await service.openLoginWindow({ cookieValue: 'secret-sp-dc-value' });
-    assert.equal(verifyCalls, 2);
-    assert.equal(accepted.connected, true);
-    assert.equal(accepted.authType, 'web_session');
-    assert.equal(accepted.sessionStatus, ExternalSessionStatus.VALID);
-    assert.equal(vault.load().data.authType, 'web_session');
-    assert.equal(JSON.stringify(accepted).includes('secret-sp-dc-value'), false);
+    // Valid-looking sp_dc -> UNVERIFIED_WEB_SESSION / REAUTH_REQUIRED, never connected or persisted
+    const unverified = await service.openLoginWindow({ cookieValue: 'secret-sp-dc-value' });
+    assert.equal(webClientCalls, 0);
+    assert.equal(unverified.connected, false);
+    assert.equal(unverified.state, 'REAUTH_REQUIRED');
+    assert.equal(unverified.authType, 'web_session');
+    assert.equal(unverified.sessionStatus, ExternalSessionStatus.UNVERIFIED_WEB_SESSION);
+    assert.equal(unverified.webSessionStatus, 'spotify_web_session_unverified');
+    assert.equal(vault.load().data, null);
+    assert.equal(JSON.stringify(unverified).includes('secret-sp-dc-value'), false);
     assert.equal(JSON.stringify(service.getStatus()).includes('secret-sp-dc-value'), false);
+
+    // Legacy sp_dc already stored in vault is preserved as REAUTH_REQUIRED / UNVERIFIED_WEB_SESSION
+    vault.save({
+      authType: 'web_session',
+      connectionMethod: 'extension_pairing',
+      spDc: 'legacy-secret-sp-dc-value',
+      displayName: 'Legacy Listener'
+    });
+    const legacyService = new ExternalSessionService({ vault });
+    const legacyStatus = await legacyService.initialize();
+    assert.equal(legacyStatus.connected, false);
+    assert.equal(legacyStatus.state, 'REAUTH_REQUIRED');
+    assert.equal(legacyStatus.sessionStatus, ExternalSessionStatus.UNVERIFIED_WEB_SESSION);
+    assert.equal(legacyStatus.legacyWebSessionPreserved, true);
+    assert.equal(vault.load().data.spDc, 'legacy-secret-sp-dc-value');
+    assert.equal(JSON.stringify(legacyStatus).includes('legacy-secret-sp-dc-value'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

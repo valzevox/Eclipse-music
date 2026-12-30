@@ -71,7 +71,12 @@ class ExternalSessionVerifier {
       return await this.verifyAccessToken(credentials);
     }
 
-    if (credentials.authType === 'cookie' || Array.isArray(credentials.cookies) || typeof credentials.spDc === 'string') {
+    if (
+      credentials.authType === 'cookie' ||
+      credentials.authType === 'web_session' ||
+      Array.isArray(credentials.cookies) ||
+      typeof credentials.spDc === 'string'
+    ) {
       return await this.verifyCookieSession(credentials);
     }
 

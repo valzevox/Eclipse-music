@@ -8,7 +8,10 @@ const path = require('node:path');
 const cp = require('node:child_process');
 
 const { BrowserPairingServer } = require('../src/main/browser-login/browser-pairing-server');
-const { BrowserLoginTarget } = require('../src/main/browser-login/browser-login-targets');
+const {
+  BrowserLoginTarget,
+  DEFAULT_TRUSTED_CHROME_EXTENSION_ID
+} = require('../src/main/browser-login/browser-login-targets');
 const { BrowserLoginFailure, BrowserLoginException } = require('../src/main/browser-login/browser-login-errors');
 const {
   EXTERNAL_COOKIE_NAME,
@@ -195,28 +198,32 @@ test('BrowserPairingServer: exact Host + Origin validation in production vs dev'
     prodServer.close();
   }
 
-  // Packaged build with empty allowedExtensionIds allows valid [a-p]{32} Chrome extension IDs with exact nonce,
-  // while rejecting Origin: null, missing Origin, and non-[a-p]{32} extension IDs
-  const packagedUnpackedServer = new BrowserPairingServer({
+  // Packaged build with empty allowedExtensionIds MUST fail closed (403) for all origins,
+  // including syntactically valid Chrome extension IDs, Firefox UUIDs, Origin: null, and missing Origin.
+  const packagedEmptyAllowlistServer = new BrowserPairingServer({
     target: BrowserLoginTarget.EXTERNAL_WEB,
     isPackaged: true,
     allowedExtensionIds: []
   });
-  const pkgInfo = await packagedUnpackedServer.start();
+  const pkgInfo = await packagedEmptyAllowlistServer.start();
   try {
     for (const badOrigin of [
       'null',
       undefined,
+      `chrome-extension://${devOnlyId}`,
+      `chrome-extension://${DEFAULT_TRUSTED_CHROME_EXTENSION_ID}`,
+      'moz-extension://12345678-1234-1234-1234-123456789abc',
       'chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz',
       'chrome-extension://shortid'
     ]) {
       const headers = { Host: `127.0.0.1:${pkgInfo.port}`, 'Content-Type': 'application/json' };
       if (badOrigin !== undefined) headers.Origin = badOrigin;
       const res = await sendRawHttpRequest({ port: pkgInfo.port, headers, body: '{}' });
-      assert.equal(res.status, 403, `Expected 403 for origin=${String(badOrigin)}`);
+      assert.equal(res.status, 403, `Expected 403 fail-closed for origin=${String(badOrigin)}`);
+      assert.equal(res.json.error, BrowserLoginFailure.ORIGIN_REJECTED);
     }
 
-    const okRes = await sendRawHttpRequest({
+    const blockedValidChromeRes = await sendRawHttpRequest({
       port: pkgInfo.port,
       headers: {
         Host: `127.0.0.1:${pkgInfo.port}`,
@@ -229,10 +236,60 @@ test('BrowserPairingServer: exact Host + Origin validation in production vs dev'
         cookies: [{ name: 'sp_dc', value: 'valid-sp-dc', domain: 'open.spotify.com', path: '/', secure: true }]
       })
     });
-    assert.equal(okRes.status, 200);
-    assert.equal(okRes.json.success, true);
+    assert.equal(blockedValidChromeRes.status, 403);
+    assert.equal(blockedValidChromeRes.json.error, BrowserLoginFailure.ORIGIN_REJECTED);
   } finally {
-    packagedUnpackedServer.close();
+    packagedEmptyAllowlistServer.close();
+  }
+
+  // Packaged build with pinned trusted Chromium extension ID allows only that pinned ID
+  // and rejects unknown Chrome IDs, Firefox random UUID origins, and Origin: null.
+  const pinnedPackagedServer = new BrowserPairingServer({
+    target: BrowserLoginTarget.EXTERNAL_WEB,
+    isPackaged: true,
+    allowedExtensionIds: [DEFAULT_TRUSTED_CHROME_EXTENSION_ID]
+  });
+  const pinnedInfo = await pinnedPackagedServer.start();
+  try {
+    for (const rejectedOrigin of [
+      'null',
+      `chrome-extension://${devOnlyId}`,
+      'moz-extension://12345678-1234-1234-1234-123456789abc'
+    ]) {
+      const denied = await sendRawHttpRequest({
+        port: pinnedInfo.port,
+        headers: {
+          Host: `127.0.0.1:${pinnedInfo.port}`,
+          Origin: rejectedOrigin,
+          'Content-Type': 'application/json',
+          'X-Eclipse-Nonce': pinnedInfo.nonce
+        },
+        body: JSON.stringify({
+          target: BrowserLoginTarget.EXTERNAL_WEB,
+          cookies: [{ name: 'sp_dc', value: 'valid-sp-dc', domain: 'open.spotify.com', path: '/', secure: true }]
+        })
+      });
+      assert.equal(denied.status, 403, `Expected 403 for non-pinned origin=${rejectedOrigin}`);
+      assert.equal(denied.json.error, BrowserLoginFailure.ORIGIN_REJECTED);
+    }
+
+    const pinnedOk = await sendRawHttpRequest({
+      port: pinnedInfo.port,
+      headers: {
+        Host: `127.0.0.1:${pinnedInfo.port}`,
+        Origin: `chrome-extension://${DEFAULT_TRUSTED_CHROME_EXTENSION_ID}`,
+        'Content-Type': 'application/json',
+        'X-Eclipse-Nonce': pinnedInfo.nonce
+      },
+      body: JSON.stringify({
+        target: BrowserLoginTarget.EXTERNAL_WEB,
+        cookies: [{ name: 'sp_dc', value: 'valid-sp-dc', domain: 'open.spotify.com', path: '/', secure: true }]
+      })
+    });
+    assert.equal(pinnedOk.status, 200);
+    assert.equal(pinnedOk.json.success, true);
+  } finally {
+    pinnedPackagedServer.close();
   }
 
   // Dev mode allows dev extension IDs and null origin only when !isPackaged
@@ -917,7 +974,7 @@ test('external-cookie-validator: accepts valid accounts.spotify.com and .spotify
   assert.equal(dotDomainRes.domain, '.spotify.com');
 });
 
-test('BrowserPairingServer: valid extension pairing reaches ExternalSessionService.importFromCookies()', async () => {
+test('BrowserPairingServer: valid extension pairing reaches ExternalSessionService.importFromCookies() and returns UNVERIFIED_WEB_SESSION without calling Pathfinder', async () => {
   const os = require('node:os');
   const { ExternalSessionService } = require('../src/main/browser-login/external-session-service');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-pair-svc-'));
@@ -931,11 +988,15 @@ test('BrowserPairingServer: valid extension pairing reaches ExternalSessionServi
   };
 
   let importCalled = false;
+  let webClientCalls = 0;
   const service = new ExternalSessionService({
     vaultPath,
     safeStorage,
     webClient: {
-      getProfile: async () => ({ id: 'pair-user-1', displayName: 'Paired User', avatarUrl: null }),
+      getProfile: async () => {
+        webClientCalls += 1;
+        throw new Error('Private Pathfinder webClient must not be called');
+      },
       clearCache: () => {}
     }
   });
@@ -946,10 +1007,14 @@ test('BrowserPairingServer: valid extension pairing reaches ExternalSessionServi
     allowNullOriginInDev: true,
     onCookiesReceived: async () => {
       importCalled = true;
-      return service.importFromCookies(
+      const status = await service.importFromCookies(
         [{ name: EXTERNAL_COOKIE_NAME, value: 'secret-paired-sp-dc-token', domain: '.spotify.com', path: '/', secure: true }],
         { source: 'extension_pairing' }
       );
+      return {
+        account: status,
+        webSessionUnverified: status.sessionStatus === 'UNVERIFIED_WEB_SESSION'
+      };
     }
   });
 
@@ -981,9 +1046,15 @@ test('BrowserPairingServer: valid extension pairing reaches ExternalSessionServi
 
     assert.equal(res.status, 200, JSON.stringify(res.json));
     assert.equal(res.json.success, true);
+    assert.equal(res.json.transferAccepted, true);
+    assert.equal(res.json.authenticated, false);
+    assert.equal(res.json.sessionStatus, 'UNVERIFIED_WEB_SESSION');
     assert.equal(importCalled, true);
-    assert.equal(service.getStatus().connected, true, JSON.stringify(service.getStatus()));
+    assert.equal(webClientCalls, 0);
+    assert.equal(service.getStatus().connected, false, JSON.stringify(service.getStatus()));
+    assert.equal(service.getStatus().state, 'REAUTH_REQUIRED');
     assert.equal(service.getStatus().authType, 'web_session');
+    assert.equal(service.getStatus().sessionStatus, 'UNVERIFIED_WEB_SESSION');
     assert.equal(JSON.stringify(res.json).includes('secret-paired-sp-dc-token'), false);
     assert.equal(JSON.stringify(service.getStatus()).includes('secret-paired-sp-dc-token'), false);
   } finally {

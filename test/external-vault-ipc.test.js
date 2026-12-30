@@ -506,29 +506,29 @@ test('ExternalSessionService: generation-token prevents stale async op from over
   const { api } = createMockSafeStorage({ available: true });
 
   let resolveSlowPkce;
-  const slowPkceAuth = {
-    authenticate: () =>
-      new Promise((resolve) => {
-        resolveSlowPkce = resolve;
-      }),
+  let authCall = 0;
+  const pkceAuth = {
+    authenticate: () => {
+      authCall += 1;
+      if (authCall === 1) {
+        return new Promise((resolve) => {
+          resolveSlowPkce = resolve;
+        });
+      }
+      return Promise.resolve({
+        authType: 'pkce',
+        accessToken: 'newer-pkce-token',
+        refreshToken: 'newer-refresh',
+        expiresAt: Date.now() + 3600_000
+      });
+    },
     cancel: () => {}
   };
 
   const verifier = new ExternalSessionVerifier({
-    fetchImpl: async (url, init) => {
-      if (url.includes('get_access_token')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            isAnonymous: false,
-            accessToken: 'newer-cookie-token',
-            accessTokenExpirationTimestampMs: Date.now() + 3600_000
-          })
-        };
-      }
+    fetchImpl: async (_url, init) => {
       const authHeader = init && init.headers ? init.headers.Authorization : '';
-      const isNewer = authHeader.includes('newer-cookie-token');
+      const isNewer = authHeader.includes('newer-pkce-token');
       return {
         ok: true,
         status: 200,
@@ -543,23 +543,16 @@ test('ExternalSessionService: generation-token prevents stale async op from over
   const service = new ExternalSessionService({
     vaultPath,
     safeStorage: api,
-    pkceAuth: slowPkceAuth,
-    verifier,
-    webClient: {
-      getProfile: async () => ({ id: 'newer-user', displayName: 'Newer User', avatarUrl: null }),
-      clearCache: () => {}
-    }
+    pkceAuth,
+    verifier
   });
 
   try {
-    const stalePkcePromise = service.startPkceLogin();
-    // Newer web session completes while stale PKCE is still pending
-    const newerStatus = await service.importFromCookies(
-      [{ name: 'sp_dc', value: 'newer-cookie', domain: 'open.spotify.com', path: '/', secure: true }],
-      'extension_pairing'
-    );
+    const stalePkcePromise = service.startPkceLogin({ operationId: 'op-stale' });
+    // Newer official PKCE login supersedes stale pending op
+    const newerStatus = await service.startPkceLogin({ operationId: 'op-newer' });
     assert.equal(newerStatus.connected, true);
-    assert.equal(newerStatus.authType, 'web_session');
+    assert.equal(newerStatus.authType, 'pkce');
     assert.equal(newerStatus.displayName, 'Newer User');
 
     // Now resolve the stale PKCE op; it must NOT overwrite newer generation
@@ -573,27 +566,27 @@ test('ExternalSessionService: generation-token prevents stale async op from over
 
     const finalStatus = service.getStatus();
     assert.equal(finalStatus.connected, true);
-    assert.equal(finalStatus.authType, 'web_session');
-    assert.equal(finalStatus.connectionMethod, 'extension_pairing');
+    assert.equal(finalStatus.authType, 'pkce');
     assert.equal(finalStatus.displayName, 'Newer User');
+    assert.equal(finalStatus.operationId, 'op-newer');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('ExternalSessionService.importFromCookies: verifies sp_dc via ExternalWebClient and commits connected web_session', async () => {
+test('ExternalSessionService.importFromCookies: routes sp_dc through verifyCookieSession and never claims Connected or calls Pathfinder', async () => {
   const tmpDir = makeTempDir('eclipse-web-import-');
   const vaultPath = path.join(tmpDir, 'external-session.vault.json');
   const { api } = createMockSafeStorage({ available: true });
 
-  let verifiedSpDc = null;
+  let webClientCalls = 0;
   const service = new ExternalSessionService({
     vaultPath,
     safeStorage: api,
     webClient: {
-      getProfile: async (spDc) => {
-        verifiedSpDc = spDc;
-        return { id: 'web-user-42', displayName: 'Web Listener', avatarUrl: 'https://cdn.example.com/u42.png' };
+      getProfile: async () => {
+        webClientCalls += 1;
+        throw new Error('Private Pathfinder webClient must not be called');
       },
       clearCache: () => {}
     }
@@ -604,12 +597,13 @@ test('ExternalSessionService.importFromCookies: verifies sp_dc via ExternalWebCl
       [{ name: 'sp_dc', value: 'valid-sp-dc-secret', domain: 'open.spotify.com', path: '/', secure: true }],
       'extension_pairing'
     );
-    assert.equal(verifiedSpDc, 'valid-sp-dc-secret');
-    assert.equal(status.connected, true);
+    assert.equal(webClientCalls, 0);
+    assert.equal(status.connected, false);
+    assert.equal(status.state, 'REAUTH_REQUIRED');
     assert.equal(status.authType, 'web_session');
-    assert.equal(status.sessionStatus, ExternalSessionStatus.VALID);
-    assert.equal(status.displayName, 'Web Listener');
-    assert.equal(status.persisted, true);
+    assert.equal(status.sessionStatus, ExternalSessionStatus.UNVERIFIED_WEB_SESSION);
+    assert.equal(status.webSessionStatus, 'spotify_web_session_unverified');
+    assert.equal(fs.existsSync(vaultPath), false);
     assert.equal(JSON.stringify(status).includes('valid-sp-dc-secret'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -689,9 +683,19 @@ test('IPC: main.js enforces sender/frame validation and sanitizes all external-s
     'external-session:start-pairing',
     'external-session:cancel-pairing',
     'external-session:get-status',
+    'external-session:get-config',
+    'external-session:set-client-id',
+    'external-session:get-saved-albums',
     'external-session:logout',
     'external-session:open-login-window',
-    'external-session:get-profiles'
+    'external-session:get-profiles',
+    'browser-login:open-system-browser',
+    'browser-login:import-profile',
+    'soundcloud:get-status',
+    'soundcloud:start-login',
+    'soundcloud:cancel-login',
+    'soundcloud:disconnect',
+    'integration:get-all-statuses'
   ];
 
   for (const ch of channels) {
@@ -863,54 +867,54 @@ test('Integration: Frontend ExternalSessionController -> Main external-session:o
 
     await controller.openLoginWindow();
     assert.equal(openWindowIpcCalls, 1);
-    assert.equal(controller.state, 'connected');
+    assert.notEqual(controller.state, 'connected');
     assert.equal(externalSessionService.getStatus().authType, 'web_session');
-    assert.equal(externalSessionService.getStatus().connected, true);
+    assert.equal(externalSessionService.getStatus().connected, false);
+    assert.equal(externalSessionService.getStatus().state, 'REAUTH_REQUIRED');
+    assert.equal(externalSessionService.getStatus().sessionStatus, ExternalSessionStatus.UNVERIFIED_WEB_SESSION);
+    assert.equal(JSON.stringify(externalSessionService.getStatus()).includes('int-sp-dc-token'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('ExternalSessionService: reinitializing reloads and re-verifies persisted web_session', async () => {
+test('ExternalSessionService: reinitializing preserves legacy web_session as REAUTH_REQUIRED / UNVERIFIED_WEB_SESSION without calling Pathfinder', async () => {
   const tmpDir = makeTempDir();
   const vaultPath = path.join(tmpDir, 'external-session.vault.json');
   const { api } = createMockSafeStorage({ available: true });
   const secretSpDc = 'reinit-secret-sp-dc-value';
 
   try {
-    const service1 = new ExternalSessionService({
-      vaultPath,
-      safeStorage: api,
-      webClient: {
-        getProfile: async () => ({ id: 'reinit-user', displayName: 'Reinit User', avatarUrl: null }),
-        clearCache: () => {}
-      }
+    const seedVault = new ExternalSessionVault({ vaultPath, safeStorage: api, platform: 'win32' });
+    seedVault.save({
+      authType: 'web_session',
+      connectionMethod: 'extension_pairing',
+      spDc: secretSpDc,
+      displayName: 'Legacy Reinit User'
     });
-
-    await service1.importFromCookies(
-      [{ name: 'sp_dc', value: secretSpDc, domain: '.spotify.com', path: '/', secure: true }],
-      { source: 'extension_pairing' }
-    );
     assert.equal(fs.existsSync(vaultPath), true);
-    assert.equal(service1.getStatus().connected, true);
 
-    let reverifyCalls = 0;
-    const service2 = new ExternalSessionService({
+    let webClientCalls = 0;
+    const service = new ExternalSessionService({
       vaultPath,
       safeStorage: api,
       webClient: {
         getProfile: async () => {
-          reverifyCalls += 1;
-          return { id: 'reinit-user', displayName: 'Reinit User', avatarUrl: null };
+          webClientCalls += 1;
+          throw new Error('Private Pathfinder webClient must not be called');
         },
         clearCache: () => {}
       }
     });
 
-    const status = await service2.initialize();
-    assert.equal(reverifyCalls, 1);
-    assert.equal(status.connected, true);
+    const status = await service.initialize();
+    assert.equal(webClientCalls, 0);
+    assert.equal(status.connected, false);
+    assert.equal(status.state, 'REAUTH_REQUIRED');
     assert.equal(status.authType, 'web_session');
+    assert.equal(status.sessionStatus, ExternalSessionStatus.UNVERIFIED_WEB_SESSION);
+    assert.equal(status.legacyWebSessionPreserved, true);
+    assert.equal(fs.existsSync(vaultPath), true, 'legacy sp_dc vault record must remain preserved');
     assert.equal(JSON.stringify(status).includes(secretSpDc), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -970,67 +974,103 @@ test('ExternalSessionService: invalid or expired cookie does not show Connected 
   }
 });
 
-test('ExternalSessionService: web_session preserves vault on transient failures, restores CONNECTED without re-pairing, and clears on confirmed 401/403', async () => {
+test('ExternalSessionService: legacy sp_dc stays preserved while PKCE preserves vault on transient failures and clears on confirmed 401/403', async () => {
   const tmpDir = makeTempDir();
   const vaultPath = path.join(tmpDir, 'external-session.vault.json');
   const { api: safeStorage } = createMockSafeStorage({ available: true });
   const secretSpDc = 'sp_dc_secret_transient_test_value_12345';
+  const secretToken = 'pkce_secret_transient_token_98765';
+  const secretRefresh = 'pkce_secret_refresh_token_54321';
 
+  // Part 1: Legacy sp_dc remains preserved through initialize() and verifyCurrentSession(), removed only by logout()
+  try {
+    const seedVault = new ExternalSessionVault({ vaultPath, safeStorage, platform: 'win32' });
+    seedVault.save({
+      authType: 'web_session',
+      connectionMethod: 'extension_pairing',
+      spDc: secretSpDc,
+      displayName: 'Legacy User'
+    });
+    const legacySvc = new ExternalSessionService({ vaultPath, safeStorage });
+    const initLegacy = await legacySvc.initialize();
+    assert.equal(initLegacy.connected, false);
+    assert.equal(initLegacy.legacyWebSessionPreserved, true);
+    assert.equal(initLegacy.sessionStatus, ExternalSessionStatus.UNVERIFIED_WEB_SESSION);
+    assert.equal(fs.existsSync(vaultPath), true);
+
+    const rechecked = await legacySvc.verifyCurrentSession();
+    assert.equal(rechecked.connected, false);
+    assert.equal(rechecked.legacyWebSessionPreserved, true);
+    assert.equal(fs.existsSync(vaultPath), true);
+    assert.equal(JSON.stringify(rechecked).includes(secretSpDc), false);
+
+    legacySvc.logout();
+    assert.equal(fs.existsSync(vaultPath), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Part 2: Official PKCE preserves vault on transient errors, restores CONNECTED, clears only spotify on 401/403
   let mode = 'valid';
-  const webClient = {
-    getProfile: async () => {
+  const verifier = new ExternalSessionVerifier({
+    fetchImpl: async () => {
       if (mode === 'valid') {
-        return { id: 'u-transient', displayName: 'Transient Tester', avatarUrl: 'https://i.scdn.co/image/ok' };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'u-transient', display_name: 'Transient Tester', images: [{ url: 'https://i.scdn.co/image/ok' }] })
+        };
       }
       if (mode === 'network') {
-        const err = new Error('Network unavailable');
-        err.code = 'NETWORK_UNAVAILABLE';
-        throw err;
+        throw new Error('Network unavailable');
       }
       if (mode === '429') {
-        const err = new Error('Rate limited');
-        err.code = 'TEMP_REFUSAL';
-        err.status = 429;
-        throw err;
+        return { ok: false, status: 429, json: async () => ({}) };
       }
       if (mode === '503') {
-        const err = new Error('Service unavailable');
-        err.code = 'UPSTREAM_ERROR';
-        err.status = 503;
-        throw err;
+        return { ok: false, status: 503, json: async () => ({}) };
       }
       if (mode === '401') {
-        const err = new Error('Unauthorized');
-        err.code = 'EXPIRED';
-        err.status = 401;
-        throw err;
+        return { ok: false, status: 401, json: async () => ({}) };
       }
       if (mode === '403') {
-        const err = new Error('Forbidden');
-        err.code = 'PERMISSION_DENIED';
-        err.status = 403;
-        throw err;
+        return { ok: false, status: 403, json: async () => ({}) };
       }
       throw new Error('Unexpected test mode');
+    }
+  });
+
+  const pkceAuth = {
+    clientId: VALID_TEST_CLIENT_ID,
+    authenticate: async () => ({
+      authType: 'pkce',
+      accessToken: secretToken,
+      refreshToken: secretRefresh,
+      expiresAt: Date.now() + 3600_000
+    }),
+    refreshAccessToken: async () => {
+      if (mode === '401') {
+        const err = new Error('invalid_grant');
+        err.code = 'EXPIRED';
+        throw err;
+      }
+      return {
+        authType: 'pkce',
+        accessToken: secretToken,
+        refreshToken: secretRefresh,
+        expiresAt: Date.now() + 3600_000
+      };
     },
-    clearCache: () => {}
+    cancel: () => {}
   };
 
   try {
-    const svc = new ExternalSessionService({
-      vaultPath,
-      safeStorage,
-      webClient
-    });
-
-    const initial = await svc.importFromCookies(
-      [{ name: 'sp_dc', value: secretSpDc, domain: '.spotify.com', path: '/', secure: true }],
-      { source: 'extension_pairing' }
-    );
+    const svc = new ExternalSessionService({ vaultPath, safeStorage, verifier, pkceAuth });
+    const initial = await svc.startPkceLogin({ clientId: VALID_TEST_CLIENT_ID });
     assert.equal(initial.connected, true);
     assert.equal(initial.sessionStatus, ExternalSessionStatus.VALID);
     assert.equal(fs.existsSync(vaultPath), true);
-    assert.equal(JSON.stringify(initial).includes(secretSpDc), false);
+    assert.equal(JSON.stringify(initial).includes(secretToken), false);
 
     // 1. NETWORK_UNAVAILABLE preserves vault & credentials
     mode = 'network';
@@ -1038,7 +1078,6 @@ test('ExternalSessionService: web_session preserves vault on transient failures,
     assert.equal(netRes.sessionStatus, ExternalSessionStatus.NETWORK_UNAVAILABLE);
     assert.equal(fs.existsSync(vaultPath), true);
     assert.ok(svc._credentials);
-    assert.equal(JSON.stringify(netRes).includes(secretSpDc), false);
 
     // 2. HTTP 429 / TEMP_REFUSAL preserves vault & credentials
     mode = '429';
@@ -1046,50 +1085,44 @@ test('ExternalSessionService: web_session preserves vault on transient failures,
     assert.equal(rateRes.sessionStatus, ExternalSessionStatus.TEMP_REFUSAL);
     assert.equal(fs.existsSync(vaultPath), true);
     assert.ok(svc._credentials);
-    assert.equal(JSON.stringify(rateRes).includes(secretSpDc), false);
 
-    // 3. HTTP 503 / UPSTREAM_ERROR preserves vault & credentials
+    // 3. HTTP 503 / TEMP_REFUSAL preserves vault & credentials
     mode = '503';
     const upstreamRes = await svc.verifyCurrentSession();
     assert.equal(upstreamRes.sessionStatus, ExternalSessionStatus.TEMP_REFUSAL);
     assert.equal(fs.existsSync(vaultPath), true);
     assert.ok(svc._credentials);
-    assert.equal(JSON.stringify(upstreamRes).includes(secretSpDc), false);
 
-    // 4. Subsequent valid check restores CONNECTED without re-pairing
+    // 4. Subsequent valid check restores CONNECTED without re-authenticating
     mode = 'valid';
     const restored = await svc.verifyCurrentSession();
     assert.equal(restored.connected, true);
     assert.equal(restored.sessionStatus, ExternalSessionStatus.VALID);
     assert.equal(restored.displayName, 'Transient Tester');
     assert.equal(fs.existsSync(vaultPath), true);
-    assert.equal(JSON.stringify(restored).includes(secretSpDc), false);
 
-    // 5. Confirmed 401 expiry clears vault & credentials
+    // 5. Confirmed 401 expiry (and failed refresh) clears vault & credentials
     mode = '401';
     const expiredRes = await svc.verifyCurrentSession();
     assert.equal(expiredRes.connected, false);
+    assert.equal(expiredRes.state, 'REAUTH_REQUIRED');
     assert.equal(expiredRes.sessionStatus, ExternalSessionStatus.EXPIRED);
     assert.equal(fs.existsSync(vaultPath), false);
     assert.equal(svc._credentials, null);
-    assert.equal(JSON.stringify(expiredRes).includes(secretSpDc), false);
 
-    // Re-pair and test confirmed 403 revocation
+    // Re-login and test confirmed 403 revocation
     mode = 'valid';
-    const repaired = await svc.importFromCookies(
-      [{ name: 'sp_dc', value: secretSpDc, domain: '.spotify.com', path: '/', secure: true }],
-      { source: 'extension_pairing' }
-    );
+    const repaired = await svc.startPkceLogin({ clientId: VALID_TEST_CLIENT_ID });
     assert.equal(repaired.connected, true);
     assert.equal(fs.existsSync(vaultPath), true);
 
     mode = '403';
     const forbiddenRes = await svc.verifyCurrentSession();
     assert.equal(forbiddenRes.connected, false);
+    assert.equal(forbiddenRes.state, 'REAUTH_REQUIRED');
     assert.equal(forbiddenRes.sessionStatus, ExternalSessionStatus.PERMISSION_DENIED);
     assert.equal(fs.existsSync(vaultPath), false);
     assert.equal(svc._credentials, null);
-    assert.equal(JSON.stringify(forbiddenRes).includes(secretSpDc), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

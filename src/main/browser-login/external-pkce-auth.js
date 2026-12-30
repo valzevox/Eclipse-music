@@ -5,14 +5,12 @@ const crypto = require('crypto');
 
 const DEFAULT_AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
 const DEFAULT_TOKEN_URL = 'https://accounts.spotify.com/api/token';
-const DEFAULT_SCOPES = ['user-read-private', 'user-read-email'];
-const LIBRARY_EXPORT_SCOPES = [
-  'user-read-private',
-  'user-read-email',
-  'playlist-read-private',
-  'playlist-read-collaborative',
-  'user-library-read'
+const DEFAULT_SCOPES = ['user-read-private'];
+const LIBRARY_SCOPES = [
+  'user-library-read',
+  'playlist-read-private'
 ];
+const LIBRARY_EXPORT_SCOPES = LIBRARY_SCOPES;
 const DISALLOWED_PLAYBACK_SCOPES = new Set([
   'streaming',
   'user-read-playback-state',
@@ -78,6 +76,9 @@ class ExternalPkceAuth {
     this.fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : fetch;
     this.openExternal = typeof options.openExternal === 'function' ? options.openExternal : null;
     this.callbackPath = options.callbackPath || '/callback';
+    this.port = Number.isInteger(options.port) && options.port > 0 && options.port <= 65535
+      ? options.port
+      : 0;
 
     this._server = null;
     this._timer = null;
@@ -88,10 +89,15 @@ class ExternalPkceAuth {
   _resolveScopes(scopes, includeLibraryScopes = false) {
     const base = Array.isArray(scopes) && scopes.length > 0
       ? scopes
-      : (includeLibraryScopes ? LIBRARY_EXPORT_SCOPES : DEFAULT_SCOPES);
-    const filtered = base
-      .map((s) => (typeof s === 'string' ? s.trim() : ''))
-      .filter((s) => s && !DISALLOWED_PLAYBACK_SCOPES.has(s));
+      : (includeLibraryScopes ? [...DEFAULT_SCOPES, ...LIBRARY_SCOPES] : DEFAULT_SCOPES);
+    const seen = new Set();
+    const filtered = [];
+    for (const raw of base) {
+      const s = typeof raw === 'string' ? raw.trim() : '';
+      if (!s || DISALLOWED_PLAYBACK_SCOPES.has(s) || seen.has(s)) continue;
+      seen.add(s);
+      filtered.push(s);
+    }
     return filtered.length > 0 ? filtered : [...DEFAULT_SCOPES];
   }
 
@@ -144,15 +150,21 @@ class ExternalPkceAuth {
     const codeChallenge = generateCodeChallenge(codeVerifier);
     const expectedState = generateStateNonce();
     const openExternal = typeof options.openExternal === 'function' ? options.openExternal : this.openExternal;
-    const scopes = (Array.isArray(options.scopes) && options.scopes.length > 0) || options.includeLibraryScopes
-      ? this._resolveScopes(options.scopes, options.includeLibraryScopes)
+    const hasExplicitScopes = Array.isArray(options.scopes) && options.scopes.length > 0;
+    const hasExplicitLibraryFlag = typeof options.includeLibraryScopes === 'boolean';
+    const scopes = hasExplicitScopes || hasExplicitLibraryFlag
+      ? this._resolveScopes(options.scopes, options.includeLibraryScopes === true)
       : this.scopes;
+    const listenPort = Number.isInteger(options.port) && options.port > 0 && options.port <= 65535
+      ? options.port
+      : this.port;
 
     const { code, redirectUri } = await this._waitForCallback({
       clientId,
       codeChallenge,
       expectedState,
       scopes,
+      listenPort,
       openExternal,
       onAuthUrl: options.onAuthUrl
     });
@@ -167,11 +179,12 @@ class ExternalPkceAuth {
       clientId,
       code,
       redirectUri,
-      codeVerifier
+      codeVerifier,
+      scopes
     });
   }
 
-  _waitForCallback({ clientId, codeChallenge, expectedState, scopes, openExternal, onAuthUrl }) {
+  _waitForCallback({ clientId, codeChallenge, expectedState, scopes, listenPort = 0, openExternal, onAuthUrl }) {
     return new Promise((resolve, reject) => {
       this._activeReject = reject;
       let settled = false;
@@ -243,7 +256,7 @@ class ExternalPkceAuth {
           }
 
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end('<html><body><h3>Eclipse connected. You may close this tab.</h3></body></html>');
+          res.end('<html><body><h3>Authorization code received — verifying with Eclipse... You may return to Eclipse.</h3></body></html>');
 
           callbackConsumed = true;
           const addr = server.address();
@@ -258,11 +271,15 @@ class ExternalPkceAuth {
 
       this._server = server;
 
-      server.on('error', () => {
+      server.on('error', (err) => {
+        if (err && err.code === 'EADDRINUSE' && listenPort !== 0) {
+          finishError('PKCE_PORT_IN_USE', 'Loopback OAuth callback port is already in use');
+          return;
+        }
         finishError('PKCE_SERVER_ERROR', 'Failed to start loopback OAuth callback server');
       });
 
-      server.listen(0, '127.0.0.1', async () => {
+      server.listen(listenPort, '127.0.0.1', async () => {
         if (settled || this._cancelled) return;
         const addr = server.address();
         const redirectUri = `http://127.0.0.1:${addr.port}${this.callbackPath}`;
@@ -294,7 +311,7 @@ class ExternalPkceAuth {
     });
   }
 
-  async exchangeCode({ clientId, code, redirectUri, codeVerifier }) {
+  async exchangeCode({ clientId, code, redirectUri, codeVerifier, scopes }) {
     assertHttpsUrl(this.tokenUrl, 'token');
 
     const body = new URLSearchParams({
@@ -343,7 +360,9 @@ class ExternalPkceAuth {
       accessToken: data.access_token,
       refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : null,
       tokenType: typeof data.token_type === 'string' ? data.token_type : 'Bearer',
-      scope: typeof data.scope === 'string' ? data.scope : this.scopes.join(' '),
+      scope: typeof data.scope === 'string'
+        ? data.scope
+        : (Array.isArray(scopes) && scopes.length > 0 ? scopes : this.scopes).join(' '),
       expiresAt
     };
   }
@@ -431,6 +450,7 @@ module.exports = {
   DEFAULT_AUTHORIZE_URL,
   DEFAULT_TOKEN_URL,
   DEFAULT_SCOPES,
+  LIBRARY_SCOPES,
   LIBRARY_EXPORT_SCOPES,
   DISALLOWED_PLAYBACK_SCOPES
 };
