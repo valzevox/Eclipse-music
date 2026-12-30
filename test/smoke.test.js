@@ -142,21 +142,39 @@ test('renderer requires consent before importing a partial Spotify library', asy
   let approved = false;
   let imported = null;
   let prompt = '';
+  const ipcCalls = [];
   const context = {
     spChkLikes2: { checked: true }, spChkPlaylists2: { checked: true },
     spotifyStatus: { textContent: '', style: {}, classList: { remove() {} } },
     btnConfirmSpotifyImport: { disabled: false }, btnCancelSpotifyImport: { disabled: false },
-    state: { serverPort: 1234 }, spotifyHeaders: { 'X-Eclipse-Token': 'secret' },
+    state: { serverPort: 1234 },
     closeSpotifyImportModal: () => {},
     showImportSpinnerToast: () => {},
     dismissImportSpinnerToast: () => {},
     showToast: () => {},
-    getSpotifyHeaders: () => ({ 'X-Eclipse-Token': 'secret' }),
-    window: { confirm(message) { prompt = message; return approved; } },
-    fetch: async (url, options) => {
-      assert.match(url, /\/api\/spotify-library\?/);
-      assert.strictEqual(options.headers['X-Eclipse-Token'], 'secret');
-      return { json: async () => ({ success: true, partial: true, likes: [{ title: 'Saved' }], playlists: [], skippedPlaylists: [{ name: 'Blocked', error: 'HTTP 403' }] }) };
+    fetch: async () => {
+      throw new Error('Deleted /api/spotify-library HTTP route must never be called');
+    },
+    window: {
+      confirm(message) { prompt = message; return approved; },
+      electronAPI: {
+        externalSessionGetStatus: async () => {
+          ipcCalls.push('getStatus');
+          return { connected: true };
+        },
+        externalSessionGetLikedTracks: async () => {
+          ipcCalls.push('getLikedTracks');
+          return { success: true, tracks: [{ title: 'Saved', artist: 'Artist A' }] };
+        },
+        externalSessionGetPlaylists: async () => {
+          ipcCalls.push('getPlaylists');
+          return { success: true, playlists: [{ id: 'pl-blocked', name: 'Blocked' }] };
+        },
+        externalSessionGetPlaylistItems: async ({ playlistId }) => {
+          ipcCalls.push(`getPlaylistItems:${playlistId}`);
+          return { success: false, error: 'HTTP 403' };
+        }
+      }
     },
     runSpotifyImport: async data => { imported = data; }
   };
@@ -165,8 +183,10 @@ test('renderer requires consent before importing a partial Spotify library', asy
   assert.match(prompt, /Blocked: HTTP 403/);
   assert.strictEqual(imported, null);
   assert.strictEqual(context.btnConfirmSpotifyImport.disabled, false);
+  assert.deepStrictEqual(ipcCalls, ['getStatus', 'getLikedTracks', 'getPlaylists', 'getPlaylistItems:pl-blocked']);
   approved = true;
   await handler();
+  assert.strictEqual(imported.likes[0].title, 'Saved');
   assert.strictEqual(imported.skippedPlaylists[0].name, 'Blocked');
 });
 

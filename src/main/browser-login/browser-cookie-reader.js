@@ -14,6 +14,12 @@ const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_ABANDONED_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 const SNAPSHOT_DIR_PREFIX = 'gecko-snap-';
 
+function sanitizeErrorMessage(message) {
+  return String(message || 'Unknown error')
+    .replace(/[A-Za-z]:\\(?:[^'"\s,;<>|*?]+\\)*[^'"\s,;<>|*?]+/g, '[REDACTED_PATH]')
+    .replace(/(?:\/[A-Za-z0-9._-]+){2,}/g, '[REDACTED_PATH]');
+}
+
 let snapshotQueue = Promise.resolve();
 
 function enqueueSnapshot(fn) {
@@ -181,7 +187,7 @@ function copySnapshotWithRetries(dbPath, snapDb, maxCopyBytes, maxRetries) {
 
   throw new BrowserLoginException(
     BrowserLoginFailure.PROFILE_ACCESS_DENIED,
-    lastErr ? lastErr.message : 'Failed to capture consistent Gecko cookie snapshot'
+    lastErr ? sanitizeErrorMessage(lastErr.message) : 'Failed to capture consistent Gecko cookie snapshot'
   );
 }
 
@@ -289,7 +295,7 @@ async function readGeckoCookies(profilePath, target = BrowserLoginTarget.YOUTUBE
         } catch (err) {
           throw new BrowserLoginException(
             BrowserLoginFailure.INVALID_DATA,
-            `Gecko cookie snapshot integrity check failed: ${err.message}`
+            `Gecko cookie snapshot integrity check failed: ${sanitizeErrorMessage(err.message)}`
           );
         }
 
@@ -336,7 +342,7 @@ async function readGeckoCookies(profilePath, target = BrowserLoginTarget.YOUTUBE
       return records;
     } catch (err) {
       if (err instanceof BrowserLoginException) throw err;
-      throw new BrowserLoginException(BrowserLoginFailure.PROFILE_ACCESS_DENIED, err.message);
+      throw new BrowserLoginException(BrowserLoginFailure.PROFILE_ACCESS_DENIED, sanitizeErrorMessage(err.message));
     } finally {
       try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
     }

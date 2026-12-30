@@ -29,7 +29,8 @@ class BrowserPairingServer {
     allowNullOriginInDev = true,
     maxRedeemAttempts = 5,
     rateLimitWindowMs = 60000,
-    rateLimitMax = 20
+    rateLimitMax = 20,
+    operationId = null
   } = {}) {
     resolveTargetHost(target);
     Object.defineProperty(this, 'target', {
@@ -61,6 +62,7 @@ class BrowserPairingServer {
     this.redeemAttempts = 0;
     this.locked = false;
     this.rateLimitMap = new Map();
+    this.operationId = typeof operationId === 'string' && operationId.trim() ? operationId.trim() : null;
   }
 
   start() {
@@ -76,6 +78,7 @@ class BrowserPairingServer {
       this.server = http.createServer((req, res) => {
         this.handleRequest(req, res);
       });
+      this.server.requestTimeout = Math.min(this.timeoutMs, 30000);
 
       this.server.listen(0, '127.0.0.1', () => {
         const addr = this.server.address();
@@ -85,12 +88,16 @@ class BrowserPairingServer {
           this.close(BrowserLoginFailure.PAIRING_EXPIRED);
         }, this.timeoutMs);
 
-        resolve({
+        const sessionInfo = {
           port: this.port,
           nonce: this.nonce,
           expiresAt: this.expiresAt,
           target: this.target
-        });
+        };
+        if (this.operationId) {
+          sessionInfo.operationId = this.operationId;
+        }
+        resolve(sessionInfo);
       });
 
       this.server.on('error', (err) => {
@@ -121,6 +128,17 @@ class BrowserPairingServer {
     if (this.allowedExtensionIds.length > 0) {
       return this.allowedExtensionIds.includes(extId);
     }
+
+    // Fail closed in packaged builds: never accept arbitrary syntactically valid
+    // chrome-extension:// or moz-extension:// origins without an explicit allowlist.
+    // Note: Firefox generates a random per-install UUID for moz-extension://<uuid>/
+    // which cannot be statically pinned via manifest gecko.id, so packaged builds
+    // do not wildcard-allow moz-extension:// origins either.
+    if (this.isPackaged) {
+      return false;
+    }
+
+    // Development-only fallback when no explicit allowlist is configured.
     return true;
   }
 

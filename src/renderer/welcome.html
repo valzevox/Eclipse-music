@@ -1480,17 +1480,11 @@
         return false;
       },
 
-      async spotifyLookup(url) {
-        const port = await this.serverPort();
-        if (!port) return { success: false, error: 'Eclipse server is not available here' };
-        try {
-          const res = await fetch(`http://127.0.0.1:${port}/api/spotify-import?url=${encodeURIComponent(url)}`, {
-            headers: { 'X-Eclipse-Token': this.api?.serverToken || '' }
-          });
-          return await res.json();
-        } catch (e) {
-          return { success: false, error: 'Could not reach the Eclipse server' };
-        }
+      async spotifyLookup(_url) {
+        return {
+          success: false,
+          error: 'Spotify link lookup has moved. Finish setup and open Settings -> Integrations -> Spotify to connect with official Spotify OAuth or import export files.'
+        };
       }
     };
 

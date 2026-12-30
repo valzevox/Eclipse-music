@@ -483,16 +483,21 @@ if (spModesContainer) {
 }
 
 if (spClientIdInput) {
-  const savedId = localStorage.getItem('eclipse_spotify_client_id') || '';
-  spClientIdInput.value = savedId;
-  if (btnSpLogin) {
-    btnSpLogin.disabled = !/^[a-f0-9]{32}$/i.test(savedId.trim());
+  const api = window.electronAPI;
+  if (api && typeof api.externalSessionGetConfig === 'function') {
+    api.externalSessionGetConfig().then((cfg) => {
+      if (cfg && typeof cfg.clientId === 'string' && spClientIdInput) {
+        spClientIdInput.value = cfg.clientId;
+      }
+    }).catch(() => {});
   }
-  spClientIdInput.addEventListener('input', () => {
+  if (btnSpLogin) {
+    btnSpLogin.disabled = false;
+  }
+  spClientIdInput.addEventListener('change', () => {
     const val = spClientIdInput.value.trim();
-    localStorage.setItem('eclipse_spotify_client_id', val);
-    if (btnSpLogin) {
-      btnSpLogin.disabled = !/^[a-f0-9]{32}$/i.test(val);
+    if ((!val || /^[a-f0-9]{32}$/i.test(val)) && window.electronAPI && typeof window.electronAPI.externalSessionSetClientId === 'function') {
+      window.electronAPI.externalSessionSetClientId(val).catch(() => {});
     }
   });
 }
@@ -500,81 +505,15 @@ if (spClientIdInput) {
 if (btnSpLogin) {
   btnSpLogin.addEventListener('click', async () => {
     const clientId = spClientIdInput ? spClientIdInput.value.trim() : '';
-    if (!/^[a-f0-9]{32}$/i.test(clientId)) {
-      if (spLoginStatus) {
-        spLoginStatus.textContent = 'Invalid Client ID';
-        spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-      }
-      return;
+    if (clientId && /^[a-f0-9]{32}$/i.test(clientId) && window.electronAPI && typeof window.electronAPI.externalSessionSetClientId === 'function') {
+      try { await window.electronAPI.externalSessionSetClientId(clientId); } catch (_) {}
     }
-
-    if (spLoginStatus) {
-      spLoginStatus.textContent = 'Starting login...';
-      spLoginStatus.style.color = 'var(--md-sys-color-on-surface-variant)';
-    }
-
-    try {
-      const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/spotify-auth-start?clientId=${encodeURIComponent(clientId)}`, { headers: getSpotifyHeaders() });
-      const data = await res.json();
-      if (!data.success) {
-        if (spLoginStatus) {
-          spLoginStatus.textContent = data.error || 'Failed to start auth';
-          spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-        }
-        return;
-      }
-
-      if (spRedirectUri && data.redirectUri) {
-        spRedirectUri.textContent = data.redirectUri;
-      }
-
-      if (window.electronAPI && typeof window.electronAPI.openExternal === 'function') {
-        window.electronAPI.openExternal(data.url);
-      } else {
-        window.open(data.url, '_blank');
-      }
-
-      if (spLoginStatus) {
-        spLoginStatus.textContent = 'Waiting for login in browser...';
-        spLoginStatus.style.color = 'var(--md-sys-color-on-surface-variant)';
-      }
-
-      if (spLoginPollTimer) clearInterval(spLoginPollTimer);
-      let elapsed = 0;
-      spLoginPollTimer = setInterval(async () => {
-        elapsed += 2000;
-        if (elapsed > 180000) {
-          clearInterval(spLoginPollTimer);
-          spLoginPollTimer = null;
-          if (spLoginStatus) {
-            spLoginStatus.textContent = 'Login timed out';
-            spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-          }
-          return;
-        }
-        try {
-          const api = window.electronAPI;
-          const sData = (api && typeof api.externalSessionGetStatus === 'function')
-            ? await api.externalSessionGetStatus()
-            : { connected: false };
-          const statusObj = (sData && sData.status) || sData || {};
-          if (statusObj.connected === true) {
-            clearInterval(spLoginPollTimer);
-            spLoginPollTimer = null;
-            applyExternalSessionStatusToImport(sData);
-          } else if (statusObj.error || (sData && sData.error)) {
-            clearInterval(spLoginPollTimer);
-            spLoginPollTimer = null;
-            applyExternalSessionStatusToImport(sData);
-            return;
-          }
-        } catch (e) {}
-      }, 2000);
-    } catch (err) {
-      if (spLoginStatus) {
-        spLoginStatus.textContent = err.message || 'Error connecting to server';
-        spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-      }
+    closeSpotifyImportModal();
+    if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
+      window.IntegrationCenter.open('spotify');
+    } else if (spLoginStatus) {
+      spLoginStatus.textContent = 'Integration Center is unavailable.';
+      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
     }
   });
 }
@@ -655,10 +594,18 @@ function openSpotifyImportModal() {
   if (spChkLikes2) { spChkLikes2.checked = true; spChkLikes2.disabled = false; }
   if (spChkPlaylists2) { spChkPlaylists2.checked = true; spChkPlaylists2.disabled = false; }
   if (btnSpPickFiles) btnSpPickFiles.disabled = false;
-  const savedId = localStorage.getItem('eclipse_spotify_client_id') || '';
-  if (spClientIdInput) spClientIdInput.value = savedId;
-  if (btnSpLogin) btnSpLogin.disabled = !/^[a-f0-9]{32}$/i.test(savedId.trim());
-  if (spRedirectUri) spRedirectUri.textContent = `http://127.0.0.1:${state.serverPort || 38472}/api/spotify-callback`;
+  if (btnSpLogin) btnSpLogin.disabled = false;
+  if (spRedirectUri) spRedirectUri.textContent = 'http://127.0.0.1:<ephemeral-port>/callback';
+  if (window.electronAPI && typeof window.electronAPI.externalSessionGetConfig === 'function') {
+    window.electronAPI.externalSessionGetConfig().then((cfg) => {
+      if (cfg && typeof cfg.clientId === 'string' && spClientIdInput) {
+        spClientIdInput.value = cfg.clientId;
+      }
+      if (cfg && typeof cfg.redirectUriHint === 'string' && spRedirectUri) {
+        spRedirectUri.textContent = cfg.redirectUriHint;
+      }
+    }).catch(() => {});
+  }
   if (spotifyImportUrl) {
     spotifyImportUrl.value = '';
     spotifyImportUrl.disabled = false;
@@ -780,7 +727,7 @@ async function runSpotifyImport({ likes = [], playlists = [], skippedPlaylists =
     if (btnConfirmSpotifyImport) btnConfirmSpotifyImport.disabled = false;
     if (btnCancelSpotifyImport) btnCancelSpotifyImport.disabled = false;
     if (btnSpPickFiles) btnSpPickFiles.disabled = false;
-    if (btnSpLogin && spClientIdInput) btnSpLogin.disabled = !/^[a-f0-9]{32}$/i.test(spClientIdInput.value.trim());
+    if (btnSpLogin) btnSpLogin.disabled = false;
     if (spChkLikes) spChkLikes.disabled = false;
     if (spChkPlaylists) spChkPlaylists.disabled = false;
     if (spChkLikes2) spChkLikes2.disabled = false;
@@ -828,20 +775,76 @@ async function handleSpotifyLoginImport() {
     return;
   }
 
+  const api = window.electronAPI;
+  let isConnected = false;
+  if (api && typeof api.externalSessionGetStatus === 'function') {
+    try {
+      const statusRes = await api.externalSessionGetStatus();
+      const statusObj = (statusRes && statusRes.status) || statusRes || {};
+      isConnected = statusObj.connected === true;
+      if (typeof applyExternalSessionStatusToImport === 'function') {
+        applyExternalSessionStatusToImport(statusRes);
+      }
+    } catch (_) {}
+  } else if (typeof spotifyConnected === 'boolean') {
+    isConnected = spotifyConnected;
+  }
+
+  if (!isConnected || !api) {
+    closeSpotifyImportModal();
+    if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
+      window.IntegrationCenter.open('spotify');
+    }
+    return;
+  }
+
   closeSpotifyImportModal();
   showImportSpinnerToast('Fetching Spotify library...');
 
   try {
-    const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/spotify-library?likes=${doLikes ? 1 : 0}&playlists=${doPlaylists ? 1 : 0}`, { headers: getSpotifyHeaders() });
-    const data = await res.json();
-    if (!data.success) {
-      dismissImportSpinnerToast();
-      showToast(data.error || 'Failed to fetch Spotify library', 'error');
-      return;
+    const likes = [];
+    const playlists = [];
+    const skippedPlaylists = [];
+
+    if (doLikes && typeof api.externalSessionGetLikedTracks === 'function') {
+      const likesRes = await api.externalSessionGetLikedTracks({});
+      if (likesRes && likesRes.success && Array.isArray(likesRes.tracks)) {
+        for (const t of likesRes.tracks) {
+          if (!t || !t.title) continue;
+          likes.push({
+            title: String(t.title).trim(),
+            artist: String(t.artist || 'Unknown Artist').trim(),
+            duration: Number.isFinite(Number(t.duration)) ? Number(t.duration) : undefined
+          });
+        }
+      }
     }
 
-    if (Array.isArray(data.skippedPlaylists) && data.skippedPlaylists.length > 0) {
-      const names = data.skippedPlaylists.map(p => `${p.name}: ${p.error}`).join('\n');
+    if (doPlaylists && typeof api.externalSessionGetPlaylists === 'function') {
+      const plRes = await api.externalSessionGetPlaylists({});
+      const rawPlaylists = (plRes && plRes.success && Array.isArray(plRes.playlists)) ? plRes.playlists : [];
+      for (const pl of rawPlaylists) {
+        if (!pl || !pl.id) continue;
+        if (typeof api.externalSessionGetPlaylistItems !== 'function') break;
+        const itemsRes = await api.externalSessionGetPlaylistItems({ playlistId: pl.id });
+        if (!itemsRes || !itemsRes.success || !Array.isArray(itemsRes.tracks)) {
+          skippedPlaylists.push({ name: pl.name || 'Playlist', error: (itemsRes && itemsRes.error) || 'Failed to load tracks' });
+          continue;
+        }
+        playlists.push({
+          name: pl.name || 'Spotify Playlist',
+          cover: pl.cover || '',
+          tracks: itemsRes.tracks.filter(t => t && t.title).map(t => ({
+            title: String(t.title).trim(),
+            artist: String(t.artist || 'Unknown Artist').trim(),
+            duration: Number.isFinite(Number(t.duration)) ? Number(t.duration) : undefined
+          }))
+        });
+      }
+    }
+
+    if (skippedPlaylists.length > 0) {
+      const names = skippedPlaylists.map(p => `${p.name}: ${p.error}`).join('\n');
       const proceed = window.confirm(`Some playlists could not be loaded:\n\n${names}\n\nDo you want to continue importing the rest of your library?`);
       if (!proceed) {
         dismissImportSpinnerToast();
@@ -850,12 +853,12 @@ async function handleSpotifyLoginImport() {
       }
     }
 
-    if (!(data.likes?.length || data.playlists?.some(pl => pl.tracks?.length))) {
+    if (!(likes.length || playlists.some(pl => pl.tracks && pl.tracks.length))) {
       dismissImportSpinnerToast();
       showToast('No tracks found in your Spotify library', 'warning');
       return;
     }
-    await runSpotifyImport({ likes: data.likes || [], playlists: data.playlists || [], skippedPlaylists: data.skippedPlaylists || [] });
+    await runSpotifyImport({ likes, playlists, skippedPlaylists });
   } catch (err) {
     dismissImportSpinnerToast();
     showToast(err.message || 'Failed to fetch Spotify library', 'error');
@@ -879,56 +882,14 @@ async function handleSpotifyImportAction() {
   }
 
   clearImportError(spotifyLinkError);
-  const targetVal = spotifyImportTarget ? spotifyImportTarget.value : 'new';
   closeSpotifyImportModal();
-  showImportSpinnerToast('Importing playlist...');
-
-  try {
-    const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/spotify-import?url=${encodeURIComponent(url)}`, { headers: getSpotifyHeaders() });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.success || !Array.isArray(data.tracks) || data.tracks.length === 0) {
-      dismissImportSpinnerToast();
-      const errInfo = classifyImportError('spotify', res.status, data);
-      showToast(errInfo.userMessage || 'Failed to import Spotify playlist', 'error');
-      return;
-    }
-
-    const tracks = data.tracks;
-    const foundTracks = await matchSpotifyTracks(tracks, data.name || 'Spotify Playlist', null, { playlistCover: '' });
-
-    if (targetVal === '__favorites__') {
-      const existingMap = new Set(state.favorites.map(f => getTrackCanonicalId(f) || f.id));
-      const newFavs = foundTracks.filter(t => !existingMap.has(getTrackCanonicalId(t) || t.id));
-      state.favorites.push(...newFavs.map(stampAddedAt));
-      localStorage.setItem('devsize_favorites', JSON.stringify(state.favorites.map(sanitizeTrackForStorage)));
-      if (typeof updateFavoritesBadge === 'function') updateFavoritesBadge();
-      if (typeof updateFavoriteIcon === 'function') updateFavoriteIcon();
-      if (state.currentView === 'favorites' && typeof renderFavoritesView === 'function') renderFavoritesView();
-      hydrateMissingPlaylistCovers(state.favorites);
-    } else if (targetVal !== 'new' && targetVal !== '__new__') {
-      const pl = state.playlists.find(p => p.id === targetVal);
-      if (pl) {
-        if (!pl.cover && data.cover) pl.cover = data.cover;
-        const existingIds = new Set(pl.tracks.map(t => t.id));
-        const newTracks = foundTracks.filter(t => !existingIds.has(t.id));
-        pl.tracks.push(...newTracks.map(stampAddedAt));
-        localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
-        renderPlaylistsList();
-        if (state.currentView === 'playlist-detail' && state.currentPlaylistId === targetVal) {
-          openPlaylistDetail(targetVal);
-        }
-        hydrateMissingPlaylistCovers(pl);
-      } else {
-        createPlaylist(data.name || 'Spotify Playlist', foundTracks, data.cover || '');
-      }
-    } else {
-      createPlaylist(data.name || 'Spotify Playlist', foundTracks, data.cover || '');
-    }
-  } catch (err) {
-    dismissImportSpinnerToast();
-    const errInfo = classifyImportError('spotify', err, err.message);
-    showToast(errInfo.userMessage || 'Failed to import Spotify playlist', 'error');
+  if (typeof showToast === 'function') {
+    showToast('Spotify link import has been retired. Open Settings → Integrations → Spotify to connect with official Spotify OAuth PKCE, or use the Export files tab.', 'info');
   }
+  if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
+    window.IntegrationCenter.open('spotify');
+  }
+  return;
 }
 
 if (btnOpenSpotifyImport) btnOpenSpotifyImport.addEventListener('click', openSpotifyImportModal);
@@ -1906,8 +1867,17 @@ async function refreshBrowserProfilesUI() {
           const info = document.createElement('div');
           const statusClass = p.status === 'COOKIES_FOUND' ? 'browser-profile-status found' : 'browser-profile-status muted';
           const statusText = p.requiresExtension ? 'Extension pairing available' : (p.status === 'COOKIES_FOUND' ? 'YouTube session detected' : p.status);
-          info.innerHTML = `<div class="browser-profile-name">${p.browser} <span class="browser-profile-sub">(${p.profileName})</span></div>
-            <div class="${statusClass}">${statusText}</div>`;
+          const esc = (v) => String(v == null ? '' : v)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+          const safeBrowser = esc(p.browser || 'Browser');
+          const safeProfileName = esc(p.profileName || p.displayName || 'Profile');
+          const safeStatusText = esc(statusText);
+          info.innerHTML = `<div class="browser-profile-name">${safeBrowser} <span class="browser-profile-sub">(${safeProfileName})</span></div>
+            <div class="${statusClass}">${safeStatusText}</div>`;
           card.appendChild(info);
 
           const btnConnect = document.createElement('button');
@@ -1935,7 +1905,7 @@ async function refreshBrowserProfilesUI() {
               btnConnect.disabled = true;
               btnConnect.textContent = 'Connecting...';
               try {
-                const impRes = await window.electronAPI.browserLoginImportProfile(p);
+                const impRes = await window.electronAPI.browserLoginImportProfile({ profileId: p.profileId });
                 if (impRes && impRes.success) {
                   onLoginSuccess(impRes.account);
                 } else {
@@ -1958,7 +1928,13 @@ async function refreshBrowserProfilesUI() {
       }
     }
   } catch (e) {
-    browserProfilesList.innerHTML = `<div class="browser-login-error-box">Discovery error: ${e.message}</div>`;
+    const safeErr = String((e && e.message) || e || 'Unknown error')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+    browserProfilesList.innerHTML = `<div class="browser-login-error-box">Discovery error: ${safeErr}</div>`;
   }
 }
 
@@ -2143,8 +2119,16 @@ if (typeof window !== 'undefined' && librarySyncCoordinator) {
 
 async function syncExternalSavedAlbumsToAlbumTab() {
   try {
-    if (!window.electronAPI || typeof window.electronAPI.externalFetchSavedAlbums !== 'function') return 0;
-    const res = await window.electronAPI.externalFetchSavedAlbums();
+    const api = window.electronAPI;
+    const fetchSavedAlbums = api && (
+      typeof api.externalSessionGetSavedAlbums === 'function'
+        ? api.externalSessionGetSavedAlbums.bind(api)
+        : (typeof api.externalFetchSavedAlbums === 'function'
+            ? api.externalFetchSavedAlbums.bind(api)
+            : null)
+    );
+    if (!fetchSavedAlbums) return 0;
+    const res = await fetchSavedAlbums();
     const items = (res && res.success && Array.isArray(res.albums)) ? res.albums : [];
     if (items.length === 0) return 0;
     const existing = Array.isArray(state.savedAlbums) ? state.savedAlbums : [];
@@ -2686,6 +2670,10 @@ if (btnGoogleLogin) {
 
 if (btnSettingsConnectYtm) {
   btnSettingsConnectYtm.addEventListener('click', () => {
+    if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
+      window.IntegrationCenter.open('youtube');
+      return;
+    }
     openBrowserLoginModal('inapp');
   });
 }

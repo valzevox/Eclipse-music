@@ -130,10 +130,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   googleAuthStatus: () => ipcRenderer.invoke('google-auth-status'),
   googleAccountInfo: () => ipcRenderer.invoke('google-account-info'),
   browserLoginGetProfiles: () => ipcRenderer.invoke('browser-login:get-profiles'),
-  browserLoginStartPairing: () => ipcRenderer.invoke('browser-login:start-pairing'),
-  browserLoginCancelPairing: () => ipcRenderer.invoke('browser-login:cancel-pairing'),
+  browserLoginOpenSystemBrowser: (target) => ipcRenderer.invoke('browser-login:open-system-browser', target),
+  browserLoginStartPairing: (opts) => ipcRenderer.invoke('browser-login:start-pairing', opts),
+  browserLoginCancelPairing: (opts) => ipcRenderer.invoke('browser-login:cancel-pairing', opts),
   browserLoginConfirmCandidate: (pendingToken, candidateIndex) => ipcRenderer.invoke('browser-login:confirm-candidate', { pendingToken, candidateIndex }),
-  browserLoginImportProfile: (profile) => ipcRenderer.invoke('browser-login:import-profile', profile),
+  browserLoginImportProfile: (payload) => ipcRenderer.invoke('browser-login:import-profile', payload),
   browserLoginOpenExtensionManager: (browser) => ipcRenderer.invoke('browser-login:open-extension-manager', browser),
   browserLoginExportExtension: () => ipcRenderer.invoke('browser-login:export-extension'),
   browserLoginRevealExportedExtension: () => ipcRenderer.invoke('browser-login:reveal-exported-extension'),
@@ -146,18 +147,43 @@ contextBridge.exposeInMainWorld('electronAPI', {
   externalSessionStartPairing: (opts) => ipcRenderer.invoke('external-session:start-pairing', opts),
   externalSessionCancelPairing: () => ipcRenderer.invoke('external-session:cancel-pairing'),
   externalSessionGetStatus: () => ipcRenderer.invoke('external-session:get-status'),
+  externalSessionGetConfig: () => ipcRenderer.invoke('external-session:get-config'),
+  externalSessionSetClientId: (clientId) => ipcRenderer.invoke('external-session:set-client-id', clientId),
   externalSessionLogout: () => ipcRenderer.invoke('external-session:logout'),
   externalSessionOpenLoginWindow: (opts) => ipcRenderer.invoke('external-session:open-login-window', opts),
   externalSessionGetProfiles: () => ipcRenderer.invoke('external-session:get-profiles'),
   externalSessionGetProfile: () => ipcRenderer.invoke('external-session:get-profile'),
   externalSessionGetPlaylists: (opts) => ipcRenderer.invoke('external-session:get-playlists', opts),
   externalSessionGetLikedTracks: (opts) => ipcRenderer.invoke('external-session:get-liked-tracks', opts),
+  externalSessionGetSavedAlbums: (opts) => ipcRenderer.invoke('external-session:get-saved-albums', opts),
+  externalFetchSavedAlbums: (opts) => ipcRenderer.invoke('external-session:get-saved-albums', opts),
   externalSessionGetPlaylistItems: (opts) => ipcRenderer.invoke('external-session:get-playlist-items', opts),
   onExternalSessionResult: (cb) => {
     const sub = (e, d) => cb(d);
     ipcRenderer.on('external-session:pairing-result', sub);
     return () => ipcRenderer.removeListener('external-session:pairing-result', sub);
   },
+  onExternalSessionState: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const sub = (e, d) => cb(d);
+    ipcRenderer.on('external-session:state', sub);
+    return () => ipcRenderer.removeListener('external-session:state', sub);
+  },
+  soundcloudGetStatus: () => ipcRenderer.invoke('soundcloud:get-status'),
+  soundcloudStartLogin: (opts) => ipcRenderer.invoke('soundcloud:start-login', opts),
+  soundcloudCancelLogin: (reason) => ipcRenderer.invoke('soundcloud:cancel-login', reason),
+  soundcloudDisconnect: () => ipcRenderer.invoke('soundcloud:disconnect'),
+  soundcloudGetLikedTracks: (opts) => ipcRenderer.invoke('soundcloud:get-liked-tracks', opts),
+  soundcloudGetLikedPlaylists: (opts) => ipcRenderer.invoke('soundcloud:get-liked-playlists', opts),
+  soundcloudGetUserUploads: (opts) => ipcRenderer.invoke('soundcloud:get-user-uploads', opts),
+  soundcloudGetUserPlaylists: (opts) => ipcRenderer.invoke('soundcloud:get-user-playlists', opts),
+  onSoundCloudState: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const sub = (e, d) => cb(d);
+    ipcRenderer.on('soundcloud:state', sub);
+    return () => ipcRenderer.removeListener('soundcloud:state', sub);
+  },
+  integrationGetAllStatuses: () => ipcRenderer.invoke('integration:get-all-statuses'),
   googleImportLibrary: (opts) => ipcRenderer.invoke('google-import-library', opts),
   cancelLibrarySync: (requestId) => ipcRenderer.invoke('cancel-library-sync', requestId),
   ytmPlaylistTracksPage: (playlistId, opts) => ipcRenderer.invoke('ytm-playlist-tracks-page', playlistId, opts),

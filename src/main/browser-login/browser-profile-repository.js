@@ -144,12 +144,19 @@ class BrowserProfileRepository {
       const profileId = createOpaqueProfileId(epoch, i);
       const status = normalizeProfileStatus(raw.status);
 
+      const browserName = String(raw.browser || 'Unknown');
+      const profileName = String(raw.profileName || raw.displayName || 'Default');
+      const displayName = String(raw.displayName || profileName);
+      const label = String(raw.label || `${browserName} (${displayName})`);
+
       const publicEntry = {
         profileId,
         target: validTarget,
-        browser: String(raw.browser || 'Unknown'),
+        browser: browserName,
         type: String(raw.type || 'unknown'),
-        profileName: String(raw.profileName || 'Default'),
+        profileName,
+        displayName,
+        label,
         isDefault: Boolean(raw.isDefault),
         requiresExtension: Boolean(raw.requiresExtension),
         status
@@ -173,7 +180,7 @@ class BrowserProfileRepository {
     return nextPublic.map((p) => ({ ...p }));
   }
 
-  async importSelectedProfile(profileId, target, importerFn) {
+  async importSelectedProfile(profileId, target, importerFn, options = {}) {
     const validTarget = validateTarget(target);
 
     if (this._activeTarget !== validTarget) {
@@ -192,7 +199,15 @@ class BrowserProfileRepository {
       );
     }
 
-    if (typeof profileId !== 'string' || !this._internalProfiles.has(profileId)) {
+    if (profileId && typeof profileId === 'object') {
+      this._status = RepositoryStatus.REJECTED;
+      throw new BrowserLoginException(
+        BrowserLoginFailure.INVALID_DATA,
+        'Raw profile objects and profilePath values are not accepted; pass an opaque profileId string'
+      );
+    }
+
+    if (typeof profileId !== 'string' || !profileId.trim() || !this._internalProfiles.has(profileId)) {
       this._status = RepositoryStatus.REJECTED;
       throw new BrowserLoginException(
         BrowserLoginFailure.INVALID_DATA,
@@ -209,7 +224,9 @@ class BrowserProfileRepository {
     }
 
     const internalProfile = this._internalProfiles.get(profileId);
-    const operationId = createOperationId();
+    const operationId = (options && typeof options.operationId === 'string' && options.operationId.trim())
+      ? options.operationId.trim()
+      : createOperationId();
     const abortController = new AbortController();
     const importState = {
       operationId,
