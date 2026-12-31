@@ -1297,17 +1297,10 @@ const linkImportUrl = document.getElementById('link-import-url');
 const linkImportStatus = document.getElementById('link-import-status');
 const linkImportError = document.getElementById('link-import-error');
 
-let currentLinkImportMode = 'link';
 let currentLinkImportPlatform = 'youtube';
 
-const linkModesContainer = document.getElementById('link-modes');
-const btnGoogleLogin = document.getElementById('btn-google-login');
 const btnSettingsConnectYtm = document.getElementById('btn-settings-connect-ytm');
 const settingsYtmAccountStatus = document.getElementById('settings-ytm-account-status');
-const btnGoogleLogout = document.getElementById('btn-google-logout');
-const googleLoginStatus = document.getElementById('google-login-status');
-const googleChkLikes = document.getElementById('google-chk-likes');
-const googleChkPlaylists = document.getElementById('google-chk-playlists');
 const linkImportProgressWrap = document.getElementById('link-import-progress-wrap');
 const linkImportProgressLabel = document.getElementById('link-import-progress-label');
 const linkImportWavyContainer = document.getElementById('link-import-wavy-container');
@@ -1393,23 +1386,6 @@ function updateGoogleAuthUI(opts = {}) {
           : (errorState.error || errorState.code))
     : null;
 
-  if (googleLoginStatus) {
-    if (isLoading) {
-      googleLoginStatus.textContent = typeof t === 'function' ? t('Checking...') : 'Checking...';
-      googleLoginStatus.style.color = 'var(--md-sys-color-outline)';
-    } else if (errorLabel) {
-      googleLoginStatus.textContent = errorLabel;
-      googleLoginStatus.style.color = '#ef5350';
-    } else if (googleConnected) {
-      const lbl = typeof t === 'function' ? t('Connected') : 'Connected';
-      googleLoginStatus.textContent = (lbl === 'Connected' || !lbl) ? 'Đã kết nối' : lbl;
-      googleLoginStatus.style.color = '#4caf50';
-    } else {
-      const lbl = typeof t === 'function' ? t('Not connected') : 'Not connected';
-      googleLoginStatus.textContent = (lbl === 'Not connected' || !lbl) ? 'Chưa kết nối' : lbl;
-      googleLoginStatus.style.color = 'var(--md-sys-color-outline)';
-    }
-  }
   if (settingsYtmAccountStatus && !window.IntegrationCenter) {
     if (isLoading) {
       settingsYtmAccountStatus.textContent = typeof t === 'function' ? t('Checking...') : 'Checking...';
@@ -1429,100 +1405,6 @@ function updateGoogleAuthUI(opts = {}) {
     btnSettingsConnectYtm.textContent = googleConnected ? (typeof t === 'function' ? t('Manage') : 'Manage') : (typeof t === 'function' ? t('Connect') : 'Connect');
     btnSettingsConnectYtm.disabled = false;
   }
-  if (btnGoogleLogin) {
-    btnGoogleLogin.classList.toggle('hidden', !!googleConnected);
-  }
-  if (btnGoogleLogout) {
-    btnGoogleLogout.classList.toggle('hidden', !googleConnected);
-  }
-  if (currentLinkImportMode === 'login' && btnConfirmLinkImport && btnConfirmLinkImport.dataset.action !== 'done') {
-    btnConfirmLinkImport.disabled = !googleConnected;
-  }
-}
-
-function setLinkImportMode(mode) {
-  currentLinkImportMode = mode || 'link';
-  if (linkModesContainer) {
-    linkModesContainer.querySelectorAll('button').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.mode === currentLinkImportMode);
-    });
-  }
-  clearImportError(linkImportError);
-  if (linkImportModal) {
-    linkImportModal.querySelectorAll('.link-pane').forEach(pane => {
-      pane.classList.toggle('hidden', pane.dataset.mode !== currentLinkImportMode);
-    });
-  }
-  if (linkImportStatus) {
-    linkImportStatus.classList.add('hidden');
-    linkImportStatus.textContent = '';
-    linkImportStatus.style.color = '';
-  }
-  if (btnConfirmLinkImport && btnConfirmLinkImport.dataset.action !== 'done') {
-    btnConfirmLinkImport.disabled = currentLinkImportMode === 'login' ? !googleConnected : false;
-    if (linkImportBtnText) linkImportBtnText.textContent = 'Import';
-  }
-  if (currentLinkImportMode === 'login') {
-    checkGoogleAuthStatus();
-  }
-}
-
-function populateTargetDropdown(selectId, triggerId, dropdownId, menuId, labelId, defaultText) {
-  const sel = document.getElementById(selectId);
-  const trig = document.getElementById(triggerId);
-  const drop = document.getElementById(dropdownId);
-  const menu = document.getElementById(menuId);
-  const lbl = document.getElementById(labelId);
-  if (!sel || !menu) return;
-
-  sel.innerHTML = `<option value="new">${defaultText}</option>`;
-  menu.innerHTML = `<button class="m3-dropdown-option selected" data-value="new" type="button">${defaultText}</button>`;
-  if (lbl) lbl.textContent = defaultText;
-
-  (state.playlists || []).forEach(p => {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.name || 'untitled';
-    sel.appendChild(opt);
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'm3-dropdown-option';
-    btn.dataset.value = p.id;
-    btn.textContent = p.name || 'untitled';
-    menu.appendChild(btn);
-  });
-
-  if (trig && drop && !trig._dropdownBound) {
-    trig._dropdownBound = true;
-    trig.addEventListener('click', (e) => {
-      e.stopPropagation();
-      drop.classList.toggle('open');
-    });
-    document.addEventListener('click', () => {
-      drop.classList.remove('open');
-    });
-  }
-
-  menu.querySelectorAll('.m3-dropdown-option').forEach(opt => {
-    opt.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const val = opt.dataset.value;
-      sel.value = val;
-      if (lbl) lbl.textContent = opt.textContent;
-      menu.querySelectorAll('.m3-dropdown-option').forEach(o => o.classList.remove('selected'));
-      opt.classList.add('selected');
-      if (drop) drop.classList.remove('open');
-    });
-  });
-}
-
-if (linkModesContainer) {
-  linkModesContainer.querySelectorAll('button').forEach(btn => {
-    btn.addEventListener('click', () => {
-      setLinkImportMode(btn.dataset.mode);
-    });
-  });
 }
 
 const globalPreloadManager = (window.EclipsePreloadManager && typeof window.EclipsePreloadManager === 'function')
@@ -1915,40 +1797,11 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
   }
 }
 
-if (btnGoogleLogin) {
-  btnGoogleLogin.addEventListener('click', () => {
-    if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
-      window.IntegrationCenter.open('youtube');
-    }
-  });
-}
-
 if (btnSettingsConnectYtm && btnSettingsConnectYtm.dataset.icBound !== '1') {
   btnSettingsConnectYtm.dataset.icBound = '1';
   btnSettingsConnectYtm.addEventListener('click', () => {
     if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
       window.IntegrationCenter.open('youtube');
-    }
-  });
-}
-
-if (btnGoogleLogout) {
-  btnGoogleLogout.addEventListener('click', async () => {
-    try {
-      if (window.electronAPI && window.electronAPI.googleLogout) {
-        await window.electronAPI.googleLogout();
-      }
-    } catch (e) {}
-    googleConnected = false;
-    activeYtmAccountId = 'default';
-    if (librarySyncCoordinator) librarySyncCoordinator.invalidateAccount('logout');
-    updateGoogleAuthUI();
-    if (googleLoginStatus) {
-      googleLoginStatus.textContent = 'Chưa kết nối';
-      googleLoginStatus.style.color = 'var(--md-sys-color-outline)';
-    }
-    if (typeof showToast === 'function') {
-      showToast('Đã đăng xuất YouTube Music', 'info');
     }
   });
 }
@@ -1968,16 +1821,6 @@ function openLinkImportModal(platform = '') {
     else if (platform === 'facebook') titleEl.textContent = 'Import from Facebook';
     else titleEl.textContent = 'Import from link';
   }
-
-  if (linkModesContainer) {
-    if (platform === 'soundcloud' || platform === 'yandex' || platform === 'tiktok' || platform === 'facebook') {
-      linkModesContainer.classList.add('hidden');
-    } else {
-      linkModesContainer.classList.remove('hidden');
-    }
-  }
-
-  setLinkImportMode('link');
 
   if (linkImportUrl) {
     linkImportUrl.value = '';
@@ -2008,7 +1851,6 @@ function openLinkImportModal(platform = '') {
     ].join('');
     linkTargetSelect.value = '__new__';
   }
-  populateTargetDropdown('google-import-target', 'google-target-trigger', 'google-target-dropdown', 'google-target-menu', 'google-target-label', 'Separate playlists');
 
   if (linkImportProgressWrap) linkImportProgressWrap.classList.add('hidden');
   if (linkImportWavyContainer) linkImportWavyContainer.innerHTML = '';
@@ -2026,7 +1868,6 @@ function openLinkImportModal(platform = '') {
   }
   if (btnCancelLinkImport) btnCancelLinkImport.disabled = false;
 
-  checkGoogleAuthStatus();
   openModal(linkImportModal);
   if (linkImportUrl) linkImportUrl.focus();
 }
@@ -2038,11 +1879,6 @@ function closeLinkImportModal() {
 async function handleLinkImportAction() {
   if (btnConfirmLinkImport && btnConfirmLinkImport.dataset.action === 'done') {
     closeLinkImportModal();
-    return;
-  }
-
-  if (currentLinkImportMode === 'login') {
-    await handleGoogleLoginImport();
     return;
   }
 
@@ -2238,259 +2074,6 @@ async function handleLinkImportAction() {
     if (hasBusy && typeof endBusy === 'function') {
       endBusy('import');
     }
-  }
-}
-
-async function handleGoogleLoginImport() {
-  clearImportError(linkImportError);
-  const doLikes = !!(googleChkLikes && googleChkLikes.checked);
-  const doPlaylists = !!(googleChkPlaylists && googleChkPlaylists.checked);
-
-  if (!doLikes && !doPlaylists) {
-    if (linkImportStatus) {
-      linkImportStatus.textContent = 'Select at least Liked songs or Playlists';
-      linkImportStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-      linkImportStatus.classList.remove('hidden');
-    }
-    return;
-  }
-
-  closeLinkImportModal();
-  showImportSpinnerToast('Fetching Google library...');
-
-  const hasBusy = typeof beginBusy === 'function';
-  if (hasBusy) beginBusy('import');
-
-  try {
-    const res = await window.electronAPI.googleImportLibrary({
-      platform: currentLinkImportPlatform,
-      doLikes,
-      doPlaylists,
-      includePlaylistTracks: true
-    });
-
-    if (!res || !res.success) {
-      dismissImportSpinnerToast();
-      const errInfo = classifyImportError(currentLinkImportPlatform, 403, res || {});
-      showToast(errInfo.userMessage || errInfo.title || 'Failed to import Google library', 'error');
-      return;
-    }
-
-    const likes = res.likes || [];
-    const playlists = res.playlists || [];
-    const rawAlbums = res.albums || [];
-    const totalTracks = likes.length + playlists.reduce((acc, p) => acc + (p.tracks ? p.tracks.length : 0), 0);
-
-    if (totalTracks === 0 && rawAlbums.length === 0) {
-      dismissImportSpinnerToast();
-      showToast('Không tìm thấy bài hát hay album nào để nhập', 'warning');
-      return;
-    }
-
-    showImportSpinnerToast(`Importing Google library... (0/${totalTracks})`);
-
-    const targetSel = document.getElementById('google-import-target');
-    const targetPlId = targetSel ? targetSel.value : 'new';
-
-    let importedCount = 0;
-    const updateProgress = (count) => {
-      if (activeImportToast) {
-        const textSpan = activeImportToast.querySelector('.toast-text');
-        if (textSpan) textSpan.textContent = `Importing Google library... (${count}/${totalTracks})`;
-      }
-    };
-
-    if (likes.length > 0) {
-      let addedFav = false;
-      for (const track of likes) {
-        if (!state.favorites.some(f => isSameTrack(f, track))) {
-          state.favorites.push(stampAddedAt(track));
-          addedFav = true;
-        }
-        importedCount++;
-        updateProgress(importedCount);
-      }
-      if (addedFav) {
-        localStorage.setItem('devsize_favorites', JSON.stringify(state.favorites.map(sanitizeTrackForStorage)));
-        updateFavoritesBadge();
-        updateFavoriteIcon();
-        if (state.currentView === 'favorites') renderFavoritesView();
-      }
-      hydrateMissingPlaylistCovers(state.favorites);
-    }
-
-    const skippedPlaylists = [];
-    if (playlists.length > 0) {
-      const syncEngine = window.EclipseAlbumSyncEngine || null;
-      const normPlId = (raw) => (syncEngine && typeof syncEngine.normalizeUpstreamId === 'function')
-        ? syncEngine.normalizeUpstreamId(raw)
-        : String(raw || '').trim().replace(/^VL(?=(?:PL|LM|OLAK|RDCLAK|UU|FL))/i, '');
-      for (const pl of playlists) {
-        const isIncomplete = pl.tracksHydrated === false || pl.failed === true || pl.complete === false || (pl.fetchMeta && (pl.fetchMeta.failed === true || pl.fetchMeta.complete === false));
-        const rawPlTracks = (!isIncomplete && Array.isArray(pl.tracks)) ? pl.tracks : [];
-        const plTracks = (syncEngine && typeof syncEngine.deduplicateTracks === 'function')
-          ? syncEngine.deduplicateTracks(rawPlTracks)
-          : rawPlTracks;
-        if (isIncomplete) {
-          skippedPlaylists.push(pl.name || pl.title || pl.id || 'Playlist');
-          continue;
-        }
-        if (targetPlId !== 'new') {
-          const targetPl = state.playlists.find(p => p.id === targetPlId);
-          if (targetPl) {
-            const existingKeys = new Set((targetPl.tracks || []).map(t => syncEngine ? syncEngine.getTrackDedupKey(t) : (t.id || t.url || t.title)));
-            for (const t of plTracks) {
-              const k = syncEngine ? syncEngine.getTrackDedupKey(t) : (t.id || t.url || t.title);
-              if (k && existingKeys.has(k)) continue;
-              if (k) existingKeys.add(k);
-              targetPl.tracks.push(stampAddedAt(t));
-              importedCount++;
-              updateProgress(importedCount);
-            }
-            localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
-            renderPlaylistsList();
-            if (state.currentView === 'playlist-detail' && state.currentPlaylistId === targetPlId) {
-              openPlaylistDetail(targetPlId);
-            }
-            hydrateMissingPlaylistCovers(targetPl);
-          }
-        } else {
-          const plYtId = normPlId(pl.id);
-          const normName = (pl.name || '').trim().toLowerCase();
-          const accId = (res && res.accountId) ? String(res.accountId) : activeYtmAccountId;
-          const existingPl = state.playlists.find(p => {
-            const pAcc = p.accountId || 'default';
-            const accMatch = pAcc === accId || pAcc === 'default';
-            const pYtId = normPlId(p.ytId);
-            if (plYtId && pYtId && pYtId === plYtId && accMatch) return true;
-            if ((!plYtId || !pYtId) && accMatch && normName && (p.name || '').trim().toLowerCase() === normName) return true;
-            return false;
-          });
-          if (existingPl) {
-            if (plYtId) existingPl.ytId = plYtId;
-            existingPl.accountId = accId;
-            if (pl.cover && !existingPl.cover) existingPl.cover = pl.cover;
-            if (syncEngine && typeof syncEngine.reconcilePlaylistTracks === 'function') {
-              const fetchMeta = pl.fetchMeta || {
-                complete: pl.complete === true && pl.failed !== true && pl.tracksHydrated !== false,
-                failed: pl.failed === true
-              };
-              const rec = syncEngine.reconcilePlaylistTracks(
-                existingPl.tracks || [],
-                plTracks.map(t => stampAddedAt(t)),
-                fetchMeta
-              );
-              existingPl.tracks = rec.tracks;
-              importedCount += rec.added;
-            } else {
-              const existingIds = new Set((existingPl.tracks || []).map(t => t.id || t.url || t.title));
-              let addedToExisting = 0;
-              for (const t of plTracks) {
-                const key = t.id || t.url || t.title;
-                if (!existingIds.has(key)) {
-                  existingPl.tracks.push(stampAddedAt(t));
-                  existingIds.add(key);
-                  addedToExisting++;
-                }
-              }
-              importedCount += addedToExisting;
-            }
-            updateProgress(importedCount);
-            localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
-            renderPlaylistsList();
-          } else {
-            const created = createPlaylist(pl.name, plTracks, pl.cover || '');
-            if (created) {
-              if (plYtId) created.ytId = plYtId;
-              created.accountId = accId;
-              localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
-            }
-            importedCount += plTracks.length;
-            updateProgress(importedCount);
-          }
-        }
-      }
-    }
-
-    // Save imported YouTube Music albums & playlists to Saved Albums (eclipse_saved_albums)
-    try {
-      const syncEngine = window.EclipseAlbumSyncEngine;
-      const accId = (res && res.accountId) ? String(res.accountId) : activeYtmAccountId;
-      if (res && res.accountId && activeYtmAccountId === 'default') {
-        activeYtmAccountId = String(res.accountId);
-      }
-      const currentSaved = getSavedAlbums();
-      const incomingEntities = [];
-      for (const alb of rawAlbums) {
-        incomingEntities.push({
-          id: alb.id,
-          title: alb.title,
-          artist: alb.artist || '',
-          cover: alb.cover || '',
-          year: alb.year || '',
-          type: 'Album',
-          platform: 'ytmusic',
-          accountId: accId,
-          addedAt: Date.now()
-        });
-      }
-      for (const pl of playlists) {
-        const isIncomplete = pl.tracksHydrated === false || pl.failed === true || pl.complete === false || (pl.fetchMeta && (pl.fetchMeta.failed === true || pl.fetchMeta.complete === false));
-        const fetchMeta = pl.fetchMeta || {
-          complete: pl.complete === true && pl.failed !== true && pl.tracksHydrated !== false,
-          failed: pl.failed === true
-        };
-        incomingEntities.push({
-          id: pl.id,
-          title: pl.name,
-          artist: 'YouTube Music Playlist',
-          cover: pl.cover || '',
-          type: 'Playlist',
-          platform: 'ytmusic',
-          accountId: accId,
-          tracks: (!isIncomplete && Array.isArray(pl.tracks)) ? pl.tracks : [],
-          fetchMeta,
-          addedAt: Date.now()
-        });
-      }
-      if (syncEngine && typeof syncEngine.mergeSavedAlbumEntities === 'function') {
-        const merged = syncEngine.mergeSavedAlbumEntities(currentSaved, incomingEntities, accId);
-        if (merged.added > 0 || merged.updated > 0) {
-          setSavedAlbums(merged.list);
-          if (state.currentView === 'albums') renderSavedAlbums();
-          updateAlbumsCount();
-        }
-      }
-      if (typeof deduplicateLibraryData === 'function') deduplicateLibraryData({ silent: true });
-    } catch (errSaveAlbums) {
-      console.warn('[handleGoogleLoginImport] failed saving albums:', errSaveAlbums);
-    }
-
-    const finishMsg = skippedPlaylists.length > 0
-      ? `Imported ${totalTracks} tracks (skipped ${skippedPlaylists.length} failed/incomplete: ${skippedPlaylists.join(', ')})`
-      : `Imported ${totalTracks} tracks`;
-    if (activeImportToast) {
-      const toast = activeImportToast;
-      const iconSpan = toast.querySelector('.toast-icon');
-      const textSpan = toast.querySelector('.toast-text');
-      const checkmarkSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><polyline points="5 12.5 10 17.5 19 7.5"/></svg>';
-      toast.className = 'eclipse-toast success wide';
-      if (iconSpan) iconSpan.innerHTML = checkmarkSvg;
-      if (textSpan) textSpan.textContent = finishMsg;
-      activeImportToast = null;
-      setTimeout(() => {
-        toast.classList.add('leaving');
-        setTimeout(() => { if (toast.parentNode) toast.remove(); }, 4000);
-      }, 4000);
-    } else {
-      showToast(finishMsg, 'success');
-    }
-  } catch (err) {
-    dismissImportSpinnerToast();
-    const errInfo = classifyImportError(currentLinkImportPlatform, err, err.message);
-    showToast(errInfo.userMessage || errInfo.title || 'Failed to import Google library', 'error');
-  } finally {
-    if (hasBusy && typeof endBusy === 'function') endBusy('import');
   }
 }
 

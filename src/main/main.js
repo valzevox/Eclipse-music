@@ -41,6 +41,7 @@ const { ExternalSessionService, sanitizeExternalSessionStatus } = require('./bro
 const { SoundCloudSessionService } = require('./external-session/soundcloud-session-service');
 const { ProviderAuthService } = require('./browser-login/provider-auth-service');
 const { SessionLoginWindow } = require('./browser-login/session-login-window');
+const { YtmSystemBrowserHandoff, resolveExtensionFolderPath } = require('./browser-login/ytm-system-browser-handoff');
 const { BrowserCookieRecord, buildCookieHeader, extractSapisidCredential } = require('./browser-login/browser-cookie-record');
 const mainTempCookieMgr = getTempCookieManager(DATA_DIR);
 try {
@@ -1745,7 +1746,15 @@ ipcMain.on('window-minimize', () => {
       let externalSessionService = null;
       let soundCloudSessionService = null;
       let providerAuthService = null;
+      let activeYtmHandoff = null;
+      let latestYtmHandoffMeta = null;
       app.on('will-quit', (event) => {
+        try {
+          if (activeYtmHandoff && typeof activeYtmHandoff.dispose === 'function') {
+            activeYtmHandoff.dispose();
+          }
+          activeYtmHandoff = null;
+        } catch (_) {}
         try {
           if (providerAuthService && typeof providerAuthService.dispose === 'function') {
             providerAuthService.dispose();
@@ -2087,11 +2096,24 @@ ipcMain.on('window-minimize', () => {
           .replace(/(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID|SID|SSID|LOGIN_INFO|sp_dc|oauth_token|oauth_refresh_token|access_token|refresh_token|client_secret)=[^;\s&]+/gi, '[REDACTED]');
       }
 
+      function attachYtmHandoffMeta(status) {
+        if (!status || status.provider !== 'youtube' || !latestYtmHandoffMeta) return status;
+        if (!status.operationId || latestYtmHandoffMeta.operationId !== status.operationId) return status;
+        return {
+          ...status,
+          ytmPhase: latestYtmHandoffMeta.ytmPhase,
+          bridgeDetected: Boolean(latestYtmHandoffMeta.bridgeDetected),
+          ytmStatusMessage: latestYtmHandoffMeta.message,
+          diagnosticCategory: latestYtmHandoffMeta.diagnosticCategory || status.diagnosticCategory || null,
+          diagnostics: latestYtmHandoffMeta.diagnostics ? { ...latestYtmHandoffMeta.diagnostics } : (status.diagnostics || null)
+        };
+      }
+
       function emitIntegrationState(payload) {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         const wc = mainWindow.webContents;
         if (!wc || wc.isDestroyed()) return;
-        wc.send('integration:state', payload);
+        wc.send('integration:state', attachYtmHandoffMeta(payload));
       }
 
       function mapSpotifyStatusToAdapterResult(status) {
@@ -2323,11 +2345,87 @@ ipcMain.on('window-minimize', () => {
 
       providerAuthService = new ProviderAuthService({
         parentWindow: mainWindow,
-        openPopup: (provider, popupOpts) => new SessionLoginWindow({
-          provider,
-          ...(popupOpts && typeof popupOpts === 'object' ? popupOpts : {}),
-          parentWindow: mainWindow
-        }),
+        openPopup: (provider, popupOpts) => {
+          const opts = popupOpts && typeof popupOpts === 'object' ? popupOpts : {};
+          if (provider === 'youtube') {
+            if (activeYtmHandoff && typeof activeYtmHandoff.dispose === 'function') {
+              try { activeYtmHandoff.dispose(); } catch (_) {}
+              activeYtmHandoff = null;
+            }
+            const opId = typeof opts.operationId === 'string' && opts.operationId.trim()
+              ? opts.operationId.trim()
+              : null;
+            latestYtmHandoffMeta = opId
+              ? {
+                  operationId: opId,
+                  ytmPhase: 'opening_browser',
+                  bridgeDetected: false,
+                  message: 'Opening browser...',
+                  diagnosticCategory: null,
+                  diagnostics: null
+                }
+              : null;
+            const handle = new YtmSystemBrowserHandoff({
+              operationId: opId || undefined,
+              parentWindow: mainWindow,
+              shell,
+              ipcMain,
+              extensionFolderPath: resolveExtensionFolderPath({
+                isPackaged: app.isPackaged,
+                resourcesPath: process.resourcesPath
+              }),
+              onPhase: (phase, info) => {
+                if (info && typeof info === 'object') {
+                  const infoOpId = typeof info.operationId === 'string' && info.operationId
+                    ? info.operationId
+                    : opId;
+                  if (infoOpId) {
+                    const safeDiag = info.diagnostics && typeof info.diagnostics === 'object'
+                      ? {
+                          diagnosticCategory: typeof info.diagnostics.diagnosticCategory === 'string' ? info.diagnostics.diagnosticCategory : null,
+                          ytmPhase: typeof info.diagnostics.ytmPhase === 'string' ? info.diagnostics.ytmPhase : null,
+                          bridgeDetected: Boolean(info.diagnostics.bridgeDetected),
+                          browserType: typeof info.diagnostics.browserType === 'string' ? info.diagnostics.browserType : 'system_default',
+                          electronVersion: typeof info.diagnostics.electronVersion === 'string' ? info.diagnostics.electronVersion : '',
+                          chromiumVersion: typeof info.diagnostics.chromiumVersion === 'string' ? info.diagnostics.chromiumVersion : '',
+                          os: typeof info.diagnostics.os === 'string' ? info.diagnostics.os : ''
+                        }
+                      : null;
+                    latestYtmHandoffMeta = {
+                      operationId: infoOpId,
+                      ytmPhase: typeof info.ytmPhase === 'string' ? info.ytmPhase : null,
+                      bridgeDetected: Boolean(info.bridgeDetected),
+                      message: typeof info.message === 'string' ? info.message : '',
+                      diagnosticCategory: safeDiag ? safeDiag.diagnosticCategory : null,
+                      diagnostics: safeDiag
+                    };
+                  }
+                }
+                if (typeof opts.onPhase === 'function') {
+                  opts.onPhase(phase, info);
+                }
+                if (phase !== 'WAITING_FOR_USER' && phase !== 'NETWORK_BLOCKED' && providerAuthService) {
+                  const current = providerAuthService.getStatus('youtube');
+                  if (current && (!opId || current.operationId === opId)) {
+                    emitIntegrationState(current);
+                  }
+                }
+              },
+              onDispose: () => {
+                if (activeYtmHandoff === handle) {
+                  activeYtmHandoff = null;
+                }
+              }
+            });
+            activeYtmHandoff = handle;
+            return handle;
+          }
+          return new SessionLoginWindow({
+            provider,
+            ...opts,
+            parentWindow: mainWindow
+          });
+        },
         youtubeAdapter,
         spotifyAdapter,
         soundcloudAdapter,
@@ -2342,7 +2440,7 @@ ipcMain.on('window-minimize', () => {
         const cleanProvider = typeof provider === 'string' ? provider.trim().toLowerCase() : '';
         const popupStatus = providerAuthService.getStatus(cleanProvider);
         if (ACTIVE_POPUP_STATES.has(popupStatus.state) || popupStatus.pendingBrandAccounts) {
-          return popupStatus;
+          return cleanProvider === 'youtube' ? attachYtmHandoffMeta(popupStatus) : popupStatus;
         }
         const hasTerminalPopupOutcome = popupStatus.state === 'CANCELLED' || popupStatus.state === 'FAILED';
         if (cleanProvider === 'youtube') {
@@ -2350,8 +2448,15 @@ ipcMain.on('window-minimize', () => {
           const safeAccount = sanitizeYouTubeAccountSnapshot(yt.ytmAccount);
           const ytStorageErr = yt.status === 'SECURE_STORAGE_UNAVAILABLE' ||
             yt.status === 'MASTER_KEY_RECOVERY_REQUIRED' ||
-            yt.status === 'CORRUPTED_OR_RECOVERY_REQUIRED';
-          return {
+            yt.status === 'CORRUPTED_OR_RECOVERY_REQUIRED' ||
+            yt.status === 'CORRUPTED_VAULT';
+          const resolvedCode = typeof yt.code === 'string'
+            ? yt.code
+            : (ytStorageErr ? yt.status : popupStatus.errorCode);
+          const resolvedDiagnosticCategory = typeof yt.diagnosticCategory === 'string'
+            ? yt.diagnosticCategory
+            : (yt.status === 'MASTER_KEY_RECOVERY_REQUIRED' ? 'VAULT_RECOVERY' : null);
+          const base = {
             ...popupStatus,
             provider: 'youtube',
             state: yt.ytmConnected ? 'CONNECTED' : (ytStorageErr ? 'FAILED' : popupStatus.state),
@@ -2362,12 +2467,15 @@ ipcMain.on('window-minimize', () => {
             account: safeAccount,
             accounts: safeAccount ? [safeAccount] : popupStatus.accounts,
             status: typeof yt.status === 'string' ? yt.status : 'READY_SIGNED_OUT',
-            code: typeof yt.code === 'string' ? yt.code : null,
+            code: typeof yt.code === 'string' ? yt.code : (ytStorageErr ? yt.status : null),
             error: typeof yt.error === 'string' ? yt.error : null,
-            errorCode: typeof yt.code === 'string' ? yt.code : popupStatus.errorCode,
+            errorCode: resolvedCode || null,
             errorMessage: typeof yt.error === 'string' ? yt.error : popupStatus.errorMessage,
+            recoveryRequired: Boolean(yt.recoveryRequired || yt.status === 'MASTER_KEY_RECOVERY_REQUIRED'),
+            diagnosticCategory: resolvedDiagnosticCategory,
             googleDataOAuth: { hasRefreshToken: Boolean(yt.googleDataOAuth && yt.googleDataOAuth.hasRefreshToken) }
           };
+          return attachYtmHandoffMeta(base);
         }
         if (cleanProvider === 'spotify') {
           const sp = sanitizeExternalSessionStatus(externalSessionService.getStatus());
@@ -2526,6 +2634,28 @@ ipcMain.on('window-minimize', () => {
             code: err && err.code ? err.code : 'CONFIRM_CANDIDATE_FAILED',
             error: sanitizeIntegrationErrorMessage(err)
           };
+        }
+      });
+
+      ipcMain.handle('integration:open-extension-folder', async (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const targetDir = resolveExtensionFolderPath({
+            isPackaged: app.isPackaged,
+            resourcesPath: process.resourcesPath
+          });
+          if (!targetDir || !fs.existsSync(targetDir)) {
+            return { success: false, error: 'EXTENSION_FOLDER_NOT_FOUND' };
+          }
+          const openErr = await shell.openPath(targetDir);
+          if (openErr) {
+            return { success: false, error: 'OPEN_FOLDER_FAILED' };
+          }
+          return { success: true };
+        } catch (_) {
+          return { success: false, error: 'OPEN_FOLDER_FAILED' };
         }
       });
 
@@ -2836,6 +2966,8 @@ ipcMain.on('window-minimize', () => {
           let status = 'READY_SIGNED_OUT';
           let code = null;
           let error = null;
+          let diagnosticCategory = null;
+          let recoveryRequired = false;
           let authStatus = null;
 
           if (serverPort) {
@@ -2846,8 +2978,12 @@ ipcMain.on('window-minimize', () => {
                 if (authStatus && typeof authStatus.status === 'string') {
                   status = authStatus.status;
                 }
-                code = (authStatus && authStatus.code) ? authStatus.code : null;
-                error = (authStatus && authStatus.error) ? authStatus.error : null;
+                code = (authStatus && typeof authStatus.code === 'string') ? authStatus.code : null;
+                error = (authStatus && typeof authStatus.error === 'string') ? authStatus.error : null;
+                diagnosticCategory = (authStatus && typeof authStatus.diagnosticCategory === 'string')
+                  ? authStatus.diagnosticCategory
+                  : null;
+                recoveryRequired = Boolean(authStatus && authStatus.recoveryRequired);
 
                 if (status === 'READY_CONNECTED') {
                   ytmConnected = true;
@@ -2866,7 +3002,8 @@ ipcMain.on('window-minimize', () => {
                   status === 'LOADING' ||
                   status === 'SECURE_STORAGE_UNAVAILABLE' ||
                   status === 'MASTER_KEY_RECOVERY_REQUIRED' ||
-                  status === 'CORRUPTED_OR_RECOVERY_REQUIRED'
+                  status === 'CORRUPTED_OR_RECOVERY_REQUIRED' ||
+                  status === 'CORRUPTED_VAULT'
                 ) {
                   ytmConnected = false;
                   ytmAccount = null;
@@ -2895,6 +3032,8 @@ ipcMain.on('window-minimize', () => {
             status,
             code,
             error,
+            diagnosticCategory,
+            recoveryRequired,
             authStatus,
             googleDataOAuth
           };
@@ -2907,6 +3046,8 @@ ipcMain.on('window-minimize', () => {
             status: 'READY_SIGNED_OUT',
             code: null,
             error: null,
+            diagnosticCategory: null,
+            recoveryRequired: false,
             authStatus: null,
             googleDataOAuth: { hasRefreshToken: false }
           };

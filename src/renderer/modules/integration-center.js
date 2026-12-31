@@ -27,7 +27,7 @@
       reconnectLabel: 'Reconnect YouTube Music',
       statusAccent: '#4ade80',
       connectedFallback: 'YouTube Music session verified and connected.',
-      waitingMessage: 'Finish signing in to YouTube Music in the popup window.',
+      waitingMessage: 'Complete Google sign-in in your browser, then click Eclipse Connect to finish.',
       verifyingMessage: 'Verifying your YouTube Music session...'
     },
     spotify: {
@@ -49,6 +49,16 @@
       verifyingMessage: 'Verifying your SoundCloud session...'
     }
   });
+
+  const YTM_PHASE_MESSAGES = Object.freeze({
+    opening_browser: 'Opening browser...',
+    waiting_google_signin: 'Waiting for Google sign-in...',
+    waiting_bridge: 'Waiting for Eclipse Connect...',
+    verifying: 'Verifying YouTube Music session...',
+    bridge_missing: 'Browser bridge not available. Load the Eclipse Connect extension once in your browser, then try again.'
+  });
+  const YTM_MASTER_KEY_RECOVERY_MESSAGE =
+    'Your existing encrypted YouTube Music account file was preserved and cannot be decrypted with the current key. Restore the matching key or reconnect manually after backing up the file.';
 
   let opCounter = 0;
   let listenersAttached = false;
@@ -111,6 +121,7 @@
       unreachable: false,
       inMemoryOnly: false,
       storageWarning: '',
+      ytmPhase: '',
       busy: false
     };
   }
@@ -415,6 +426,12 @@
         } else if (m.state === STATES.EXPIRED) {
           card.status.textContent = 'Reconnect required';
           card.status.style.color = '#fbbf24';
+        } else if (provider === 'youtube' && m.errorCode === 'MASTER_KEY_RECOVERY_REQUIRED') {
+          card.status.textContent = 'Recovery required';
+          card.status.style.color = '#fbbf24';
+        } else if (provider === 'youtube' && m.ytmPhase === 'bridge_missing') {
+          card.status.textContent = 'Browser bridge not available';
+          card.status.style.color = '#fbbf24';
         } else if (isActiveFlowState(m.state)) {
           card.status.textContent = getStateLabel(m.state);
           card.status.style.color = 'var(--md-sys-color-primary)';
@@ -598,12 +615,57 @@
     setHidden(d.ytmCandidatesWrap, false);
   }
 
+  function renderYoutubeBridgeAction(pd, m) {
+    const api = getApi();
+    const shouldShow = (
+      m.ytmPhase === 'bridge_missing' &&
+      Boolean(api && typeof api.integrationOpenExtensionFolder === 'function')
+    );
+    let wrap = getEl('ic-ytm-bridge-actions');
+    if (!shouldShow) {
+      if (wrap) setHidden(wrap, true);
+      return;
+    }
+    if (!wrap && pd.message && pd.message.parentNode && typeof pd.message.parentNode.insertBefore === 'function') {
+      wrap = document.createElement('div');
+      wrap.id = 'ic-ytm-bridge-actions';
+      wrap.className = 'ic-actions';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'ic-ytm-open-extension-folder';
+      btn.className = 'btn-outline-pill ic-btn-sm';
+      btn.textContent = 'Open extension folder';
+      btn.addEventListener('click', () => {
+        const currentApi = getApi();
+        if (!currentApi || typeof currentApi.integrationOpenExtensionFolder !== 'function') return;
+        Promise.resolve(currentApi.integrationOpenExtensionFolder()).catch(() => {
+          notifyToast('Unable to open the Eclipse Connect extension folder.', 'error');
+        });
+      });
+      wrap.appendChild(btn);
+      pd.message.parentNode.insertBefore(wrap, pd.message.nextSibling || null);
+    }
+    if (wrap) setHidden(wrap, false);
+  }
+
   function renderProvider(provider, d) {
     const pd = getProviderDom(provider);
     const meta = PROVIDER_META[provider];
     const m = models[provider];
+    const isYtmRecovery = provider === 'youtube' && m.errorCode === 'MASTER_KEY_RECOVERY_REQUIRED';
+    const isYtmBridgeMissing = provider === 'youtube' && m.ytmPhase === 'bridge_missing';
 
-    updateBadgeEl(pd.badge, m.state);
+    if (isYtmRecovery && pd.badge) {
+      pd.badge.textContent = 'Recovery required';
+      pd.badge.dataset.state = m.state;
+      pd.badge.dataset.tone = 'warning';
+    } else if (isYtmBridgeMissing && pd.badge) {
+      pd.badge.textContent = 'Bridge unavailable';
+      pd.badge.dataset.state = m.state;
+      pd.badge.dataset.tone = 'warning';
+    } else {
+      updateBadgeEl(pd.badge, m.state);
+    }
 
     if (provider === 'youtube' && d.ytmGoogleOauthBadge) {
       if (m.googleDataOAuth && m.googleDataOAuth.hasRefreshToken === true) {
@@ -674,7 +736,7 @@
     const activeFlow = isActiveFlowState(m.state);
     if (pd.connect) {
       pd.connect.disabled = activeFlow;
-      if (m.state === STATES.EXPIRED) {
+      if (m.state === STATES.EXPIRED || isYtmRecovery) {
         pd.connect.textContent = meta.reconnectLabel;
       } else if (m.state === STATES.FAILED || m.state === STATES.NETWORK_BLOCKED) {
         pd.connect.textContent = 'Try again';
@@ -689,11 +751,15 @@
     if (isBlocked) {
       setInlineMessage(pd.message, '', 'info');
     } else if (m.error) {
-      setInlineMessage(pd.message, m.error, 'error');
+      setInlineMessage(pd.message, m.error, (isYtmRecovery || isYtmBridgeMissing) ? 'warning' : 'error');
     } else if (m.message) {
-      setInlineMessage(pd.message, m.message, m.state === STATES.CONNECTED ? 'success' : 'info');
+      setInlineMessage(pd.message, m.message, isYtmBridgeMissing ? 'warning' : (m.state === STATES.CONNECTED ? 'success' : 'info'));
     } else {
       setInlineMessage(pd.message, '', 'info');
+    }
+
+    if (provider === 'youtube') {
+      renderYoutubeBridgeAction(pd, m);
     }
   }
 
@@ -784,6 +850,17 @@
       ? payload.errorMessage.trim()
       : (typeof payload.error === 'string' && payload.error.trim() ? payload.error.trim() : '');
     const rawMessage = typeof payload.message === 'string' ? payload.message.trim() : '';
+    const rawYtmPhase = provider === 'youtube'
+      ? (
+          (typeof payload.ytmPhase === 'string' && payload.ytmPhase.trim()) ||
+          (payload.diagnostics && typeof payload.diagnostics.ytmPhase === 'string' && payload.diagnostics.ytmPhase.trim()) ||
+          ''
+        ).toLowerCase()
+      : '';
+    const ytmPhaseMsg = (provider === 'youtube' && rawYtmPhase && Object.prototype.hasOwnProperty.call(YTM_PHASE_MESSAGES, rawYtmPhase))
+      ? YTM_PHASE_MESSAGES[rawYtmPhase]
+      : '';
+    const rawStateToken = String(payload.state || payload.status || payload.sessionStatus || '').trim().toUpperCase();
 
     const normalized = normalizeState(
       payload.state || payload.status || payload.sessionStatus,
@@ -812,6 +889,7 @@
       m.operationId = null;
       m.unreachable = true;
       m.errorCode = 'NETWORK_BLOCKED';
+      if (provider === 'youtube') m.ytmPhase = '';
       m.error = formatNetworkBlockedMessage(provider);
       m.message = '';
       renderAll();
@@ -825,6 +903,7 @@
       m.operationId = null;
       m.unreachable = false;
       m.errorCode = errorCode;
+      if (provider === 'youtube') m.ytmPhase = '';
       m.error = '';
       m.message = `${meta.name} sign-in cancelled.`;
       renderAll();
@@ -842,6 +921,7 @@
       if (provider === 'youtube') {
         m.candidates = [];
         m.pendingToken = '';
+        m.ytmPhase = '';
       }
       m.state = STATES.CONNECTED;
       m.connected = true;
@@ -867,6 +947,7 @@
       m.operationId = null;
       m.unreachable = false;
       m.errorCode = 'EXPIRED';
+      if (provider === 'youtube') m.ytmPhase = '';
       m.error = '';
       m.message = rawError || rawMessage || `Your ${meta.name} session expired. Reconnect to continue.`;
       renderAll();
@@ -884,7 +965,12 @@
       m.unreachable = false;
       m.errorCode = '';
       m.error = '';
-      if (normalized === STATES.OPENING) {
+      if (provider === 'youtube') {
+        m.ytmPhase = rawYtmPhase;
+      }
+      if (provider === 'youtube' && ytmPhaseMsg) {
+        m.message = ytmPhaseMsg;
+      } else if (normalized === STATES.OPENING) {
         m.message = rawMessage || `Opening ${meta.name} sign-in...`;
       } else if (normalized === STATES.WAITING_FOR_USER) {
         m.message = rawMessage || meta.waitingMessage;
@@ -896,15 +982,35 @@
       return;
     }
 
-    if (normalized === STATES.FAILED || payload.success === false || Boolean(rawError)) {
+    const isYtmMasterKeyRecovery = provider === 'youtube' && (
+      errorCode === 'MASTER_KEY_RECOVERY_REQUIRED' ||
+      rawStateToken === 'MASTER_KEY_RECOVERY_REQUIRED'
+    );
+    const isYtmBridgeMissingError = provider === 'youtube' && (
+      rawYtmPhase === 'bridge_missing' ||
+      errorCode === 'BRIDGE_MISSING'
+    );
+
+    if (normalized === STATES.FAILED || payload.success === false || Boolean(rawError) || isYtmMasterKeyRecovery || isYtmBridgeMissingError) {
       if (!fromEvent && isActiveFlowState(m.state)) return;
       m.state = STATES.FAILED;
       m.connected = false;
       m.busy = false;
       m.operationId = null;
       m.unreachable = false;
-      m.errorCode = errorCode || 'AUTH_FAILED';
-      m.error = rawError || rawMessage || `${meta.name} sign-in did not complete.`;
+      if (isYtmMasterKeyRecovery) {
+        m.errorCode = 'MASTER_KEY_RECOVERY_REQUIRED';
+        m.ytmPhase = '';
+        m.error = YTM_MASTER_KEY_RECOVERY_MESSAGE;
+      } else if (isYtmBridgeMissingError) {
+        m.errorCode = errorCode || 'BRIDGE_MISSING';
+        m.ytmPhase = 'bridge_missing';
+        m.error = YTM_PHASE_MESSAGES.bridge_missing;
+      } else {
+        m.errorCode = errorCode || 'AUTH_FAILED';
+        if (provider === 'youtube') m.ytmPhase = '';
+        m.error = rawError || rawMessage || `${meta.name} sign-in did not complete.`;
+      }
       m.message = '';
       renderAll();
       dispatchStateChange(provider);
@@ -929,6 +1035,7 @@
     if (provider === 'youtube') {
       m.candidates = [];
       m.pendingToken = '';
+      m.ytmPhase = '';
     }
     m.message = rawMessage || '';
     renderAll();
@@ -1008,10 +1115,11 @@
     m.error = '';
     m.errorCode = '';
     m.unreachable = false;
-    m.message = `Opening ${meta.name} sign-in...`;
+    m.message = provider === 'youtube' ? YTM_PHASE_MESSAGES.opening_browser : `Opening ${meta.name} sign-in...`;
     if (provider === 'youtube') {
       m.candidates = [];
       m.pendingToken = '';
+      m.ytmPhase = 'opening_browser';
     }
     renderAll();
 
@@ -1051,6 +1159,7 @@
     if (provider === 'youtube') {
       m.candidates = [];
       m.pendingToken = '';
+      m.ytmPhase = '';
     }
     m.state = STATES.CANCELLED;
     m.message = `${meta.name} sign-in cancelled.`;
@@ -1095,6 +1204,7 @@
       if (provider === 'youtube') {
         m.candidates = [];
         m.pendingToken = '';
+        m.ytmPhase = '';
       }
 
       if (res && typeof res === 'object' && (res.state || Array.isArray(res.accounts) || res.connected !== undefined)) {
@@ -1193,6 +1303,7 @@
     m.busy = true;
     m.candidates = [];
     m.pendingToken = '';
+    m.ytmPhase = 'verifying';
     m.error = '';
     m.message = 'Confirming selected YouTube Music account...';
     renderAll();
@@ -1509,6 +1620,10 @@
     if (resizeBound) {
       window.removeEventListener('resize', syncTabOrientation);
       resizeBound = false;
+    }
+    const bridgeActions = getEl('ic-ytm-bridge-actions');
+    if (bridgeActions && bridgeActions.parentNode && typeof bridgeActions.parentNode.removeChild === 'function') {
+      bridgeActions.parentNode.removeChild(bridgeActions);
     }
   }
 

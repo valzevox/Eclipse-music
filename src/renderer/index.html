@@ -4143,10 +4143,6 @@
   <div class="modal-backdrop hidden" id="link-import-modal">
     <div class="dialog-card">
       <h3 id="link-import-title">Import from link</h3>
-      <div class="sp-modes" id="link-modes">
-        <button type="button" class="active" data-mode="link" id="link-mode-link">Playlist link</button>
-        <button type="button" data-mode="login" id="link-mode-login">Log in</button>
-      </div>
       <div class="link-pane sp-pane" data-mode="link">
         <div style="position: relative; width: 100%; margin-bottom: 12px;">
           <span style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; color: var(--md-sys-color-on-surface-variant); pointer-events: none;">
@@ -4159,45 +4155,6 @@
           <label class="dialog-label">Import into</label>
           <input type="hidden" id="link-import-name-input">
           <select id="link-import-target" class="pill-text-input" style="height: 40px; padding: 0 14px; margin-top: 4px;"><option value="__new__">Create new playlist</option><option value="__favorites__">Add directly to Favorites (Liked Songs)</option></select>
-        </div>
-      </div>
-      <div class="link-pane sp-pane hidden" data-mode="login">
-        <div style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 12px; line-height: 1.4;">Connect your YouTube Music account to sync your library, likes, and playlists.</div>
-        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
-          <button type="button" class="btn-outline-pill" id="btn-google-login">Connect YouTube Music</button>
-          <button type="button" class="btn-outline-pill hidden" id="btn-google-logout">Log out</button>
-          <span id="google-login-status" style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-outline); word-break: break-word;">Not connected</span>
-        </div>
-        <div style="display: flex; gap: 16px; margin-bottom: 12px;">
-          <label style="display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--font-scale, 1)); cursor: pointer;">
-            <input type="checkbox" id="google-chk-likes" class="m3-checkbox" checked> <span>Liked songs</span>
-          </label>
-          <label style="display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--font-scale, 1)); cursor: pointer;">
-            <input type="checkbox" id="google-chk-playlists" class="m3-checkbox" checked> <span>Playlists</span>
-          </label>
-        </div>
-        <div style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px;">
-          <label class="dialog-label">Import into</label>
-          <select class="pill-select" id="google-import-target" style="display:none">
-            <option value="new">Separate playlists</option>
-          </select>
-          <div class="m3-dropdown" id="google-target-dropdown">
-            <button class="m3-dropdown-trigger" id="google-target-trigger" type="button">
-              <span id="google-target-label">Separate playlists</span>
-              <svg class="m3-dropdown-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
-            </button>
-            <div class="m3-dropdown-menu" id="google-target-menu">
-              <button class="m3-dropdown-option selected" data-value="new" type="button">Separate playlists</button>
-            </div>
-          </div>
-        </div>
-        <div class="sp-warning">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-            <line x1="12" y1="9" x2="12" y2="13"></line>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-          </svg>
-          <span>We don't steal anything, and Eclipse is open-source. Want zero risk? Import a single playlist by link instead.</span>
         </div>
       </div>
       <div id="link-import-progress-wrap" class="hidden" style="display: none !important; margin-bottom: 16px; flex-direction: column; align-items: center; gap: 8px;">

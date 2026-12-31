@@ -190,8 +190,6 @@ function createImportHarness(electronAPI) {
     closeLinkImportModal() {},
     clearImportError() {},
     linkImportError: null,
-    googleChkLikes: { checked: true },
-    googleChkPlaylists: { checked: true },
     localStorage: { getItem() { return null; }, setItem() {} },
     showImportSpinnerToast() {},
     dismissImportSpinnerToast() {},
@@ -219,15 +217,8 @@ function createImportHarness(electronAPI) {
   const autoEnd = src.indexOf('\n}', autoImplStart) + 2;
   assert.ok(autoStart > 0 && autoImplStart > autoStart && autoEnd > autoImplStart, 'autoSyncYtmLibraryOnLogin function bounds');
 
-  const importAnchor = src.indexOf('includePlaylistTracks: true');
-  const importStart = src.lastIndexOf('async function ', importAnchor);
-  const importEnd = src.indexOf('\n}', importAnchor) + 2;
-  assert.ok(importStart > 0 && importEnd > importStart, 'googleImportLibrary function bounds');
-  const fnMatch = src.slice(importStart, importStart + 80).match(/async function (\w+)/);
-  const importFnName = fnMatch ? fnMatch[1] : 'googleImportLibrary';
-
   vm.runInNewContext(
-    src.slice(autoStart, autoEnd) + '\n' + src.slice(importStart, importEnd) + `\nthis.__manualImportFn = ${importFnName};`,
+    src.slice(autoStart, autoEnd),
     sandbox,
     { filename: 'import.js' }
   );
@@ -378,14 +369,11 @@ test('C: partial cache restore -> reopen -> scroll fetches page 2 only; account 
   assert.equal(calls[2].opts.expectedAccountId, 'acc_B');
 });
 
-test('D: autoSyncYtmLibraryOnLogin is summary-only vs googleImportLibrary passes includePlaylistTracks:true and surfaces error', async () => {
+test('D: autoSyncYtmLibraryOnLogin stays summary-only and manual sync callers remain wired after login-tab removal', async () => {
   const calls = [];
-  const { sandbox, toasts } = createImportHarness({
+  const { sandbox } = createImportHarness({
     googleImportLibrary: async (opts) => {
       calls.push(opts);
-      if (opts.includePlaylistTracks) {
-        return { success: false, error: 'Detail fetch failed' };
-      }
       return { success: true, likes: [], playlists: [{ id: 'PL1', title: 'Summary PL', tracksHydrated: false }], albums: [] };
     }
   });
@@ -394,11 +382,20 @@ test('D: autoSyncYtmLibraryOnLogin is summary-only vs googleImportLibrary passes
   assert.equal(calls.length, 1);
   assert.equal(calls[0].includePlaylistTracks, undefined, 'autoSync must remain summary-only');
 
-  await sandbox.__manualImportFn();
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].includePlaylistTracks, true, 'manual import must pass includePlaylistTracks:true');
-  assert.ok(toasts.some(t => t.type === 'error' && t.msg.includes('Detail fetch failed')), 'must surface error on failure');
-  assert.equal(sandbox.state.playlists.length, 0, 'must not create empty playlists on failed manual import');
+  const importSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'import.js'), 'utf8');
+  assert.equal(importSrc.includes('handleGoogleLoginImport'), false, 'deleted login import handler must not remain');
+  assert.equal(importSrc.includes('includePlaylistTracks: true'), false, 'login-pane includePlaylistTracks call must be removed');
+
+  const artistSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'artist.js'), 'utf8');
+  assert.ok(artistSrc.includes("btn-albums-sync-now"));
+  assert.ok(artistSrc.includes("btn-albums-empty-sync"));
+  assert.ok(artistSrc.includes("autoSyncYtmLibraryOnLogin(null, { trigger: 'manual' })"));
+
+  const libSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'library.js'), 'utf8');
+  assert.ok(libSrc.includes('playlists-sync-ytm-btn'));
+  assert.ok(libSrc.includes('playlists-recover-ytm-btn'));
+  assert.ok(libSrc.includes("autoSyncYtmLibraryOnLogin(null, { trigger: 'manual' })"));
+  assert.ok(libSrc.includes("autoSyncYtmLibraryOnLogin(null, { trigger: 'manual', recoverDeletedPlaylists: true })"));
 });
 
 test('E: renderer public album browsing calls ytmPublicAlbum without user cookies', async () => {
@@ -423,139 +420,114 @@ test('E: renderer public album browsing calls ytmPublicAlbum without user cookie
   assert.equal(album._tracks[0].title, 'Public Track');
 });
 
-test('P1.3 A: manual import with 2 playlists (1 ok, 2 error) imports 1 and does not create empty playlist 2', async () => {
+test('Public link import: handleLinkImportAction imports public playlist URL without Google login', async () => {
+  const fetchCalls = [];
+  const created = [];
   const toasts = [];
-  const { sandbox } = createImportHarness({
-    googleImportLibrary: async () => ({
-      success: true,
-      accountId: 'accA',
-      tracks: [],
-      playlists: [
-        { id: 'PL_OK', name: 'Good Mix', complete: true, tracksHydrated: true, tracks: [{ id: 't1', title: 'Track 1' }] },
-        { id: 'PL_ERR', name: 'Broken Mix', failed: true, tracksHydrated: false, tracks: [] }
-      ],
-      albums: []
-    })
-  });
-  sandbox.showToast = (msg, type) => toasts.push({ msg, type });
-  sandbox.document.getElementById = () => null;
-  sandbox.document.getElementById = () => null;
-  sandbox.isSameTrack = (a, b) => a && b && a.id === b.id;
-  sandbox.stampAddedAt = (t) => t;
-  sandbox.sanitizeTrackForStorage = (t) => t;
-  sandbox.updateFavoritesBadge = () => {};
-  sandbox.updateFavoriteIcon = () => {};
-  sandbox.hydrateMissingPlaylistCovers = () => {};
-  sandbox.createPlaylist = (name, tracks, cover) => {
-    const pl = { id: 'pl-' + (sandbox.state.playlists.length + 1), name, tracks: tracks || [], cover };
-    sandbox.state.playlists.push(pl);
-    return pl;
-  };
-  await sandbox.handleGoogleLoginImport();
+  const importSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'import.js'), 'utf8');
+  const start = importSrc.indexOf('async function handleLinkImportAction()');
+  const end = importSrc.indexOf('\nfunction formatTrackForExport(', start);
+  assert.ok(start > 0 && end > start, 'handleLinkImportAction bounds');
 
-  assert.equal(sandbox.state.playlists.length, 1);
-  assert.equal(sandbox.state.playlists[0].name, 'Good Mix');
-  assert.ok(toasts.some(t => t.msg.includes('Broken Mix')), 'must surface partial import notice naming skipped playlist');
+  const urlEl = makeElement('link-import-url');
+  urlEl.value = 'https://music.youtube.com/playlist?list=PL_PUBLIC_1';
+  const targetEl = makeElement('link-import-target');
+  targetEl.value = '__new__';
+  const confirmEl = makeElement('btn-confirm-link-import');
+  confirmEl.dataset = {};
+
+  const sandbox = {
+    console,
+    Date,
+    Set,
+    Array,
+    Object,
+    String,
+    Promise,
+    JSON,
+    encodeURIComponent,
+    googleConnected: false,
+    currentLinkImportPlatform: 'ytmusic',
+    linkImportUrl: urlEl,
+    linkImportError: null,
+    btnConfirmLinkImport: confirmEl,
+    state: { serverPort: 45678, playlists: [], favorites: [], currentView: 'library', currentPlaylistId: null },
+    document: {
+      getElementById: (id) => (id === 'link-import-target' ? targetEl : null)
+    },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    clearImportError: () => {},
+    showImportError: () => {},
+    closeLinkImportModal: () => {},
+    showImportSpinnerToast: () => {},
+    dismissImportSpinnerToast: () => {},
+    classifyImportError: (_p, _s, d) => ({ userMessage: (d && d.error) || 'Failed' }),
+    showToast: (msg, type) => toasts.push({ msg, type }),
+    setPlatform: () => {},
+    beginBusy: () => {},
+    endBusy: () => {},
+    fetch: async (url) => {
+      fetchCalls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          name: 'Public Mix',
+          cover: 'https://example.com/cover.jpg',
+          tracks: [{ id: 'pub_t1', title: 'Public Track 1', artist: 'Artist' }]
+        })
+      };
+    },
+    matchSpotifyTracks: async (tracks) => tracks,
+    getTrackCanonicalId: (t) => t.id || t.title,
+    stampAddedAt: (t) => t,
+    sanitizeTrackForStorage: (t) => t,
+    hydrateMissingPlaylistCovers: () => {},
+    renderPlaylistsList: () => {},
+    createPlaylist: (name, tracks, cover) => {
+      const pl = { id: 'pl-' + (created.length + 1), name, tracks, cover };
+      created.push(pl);
+      sandbox.state.playlists.push(pl);
+      return pl;
+    }
+  };
+
+  vm.runInNewContext(importSrc.slice(start, end) + '\nthis._run = handleLinkImportAction;', sandbox, { filename: 'import.js' });
+  await sandbox._run();
+
+  assert.equal(fetchCalls.length, 1);
+  assert.ok(fetchCalls[0].includes('/api/playlist-import?url='));
+  assert.equal(created.length, 1);
+  assert.equal(created[0].name, 'Public Mix');
+  assert.equal(created[0].tracks.length, 1);
+  assert.equal(toasts.filter(t => t.type === 'error').length, 0);
 });
 
-test('P1.3 B: manual import preserves existing local tracks on upstream error', async () => {
+test('P1.3 sync safety: autoSyncYtmLibraryOnLogin preserves existing local playlist tracks on failed/incomplete source', async () => {
   const { sandbox } = createImportHarness({
     googleImportLibrary: async () => ({
       success: true,
       accountId: 'accA',
-      tracks: [],
+      likes: [],
       playlists: [
-        { id: 'PL_ERR', name: 'Local Mix', failed: true, tracksHydrated: false, tracks: [] }
+        { id: 'PL_ERR', name: 'Local Mix', failed: true, tracksHydrated: false, tracks: [] },
+        { id: 'PL_PART', name: 'Partial Mix', complete: false, tracksHydrated: false, tracks: [{ id: 't1', title: 'Only One' }] }
       ],
       albums: []
     })
   });
   sandbox.state.playlists = [
-    { id: 'local-1', ytId: 'PL_ERR', accountId: 'accA', name: 'Local Mix', tracks: [{ id: 'keep1', title: 'Keep Me' }] }
+    { id: 'local-1', ytId: 'PL_ERR', accountId: 'accA', name: 'Local Mix', tracks: [{ id: 'keep1', title: 'Keep Me' }] },
+    { id: 'local-2', ytId: 'PL_PART', accountId: 'accA', name: 'Partial Mix', tracks: [{ id: 't1', title: 'Only One' }, { id: 't2', title: 'Keep Two' }] }
   ];
-  await sandbox.handleGoogleLoginImport();
 
+  await sandbox.autoSyncYtmLibraryOnLogin({ id: 'accA' }, { trigger: 'manual' });
+
+  assert.equal(sandbox.state.playlists.length, 2);
   assert.equal(sandbox.state.playlists[0].tracks.length, 1);
   assert.equal(sandbox.state.playlists[0].tracks[0].id, 'keep1');
-});
-
-test('P1.3 C: manual import with partial complete:false does not destructively reconcile existing local tracks', async () => {
-  const { sandbox } = createImportHarness({
-    googleImportLibrary: async () => ({
-      success: true,
-      accountId: 'accA',
-      tracks: [],
-      playlists: [
-        { id: 'PL_PART', name: 'Partial Mix', complete: false, tracks: [{ id: 't1', title: 'Only One' }] }
-      ],
-      albums: []
-    })
-  });
-  sandbox.state.playlists = [
-    { id: 'local-1', ytId: 'PL_PART', accountId: 'accA', name: 'Partial Mix', tracks: [{ id: 't1', title: 'Only One' }, { id: 't2', title: 'Keep Two' }] }
-  ];
-  await sandbox.handleGoogleLoginImport();
-
-  assert.equal(sandbox.state.playlists[0].tracks.length, 2);
-});
-
-test('P1.3 D: manual import with all playlists error + liked tracks ok imports liked tracks and no empty playlists', async () => {
-  const { sandbox } = createImportHarness({
-    googleImportLibrary: async () => ({
-      success: true,
-      accountId: 'accA',
-      tracks: [],
-      likes: [{ id: 'like1', title: 'Liked Song' }],
-      playlists: [
-        { id: 'PL_ERR1', name: 'Err 1', failed: true, tracks: [] }
-      ],
-      albums: []
-    })
-  });
-  sandbox.document.getElementById = () => null;
-  sandbox.isSameTrack = (a, b) => a && b && a.id === b.id;
-  sandbox.stampAddedAt = (t) => t;
-  sandbox.sanitizeTrackForStorage = (t) => t;
-  sandbox.updateFavoritesBadge = () => {};
-  sandbox.updateFavoriteIcon = () => {};
-  sandbox.hydrateMissingPlaylistCovers = () => {};
-  await sandbox.handleGoogleLoginImport();
-
-  assert.equal(sandbox.state.playlists.length, 0);
-  assert.equal(sandbox.state.favorites.length, 1);
-  assert.equal(sandbox.state.favorites[0].id, 'like1');
-});
-
-test('P1.3 E: manual import with all complete works normally', async () => {
-  const { sandbox } = createImportHarness({
-    googleImportLibrary: async () => ({
-      success: true,
-      accountId: 'accA',
-      tracks: [],
-      likes: [{ id: 'like1', title: 'Liked Song' }],
-      playlists: [
-        { id: 'PL_1', name: 'Mix 1', complete: true, tracksHydrated: true, tracks: [{ id: 't1', title: 'T1' }] }
-      ],
-      albums: []
-    })
-  });
-  sandbox.document.getElementById = () => null;
-  sandbox.isSameTrack = (a, b) => a && b && a.id === b.id;
-  sandbox.stampAddedAt = (t) => t;
-  sandbox.sanitizeTrackForStorage = (t) => t;
-  sandbox.updateFavoritesBadge = () => {};
-  sandbox.updateFavoriteIcon = () => {};
-  sandbox.hydrateMissingPlaylistCovers = () => {};
-  sandbox.createPlaylist = (name, tracks, cover) => {
-    const pl = { id: 'pl-' + (sandbox.state.playlists.length + 1), name, tracks: tracks || [], cover };
-    sandbox.state.playlists.push(pl);
-    return pl;
-  };
-  await sandbox.handleGoogleLoginImport();
-
-  assert.equal(sandbox.state.playlists.length, 1);
-  assert.equal(sandbox.state.playlists[0].tracks.length, 1);
-  assert.equal(sandbox.state.favorites.length, 1);
+  assert.equal(sandbox.state.playlists[1].tracks.length, 2);
 });
 
 test('P1.3 HTTP fallback: artist.js uses /api/ytm/library-cancel and /api/ytm/public-album?albumId=...', async () => {

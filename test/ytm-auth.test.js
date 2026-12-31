@@ -776,3 +776,439 @@ test('P0-A/B/C: 6. startup integration: concurrent init() and already-listening 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function makeEncryptedVaultFixture(dir, accounts, keyBuf = crypto.randomBytes(32), { wrapKeyWith = null } = {}) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+  const plainStr = JSON.stringify(accounts, null, 2);
+  let encrypted = cipher.update(plainStr, 'utf8', 'hex');
+  encrypted += cipher.final('hex');
+  const tag = cipher.getAuthTag().toString('hex');
+  const encPayload = JSON.stringify({
+    enc: true,
+    v: 2,
+    type: 'aes-256-gcm',
+    iv: iv.toString('hex'),
+    tag,
+    data: encrypted,
+  });
+  const encPath = path.join(dir, 'ytm-accounts.enc');
+  const keyPath = path.join(dir, '.ytm-master-key.bin');
+  fs.writeFileSync(encPath, encPayload, 'utf8');
+  const keyHex = keyBuf.toString('hex');
+  if (wrapKeyWith) {
+    fs.writeFileSync(keyPath, wrapKeyWith.encryptString(keyHex), { mode: 0o600 });
+  } else {
+    fs.writeFileSync(keyPath, keyHex, { encoding: 'utf8', mode: 0o600 });
+  }
+  return { encPath, keyPath, keyBuf, keyHex };
+}
+
+test('10.3.1: Valid legacy plaintext hex key + valid v2 AES-256-GCM ciphertext migrates to safeStorage, clears stale error, and survives restart', async () => {
+  const dir = makeTempDir('ytm-103-1-');
+  try {
+    const sampleAccounts = [{ id: 'acc-mig-1', name: 'Migrated', handle: '@mig', cookie: 'SAPISID=mig_secret; SID=sid_secret', isDefault: true }];
+    const { encPath, keyPath, keyHex } = makeEncryptedVaultFixture(dir, sampleAccounts);
+    const ss = makeMockSafeStorage({ available: true });
+    const encHashBefore = sha256File(encPath);
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    mgr._lastLoadError = Object.assign(new Error('stale error'), { code: 'SECURE_STORAGE_UNAVAILABLE' });
+    const loaded = await mgr.init();
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].id, 'acc-mig-1');
+    assert.equal(mgr._lastLoadError, null);
+    assert.equal(fs.existsSync(`${keyPath}.tmp`), false);
+
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'READY_CONNECTED');
+    assert.equal(st.connected, true);
+    assert.equal(st.code, null);
+    assert.equal(st.diagnosticCategory, null);
+    assert.equal(st.recoveryRequired, false);
+
+    // Key is now wrapped with safeStorage, ciphertext unchanged
+    const wrappedDisk = fs.readFileSync(keyPath);
+    assert.equal(/^[0-9a-f]{64}$/i.test(wrappedDisk.toString('utf8').trim()), false);
+    assert.equal(ss.decryptString(wrappedDisk), keyHex);
+    assert.equal(sha256File(encPath), encHashBefore);
+
+    // Restart reads migrated key cleanly
+    const restarted = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await restarted.init();
+    assert.equal(restarted.getAuthStatus().status, 'READY_CONNECTED');
+    assert.equal(restarted.getDefaultAccount().id, 'acc-mig-1');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.2: Missing master key when ytm-accounts.enc exists -> MASTER_KEY_RECOVERY_REQUIRED, no replacement key, SHA-256 preserved', async () => {
+  const dir = makeTempDir('ytm-103-2-');
+  try {
+    const { encPath, keyPath } = makeEncryptedVaultFixture(dir, [{ id: 'acc-miss', name: 'Missing Key', isDefault: true }]);
+    fs.unlinkSync(keyPath);
+    const encHashBefore = sha256File(encPath);
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: makeMockSafeStorage() });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(st.code, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, true);
+    assert.equal(st.connected, false);
+    assert.equal(fs.existsSync(keyPath), false);
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['ytm-accounts.enc']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.3: Wrong plaintext legacy master key (GCM mismatch) -> MASTER_KEY_RECOVERY_REQUIRED, both files SHA-256 preserved', async () => {
+  const dir = makeTempDir('ytm-103-3-');
+  try {
+    const { encPath, keyPath } = makeEncryptedVaultFixture(dir, [{ id: 'acc-wrong', name: 'Wrong Key', cookie: 'SAPISID=topsecret', isDefault: true }]);
+    const wrongHex = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(keyPath, wrongHex, { encoding: 'utf8', mode: 0o600 });
+    const encHashBefore = sha256File(encPath);
+    const keyHashBefore = sha256File(keyPath);
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: makeMockSafeStorage() });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(st.code, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, true);
+    assert.equal(mgr._lastLoadError.code, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(mgr._lastLoadError.recoveryRequired, true);
+    assert.equal(mgr._lastLoadError.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.match(mgr._lastLoadError.message, /Legacy key migration failed to decrypt existing ytm-accounts\.enc/);
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.equal(sha256File(keyPath), keyHashBefore);
+    assert.equal(fs.existsSync(`${keyPath}.tmp`), false);
+    assert.equal(JSON.stringify(st).includes(wrongHex), false);
+    assert.equal(JSON.stringify(st).includes('topsecret'), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.4: Wrong safeStorage-wrapped master key (GCM mismatch) -> MASTER_KEY_RECOVERY_REQUIRED, files preserved, cache cleared', async () => {
+  const dir = makeTempDir('ytm-103-4-');
+  try {
+    const ss = makeMockSafeStorage();
+    const { encPath, keyPath } = makeEncryptedVaultFixture(dir, [{ id: 'acc-ss-wrong', name: 'SS Wrong', isDefault: true }], crypto.randomBytes(32), { wrapKeyWith: ss });
+    const wrongHex = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(keyPath, ss.encryptString(wrongHex), { mode: 0o600 });
+    const encHashBefore = sha256File(encPath);
+    const keyHashBefore = sha256File(keyPath);
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(st.code, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, true);
+    assert.equal(mgr._cachedMasterKey, null);
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.equal(sha256File(keyPath), keyHashBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.5: Corrupted ciphertext envelope (invalid iv/tag/data hex) -> distinct CORRUPTED_VAULT, byte-for-byte preserved', async () => {
+  const dir = makeTempDir('ytm-103-5-');
+  try {
+    const keyHex = crypto.randomBytes(32).toString('hex');
+    const encPath = path.join(dir, 'ytm-accounts.enc');
+    const keyPath = path.join(dir, '.ytm-master-key.bin');
+    fs.writeFileSync(keyPath, keyHex, 'utf8');
+    fs.writeFileSync(encPath, JSON.stringify({
+      enc: true,
+      v: 2,
+      type: 'aes-256-gcm',
+      iv: 'zz',
+      tag: '00',
+      data: 'not-hex',
+    }), 'utf8');
+    const encHashBefore = sha256File(encPath);
+    const keyHashBefore = sha256File(keyPath);
+
+    // Direct load via legacy migration path
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: makeMockSafeStorage() });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'CORRUPTED_OR_RECOVERY_REQUIRED');
+    assert.equal(st.code, 'CORRUPTED_VAULT');
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, true);
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.equal(sha256File(keyPath), keyHashBefore);
+    assert.equal(fs.existsSync(`${keyPath}.tmp`), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.6: Malformed JSON in ytm-accounts.enc -> distinct CORRUPTED_VAULT, byte-for-byte preserved', async () => {
+  const dir = makeTempDir('ytm-103-6-');
+  try {
+    const ss = makeMockSafeStorage();
+    const keyHex = crypto.randomBytes(32).toString('hex');
+    const encPath = path.join(dir, 'ytm-accounts.enc');
+    const keyPath = path.join(dir, '.ytm-master-key.bin');
+    fs.writeFileSync(keyPath, ss.encryptString(keyHex), 'utf8');
+    fs.writeFileSync(encPath, '{malformed-json', 'utf8');
+    const encHashBefore = sha256File(encPath);
+    const keyHashBefore = sha256File(keyPath);
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'CORRUPTED_OR_RECOVERY_REQUIRED');
+    assert.equal(st.code, 'CORRUPTED_VAULT');
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, true);
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.equal(sha256File(keyPath), keyHashBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.7: Decrypted payload with malformed schema (object instead of array) -> distinct CORRUPTED_VAULT, preserved', async () => {
+  const dir = makeTempDir('ytm-103-7-');
+  try {
+    const ss = makeMockSafeStorage();
+    const keyBuf = crypto.randomBytes(32);
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+    let data = cipher.update(JSON.stringify({ not: 'an-array' }), 'utf8', 'hex');
+    data += cipher.final('hex');
+    const tag = cipher.getAuthTag().toString('hex');
+    const encPath = path.join(dir, 'ytm-accounts.enc');
+    const keyPath = path.join(dir, '.ytm-master-key.bin');
+    fs.writeFileSync(encPath, JSON.stringify({ enc: true, v: 2, type: 'aes-256-gcm', iv: iv.toString('hex'), tag, data }), 'utf8');
+    fs.writeFileSync(keyPath, ss.encryptString(keyBuf.toString('hex')), { mode: 0o600 });
+    const encHashBefore = sha256File(encPath);
+    const keyHashBefore = sha256File(keyPath);
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'CORRUPTED_OR_RECOVERY_REQUIRED');
+    assert.equal(st.code, 'CORRUPTED_VAULT');
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, true);
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.equal(sha256File(keyPath), keyHashBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.8: safeStorage unavailable when ytm-accounts.enc exists -> SECURE_STORAGE_UNAVAILABLE (recoveryRequired: false), files preserved', async () => {
+  const dir = makeTempDir('ytm-103-8-');
+  try {
+    const { encPath, keyPath } = makeEncryptedVaultFixture(dir, [{ id: 'acc-no-ss', name: 'No SS', isDefault: true }]);
+    const encHashBefore = sha256File(encPath);
+    const keyHashBefore = sha256File(keyPath);
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: makeMockSafeStorage({ available: false }) });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'SECURE_STORAGE_UNAVAILABLE');
+    assert.equal(st.code, 'SECURE_STORAGE_UNAVAILABLE');
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, false);
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.equal(sha256File(keyPath), keyHashBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.9: DPAPI decryptString failure on wrapped master key -> MASTER_KEY_RECOVERY_REQUIRED, files preserved, saveAccounts fails closed', async () => {
+  const dir = makeTempDir('ytm-103-9-');
+  try {
+    const goodSs = makeMockSafeStorage({ available: true });
+    const { encPath, keyPath } = makeEncryptedVaultFixture(dir, [{ id: 'acc-dpapi', name: 'DPAPI', isDefault: true }], crypto.randomBytes(32), { wrapKeyWith: goodSs });
+    const encHashBefore = sha256File(encPath);
+    const keyHashBefore = sha256File(keyPath);
+
+    const failingSs = makeMockSafeStorage({ available: true, failDecrypt: true });
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: failingSs });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    assert.equal(st.status, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(st.code, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, true);
+    assert.equal(await mgr.saveAccounts(), false);
+    assert.equal(mgr._lastSaveError.code, 'MASTER_KEY_RECOVERY_REQUIRED');
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.equal(sha256File(keyPath), keyHashBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.10: Retry after valid master key restored succeeds on both same instance and fresh restart', async () => {
+  const dir = makeTempDir('ytm-103-10-');
+  try {
+    const ss = makeMockSafeStorage();
+    const { keyPath, keyHex } = makeEncryptedVaultFixture(dir, [{ id: 'acc-retry-k', name: 'Retry Key', cookie: 'SAPISID=ok', isDefault: true }], crypto.randomBytes(32), { wrapKeyWith: ss });
+    const validKeyBytes = fs.readFileSync(keyPath);
+    fs.writeFileSync(keyPath, ss.encryptString(crypto.randomBytes(32).toString('hex')), { mode: 0o600 });
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgr.init();
+    assert.equal(mgr.getAuthStatus().status, 'MASTER_KEY_RECOVERY_REQUIRED');
+
+    // Restore valid wrapped key and retry loadAccounts() on the same instance
+    fs.writeFileSync(keyPath, validKeyBytes, { mode: 0o600 });
+    const reloaded = await mgr.loadAccounts();
+    assert.equal(reloaded.length, 1);
+    assert.equal(reloaded[0].id, 'acc-retry-k');
+    assert.equal(mgr.getAuthStatus().status, 'READY_CONNECTED');
+    assert.equal(mgr.getAuthStatus().recoveryRequired, false);
+    assert.equal(mgr.getAuthStatus().diagnosticCategory, null);
+
+    // Fresh instance also succeeds
+    const mgr2 = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+    await mgr2.init();
+    assert.equal(mgr2.getAuthStatus().status, 'READY_CONNECTED');
+    assert.equal(ss.decryptString(fs.readFileSync(keyPath)), keyHex);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.11: Retry after safeStorage restored succeeds and migrates legacy key cleanly', async () => {
+  const dir = makeTempDir('ytm-103-11-');
+  try {
+    const { keyPath, keyHex } = makeEncryptedVaultFixture(dir, [{ id: 'acc-retry-ss', name: 'Retry SS', cookie: 'SAPISID=ok2', isDefault: true }]);
+    let ssAvailable = false;
+    const baseSs = makeMockSafeStorage({ available: true });
+    const flakySs = {
+      isEncryptionAvailable: () => ssAvailable,
+      getSelectedStorageBackend: () => 'gnome_libsecret',
+      encryptString: (s) => baseSs.encryptString(s),
+      decryptString: (b) => baseSs.decryptString(b),
+    };
+
+    const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: flakySs });
+    await mgr.init();
+    assert.equal(mgr.getAuthStatus().status, 'SECURE_STORAGE_UNAVAILABLE');
+    assert.equal(mgr.getAuthStatus().recoveryRequired, false);
+
+    // safeStorage becomes available -> retry succeeds
+    ssAvailable = true;
+    const loaded = await mgr.loadAccounts();
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].id, 'acc-retry-ss');
+    assert.equal(mgr.getAuthStatus().status, 'READY_CONNECTED');
+    assert.equal(baseSs.decryptString(fs.readFileSync(keyPath)), keyHex);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10.3.12: saveAccounts() refuses to overwrite unreadable existing vault (missing key, wrong key, malformed JSON)', async () => {
+  const cases = ['missing', 'wrong-legacy', 'wrong-wrapped', 'malformed-json'];
+  for (const kind of cases) {
+    const dir = makeTempDir(`ytm-103-12-${kind}-`);
+    try {
+      const ss = makeMockSafeStorage();
+      const { encPath, keyPath } = makeEncryptedVaultFixture(
+        dir,
+        [{ id: 'acc-keep', name: 'Keep Existing', isDefault: true }],
+        crypto.randomBytes(32),
+        { wrapKeyWith: kind === 'wrong-wrapped' || kind === 'malformed-json' ? ss : null }
+      );
+      if (kind === 'missing') {
+        fs.unlinkSync(keyPath);
+      } else if (kind === 'wrong-legacy') {
+        fs.writeFileSync(keyPath, crypto.randomBytes(32).toString('hex'), 'utf8');
+      } else if (kind === 'wrong-wrapped') {
+        fs.writeFileSync(keyPath, ss.encryptString(crypto.randomBytes(32).toString('hex')), 'utf8');
+      } else if (kind === 'malformed-json') {
+        fs.writeFileSync(encPath, '{corrupt', 'utf8');
+      }
+
+      const encHashBefore = sha256File(encPath);
+      const keyExistsBefore = fs.existsSync(keyPath);
+      const keyHashBefore = keyExistsBefore ? sha256File(keyPath) : null;
+
+      const mgr = new YtmAuthManager(dir, null, { isPackaged: true, safeStorage: ss });
+      mgr.accounts = [{ id: 'acc-overwrite', name: 'Should Not Write', isDefault: true }];
+      const ok = await mgr.saveAccounts();
+      assert.equal(ok, false, `saveAccounts must refuse overwrite for case ${kind}`);
+      const expectedCode = kind === 'malformed-json' ? 'CORRUPTED_VAULT' : 'MASTER_KEY_RECOVERY_REQUIRED';
+      assert.equal(mgr._lastSaveError.code, expectedCode, `case ${kind}`);
+      assert.equal(sha256File(encPath), encHashBefore, `enc hash changed for case ${kind}`);
+      assert.equal(fs.existsSync(keyPath), keyExistsBefore, `key existence changed for case ${kind}`);
+      if (keyExistsBefore) {
+        assert.equal(sha256File(keyPath), keyHashBefore, `key hash changed for case ${kind}`);
+      }
+      assert.equal(fs.existsSync(`${encPath}.tmp`), false);
+      assert.equal(fs.existsSync(`${keyPath}.tmp`), false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('10.3.13: No auto-delete/rename/silent key replacement and getAuthStatus() redacts keys, cookies, and emails', async () => {
+  const dir = makeTempDir('ytm-103-13-');
+  try {
+    const secretKeyHex = crypto.randomBytes(32).toString('hex');
+    const secretCookie = 'SAPISID=super_secret_sapisid_99; SID=super_secret_sid_88';
+    const secretEmail = 'private.user@example.com';
+    const encPath = path.join(dir, 'ytm-accounts.enc');
+    const encPayload = JSON.stringify({
+      enc: true,
+      v: 2,
+      type: 'aes-256-gcm',
+      iv: crypto.randomBytes(12).toString('hex'),
+      tag: crypto.randomBytes(16).toString('hex'),
+      data: crypto.randomBytes(24).toString('hex'),
+    });
+    fs.writeFileSync(encPath, encPayload, 'utf8');
+    const encHashBefore = sha256File(encPath);
+
+    const leakingVault = {
+      read: () => {
+        throw new Error(`Vault failed for ${secretEmail} with key ${secretKeyHex} and ${secretCookie}`);
+      },
+      write: async () => {
+        throw new Error('vault write must never be called when enc exists');
+      },
+    };
+    const mgr = new YtmAuthManager(dir, leakingVault, { isPackaged: true, safeStorage: null });
+    await mgr.init();
+    const st = mgr.getAuthStatus();
+    const serialized = JSON.stringify(st);
+
+    assert.equal(st.diagnosticCategory, 'VAULT_RECOVERY');
+    assert.equal(st.recoveryRequired, true);
+    assert.equal(st.connected, false);
+    assert.equal(serialized.includes(secretKeyHex), false, 'status must not leak hex key');
+    assert.equal(serialized.includes('super_secret_sapisid_99'), false, 'status must not leak SAPISID');
+    assert.equal(serialized.includes('super_secret_sid_88'), false, 'status must not leak SID');
+    assert.equal(serialized.includes(secretEmail), false, 'status must not leak email');
+    assert.equal(sha256File(encPath), encHashBefore);
+    assert.deepEqual(fs.readdirSync(dir), ['ytm-accounts.enc']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
