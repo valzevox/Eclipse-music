@@ -604,12 +604,14 @@ test('YtmTvSessionManager lifecycle: signIn, update-credentials atomic persist, 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('fetchTvLibrary fetches liked tracks + playlists with getContinuation() and handles partial failures', async () => {
+test('fetchTvLibrary fetches liked tracks (LM not LL) + playlists with getContinuation() and handles partial failures', async () => {
   const { fetchTvLibrary } = require('../src/main/browser-login/ytm-tv-device-auth');
 
+  const requestedIds = [];
   const mockYt = {
     getPlaylist: async (id) => {
-      if (id === 'LL') {
+      requestedIds.push(id);
+      if (id === 'LM') {
         return {
           items: [{ id: 'vid-1', title: { text: 'Liked Song 1' }, author: { name: 'Artist 1' }, duration: { seconds: 180 } }],
           has_continuation: true,
@@ -632,10 +634,15 @@ test('fetchTvLibrary fetches liked tracks + playlists with getContinuation() and
   const res = await fetchTvLibrary({ getSession: async () => mockYt }, { includePlaylistTracks: true });
   assert.equal(res.success, true);
   assert.equal(res.authMode, 'yt_tv_device_oauth');
+  assert.equal(requestedIds.includes('LM'), true);
+  assert.equal(requestedIds.includes('LL'), false);
   assert.equal(res.likedTracks.length, 2);
+  assert.strictEqual(res.likes, res.likedTracks);
+  assert.strictEqual(res.liked, res.likedTracks);
   assert.equal(res.playlists.length, 1);
   assert.equal(res.playlists[0].tracks.length, 1);
   assert.deepEqual(res.albums, []);
+  assert.deepEqual(res.savedAlbums, []);
   assert.equal(res.partial, false);
 
   // Partial failure: playlists throws, likes succeeds
@@ -649,4 +656,270 @@ test('fetchTvLibrary fetches liked tracks + playlists with getContinuation() and
   assert.equal(partialRes.partial, true);
   assert.equal(partialRes.likedTracks.length, 2);
   assert.equal(partialRes.warnings.length, 1);
+});
+
+test('fetchTvLibrary paginates feed.playlists, deduplicates by normalized ID, and handles cap/continuation failure', async () => {
+  const { fetchTvLibrary } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  const mockYt = {
+    getPlaylists: async () => ({
+      playlists: [
+        { id: 'VLPL1', title: { text: 'Playlist 1' }, video_count: 2 },
+        { id: 'PL2', title: { text: 'Playlist 2' }, video_count: 3 }
+      ],
+      has_continuation: true,
+      getContinuation: async () => ({
+        playlists: [
+          { id: 'PL1', title: { text: 'Playlist 1 Dup' }, video_count: 2 },
+          { id: 'PL3', title: { text: 'Playlist 3' }, video_count: 4 }
+        ],
+        has_continuation: false
+      })
+    })
+  };
+
+  const res = await fetchTvLibrary({ getSession: async () => mockYt }, { doLikes: false, doPlaylists: true });
+  assert.equal(res.success, true);
+  assert.equal(res.partial, false);
+  assert.deepEqual(res.playlists.map((p) => p.id), ['PL1', 'PL2', 'PL3']);
+
+  // Cap reached with has_continuation still true -> partial: true + warning
+  const cappedYt = {
+    getPlaylists: async () => ({
+      playlists: [{ id: 'PL10', title: { text: 'Page 1' } }],
+      has_continuation: true,
+      getContinuation: async () => ({
+        playlists: [{ id: 'PL11', title: { text: 'Page 2' } }],
+        has_continuation: true,
+        getContinuation: async () => ({ playlists: [] })
+      })
+    })
+  };
+  const cappedRes = await fetchTvLibrary({ getSession: async () => cappedYt }, { doLikes: false, doPlaylists: true, maxPlaylistPages: 2 });
+  assert.equal(cappedRes.success, true);
+  assert.equal(cappedRes.partial, true);
+  assert.equal(cappedRes.playlists.length, 2);
+  assert.ok(cappedRes.warnings.some((w) => w.includes('truncated at 2 pages')));
+
+  // Later page continuation throws -> preserves earlier playlists, partial: true
+  const failingContYt = {
+    getPlaylists: async () => ({
+      playlists: [{ id: 'PL20', title: { text: 'Page 1' } }],
+      has_continuation: true,
+      getContinuation: async () => { throw new Error('502 Bad Gateway'); }
+    })
+  };
+  const failContRes = await fetchTvLibrary({ getSession: async () => failingContYt }, { doLikes: false, doPlaylists: true });
+  assert.equal(failContRes.success, true);
+  assert.equal(failContRes.partial, true);
+  assert.equal(failContRes.playlists.length, 1);
+  assert.ok(failContRes.warnings.some((w) => w.includes('502 Bad Gateway')));
+});
+
+test('collectPlaylistTracksWithContinuation returns metadata (pagesFetched, hasMore, complete) and marks library partial on cap', async () => {
+  const { collectPlaylistTracksWithContinuation, fetchTvLibrary } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  const initial = {
+    items: [{ id: 't1', title: { text: 'Track 1' }, author: { name: 'A1' } }],
+    has_continuation: true,
+    getContinuation: async () => ({
+      items: [{ id: 't2', title: { text: 'Track 2' }, author: { name: 'A2' } }],
+      has_continuation: true,
+      getContinuation: async () => ({
+        items: [{ id: 't3', title: { text: 'Track 3' }, author: { name: 'A3' } }],
+        has_continuation: false
+      })
+    })
+  };
+
+  const capped = await collectPlaylistTracksWithContinuation(initial, 2);
+  assert.equal(capped.tracks.length, 2);
+  assert.equal(capped.pagesFetched, 2);
+  assert.equal(capped.hasMore, true);
+  assert.equal(capped.complete, false);
+
+  const full = await collectPlaylistTracksWithContinuation(initial, 5);
+  assert.equal(full.tracks.length, 3);
+  assert.equal(full.pagesFetched, 3);
+  assert.equal(full.hasMore, false);
+  assert.equal(full.complete, true);
+
+  const libRes = await fetchTvLibrary({
+    getSession: async () => ({ getPlaylist: async () => initial })
+  }, { doLikes: true, doPlaylists: false, maxTrackPages: 2 });
+  assert.equal(libRes.success, true);
+  assert.equal(libRes.partial, true);
+  assert.ok(libRes.warnings.some((w) => w.includes('truncated at 2 pages')));
+});
+
+test('fetchTvLibrary enforces expectedAccountId, generation fencing, and AbortSignal cancellation', async () => {
+  const { fetchTvLibrary } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  // Account mismatch before start
+  const mismatchRes = await fetchTvLibrary({
+    _generation: 1,
+    _account: { id: 'acc-2' },
+    getSession: async () => ({})
+  }, { expectedAccountId: 'acc-1' });
+  assert.equal(mismatchRes.success, false);
+  assert.equal(mismatchRes.errorCode, 'ACCOUNT_CHANGED');
+  assert.equal(mismatchRes.status, 409);
+
+  // Generation race during pagination
+  const sessionMgr = {
+    _generation: 1,
+    _account: { id: 'acc-1' },
+    getSession: async () => ({
+      getPlaylist: async () => ({
+        items: [{ id: 't1', title: { text: 'T1' }, author: { name: 'A1' } }],
+        has_continuation: true,
+        getContinuation: async () => {
+          sessionMgr._generation = 2;
+          return { items: [], has_continuation: false };
+        }
+      })
+    })
+  };
+  const raceRes = await fetchTvLibrary(sessionMgr, { expectedAccountId: 'acc-1', doPlaylists: false });
+  assert.equal(raceRes.success, false);
+  assert.equal(raceRes.errorCode, 'ACCOUNT_CHANGED');
+
+  // AbortSignal cancellation (simulating cancel-library-sync)
+  const controller = new AbortController();
+  const cancelRes = await fetchTvLibrary({
+    _generation: 1,
+    _account: { id: 'acc-1' },
+    getSession: async () => ({
+      getPlaylist: async () => {
+        controller.abort();
+        return { items: [], has_continuation: false };
+      }
+    })
+  }, { expectedAccountId: 'acc-1', signal: controller.signal, doPlaylists: false });
+  assert.equal(cancelRes.success, false);
+  assert.equal(cancelRes.errorCode, 'CANCELLED');
+  assert.equal(cancelRes.status, 499);
+});
+
+test('YtmTvSessionManager update-credentials persistence failure does not throw unhandledRejection and fences session', async () => {
+  const { EventEmitter } = require('events');
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { YtmTvSessionManager } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytm-tv-persist-fail-'));
+  const vaultPath = path.join(tmpDir, 'ytm-tv-oauth.enc');
+  const emitter = new EventEmitter();
+  const statusEvents = [];
+  let allowEncrypt = true;
+
+  const mockSafeStorage = {
+    isEncryptionAvailable: () => allowEncrypt,
+    encryptString: (s) => Buffer.from(s, 'utf8'),
+    decryptString: (b) => b.toString('utf8')
+  };
+
+  const mgr = new YtmTvSessionManager({
+    filePath: vaultPath,
+    safeStorage: mockSafeStorage,
+    onSessionChange: (s) => statusEvents.push(s),
+    createInnertube: async () => ({
+      session: Object.assign(emitter, { signIn: async () => {} }),
+      account: {
+        getInfo: async () => ({
+          contents: [{
+            contents: [{
+              account_name: { text: 'Test User' },
+              is_selected: true,
+              endpoint: { payload: { browseId: 'UC_TEST_123' } }
+            }]
+          }]
+        })
+      }
+    })
+  });
+
+  await mgr.initializeWithCredentials({ access_token: 'tok-1', refresh_token: 'ref-1' });
+  assert.ok(fs.existsSync(vaultPath));
+  const initialVaultBytes = fs.readFileSync(vaultPath);
+
+  // Now fail persistence on update-credentials
+  allowEncrypt = false;
+  let unhandled = null;
+  const onUnhandled = (err) => { unhandled = err; };
+  process.once('unhandledRejection', onUnhandled);
+
+  emitter.emit('update-credentials', { credentials: { access_token: 'tok-2', refresh_token: 'ref-2' } });
+  await new Promise((r) => setTimeout(r, 30));
+  process.removeListener('unhandledRejection', onUnhandled);
+
+  assert.equal(unhandled, null);
+  assert.equal(mgr._lastStatus.connected, false);
+  assert.equal(mgr._lastStatus.status, 'SECURE_STORAGE_UNAVAILABLE');
+  assert.equal(mgr._yt, null);
+  assert.ok(statusEvents.some((s) => s.status === 'SECURE_STORAGE_UNAVAILABLE' && !JSON.stringify(s).includes('tok-2')));
+  assert.deepEqual(fs.readFileSync(vaultPath), initialVaultBytes);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('extractTvAccountFromInfo rejects N/A and placeholder profiles, and prefers endpoint browseId/channelId', () => {
+  const { extractTvAccountFromInfo } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  assert.throws(() => extractTvAccountFromInfo({
+    contents: [{ contents: [{ account_name: { text: 'N/A' }, is_selected: true }] }]
+  }), (err) => err.code === 'ACCOUNT_PROFILE_UNAVAILABLE');
+
+  assert.throws(() => extractTvAccountFromInfo({
+    contents: [{ contents: [{ account_name: { runs: [{ text: '[object Object]' }] }, is_selected: true }] }]
+  }), (err) => err.code === 'ACCOUNT_PROFILE_UNAVAILABLE');
+
+  const withBrowseId = extractTvAccountFromInfo({
+    contents: [{
+      contents: [{
+        account_name: { text: 'Real User' },
+        channel_handle: { text: '@realuser' },
+        is_selected: true,
+        endpoint: { payload: { browseId: 'UC_REAL_CHANNEL_ID' } }
+      }]
+    }]
+  });
+  const withoutBrowseId = extractTvAccountFromInfo({
+    contents: [{
+      contents: [{
+        account_name: { text: 'Real User' },
+        channel_handle: { text: '@realuser' },
+        is_selected: true
+      }]
+    }]
+  });
+  assert.notEqual(withBrowseId.id, withoutBrowseId.id);
+});
+
+test('fetchTvLibrary preserves error classifications (TRANSIENT_ERROR, EXPIRED, SECURE_STORAGE_UNAVAILABLE, CORRUPTED_VAULT, PERSIST_FAILED, ACCOUNT_VERIFY_FAILED)', async () => {
+  const { fetchTvLibrary } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  const cases = [
+    { code: 'TRANSIENT_ERROR', expectedStatus: 503 },
+    { code: 'EXPIRED', expectedStatus: 401 },
+    { code: 'SECURE_STORAGE_UNAVAILABLE', expectedStatus: 500 },
+    { code: 'CORRUPTED_VAULT', expectedStatus: 500 },
+    { code: 'PERSIST_FAILED', expectedStatus: 500 },
+    { code: 'ACCOUNT_VERIFY_FAILED', expectedStatus: 502 }
+  ];
+
+  for (const c of cases) {
+    const res = await fetchTvLibrary({
+      getSession: async () => {
+        const err = new Error(`Simulated ${c.code}`);
+        err.code = c.code;
+        throw err;
+      }
+    });
+    assert.equal(res.success, false);
+    assert.equal(res.errorCode, c.code);
+    assert.equal(res.status, c.expectedStatus);
+    assert.equal(res.httpStatus, c.expectedStatus);
+  }
 });

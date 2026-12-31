@@ -371,16 +371,30 @@ function findFirstByKey(node, targetKey, depth = 0) {
   return null;
 }
 
+function isPlaceholderAccountText(str) {
+  if (!str) return true;
+  const normalized = str.trim();
+  if (!normalized) return true;
+  const lower = normalized.toLowerCase();
+  return lower === 'n/a' || lower === '[object object]' || lower === 'null' || lower === 'undefined';
+}
+
 function extractAccountText(value) {
   if (!value) return '';
-  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return isPlaceholderAccountText(trimmed) ? '' : trimmed;
+  }
   if (typeof value === 'object') {
-    if (typeof value.text === 'string' && value.text.trim()) return value.text.trim();
+    if (typeof value.text === 'string') {
+      const trimmed = value.text.trim();
+      if (!isPlaceholderAccountText(trimmed)) return trimmed;
+    }
     const fromRuns = extractTextFromRuns(value);
-    if (fromRuns) return fromRuns;
+    if (fromRuns && !isPlaceholderAccountText(fromRuns)) return fromRuns;
     if (typeof value.toString === 'function' && value.toString !== Object.prototype.toString) {
       const str = String(value.toString()).trim();
-      if (str && str !== '[object Object]') return str;
+      if (!isPlaceholderAccountText(str)) return str;
     }
   }
   return '';
@@ -521,9 +535,18 @@ function extractTvAccountFromInfo(info) {
   const handle = extractAccountText(selected.channel_handle) || null;
   const avatarUrl = extractHttpsAvatarUrl(selected.account_photo);
   const endpointRaw = selected.endpoint && typeof selected.endpoint === 'object'
-    ? (selected.endpoint.metadata?.api_url || selected.endpoint.payload?.browseId || '')
+    ? (
+      selected.endpoint.payload?.browseId
+      || selected.endpoint.payload?.channelId
+      || selected.endpoint.browseId
+      || selected.endpoint.channelId
+      || selected.endpoint.metadata?.api_url
+      || ''
+    )
     : '';
-  const idSource = handle || (typeof endpointRaw === 'string' && endpointRaw.trim() ? endpointRaw.trim() : displayName);
+  const idSource = (typeof endpointRaw === 'string' && endpointRaw.trim())
+    ? endpointRaw.trim()
+    : (handle || displayName);
   const id = `yt_tv_${crypto.createHash('sha256').update(idSource).digest('hex').slice(0, 16)}`;
 
   return {
@@ -1358,59 +1381,86 @@ class YtmTvSessionManager {
     };
     const onUpdateCredentials = async (data) => {
       if (generation !== this._generation) return;
-      const rawCreds = data && data.credentials ? data.credentials : data;
-      const updated = normalizeTvOAuthCredentials(rawCreds, this._credentials || {});
-      if (!updated.access_token) {
-        this._lastStatus = {
-          connected: false,
-          status: 'EXPIRED',
-          code: 'OAUTH_TOKEN_MISSING',
-          error: 'Updated TV OAuth credentials missing access token.',
-          diagnosticCategory: 'AUTH_FAILED',
-          recoveryRequired: false,
-          account: this._account,
-          authMode: 'yt_tv_device_oauth'
-        };
-        return;
-      }
-      this._credentials = updated;
-      if (this._filePath && this._safeStorage) {
-        try {
-          const existing = readTvOAuthVault({ filePath: this._filePath, safeStorage: this._safeStorage });
-          const basePayload = existing && existing.status === 'OK' && existing.data ? existing.data : {};
-          const expiresAtMs = updated.expiry_date ? new Date(updated.expiry_date).getTime() : basePayload.expiresAt;
-          writeTvOAuthVault({
-            filePath: this._filePath,
-            safeStorage: this._safeStorage,
-            payload: {
-              ...basePayload,
-              version: 1,
-              authMode: 'yt_tv_device_oauth',
-              accessToken: updated.access_token,
-              refreshToken: updated.refresh_token || basePayload.refreshToken || null,
-              expiresAt: Number.isFinite(expiresAtMs) ? expiresAtMs : null,
-              scope: updated.scope || basePayload.scope || null,
-              tokenType: updated.token_type || basePayload.tokenType || 'Bearer',
-              account: this._account || basePayload.account || null,
-              capabilities: YTM_TV_OAUTH_CAPABILITIES,
-              limitations: [...YTM_TV_OAUTH_LIMITATIONS],
-              updatedAt: Date.now()
-            }
-          });
-        } catch (persistErr) {
-          const secrets = [updated.access_token, updated.refresh_token];
-          const safeMsg = sanitizeOAuthSecretText(persistErr && persistErr.message ? persistErr.message : 'Failed to persist refreshed TV credentials.', secrets);
+      try {
+        const rawCreds = data && data.credentials ? data.credentials : data;
+        const updated = normalizeTvOAuthCredentials(rawCreds, this._credentials || {});
+        if (!updated.access_token) {
           this._lastStatus = {
             connected: false,
-            status: persistErr && persistErr.code === 'SECURE_STORAGE_UNAVAILABLE' ? 'SECURE_STORAGE_UNAVAILABLE' : 'PERSIST_FAILED',
-            code: (persistErr && persistErr.code) || 'PERSIST_FAILED',
-            error: safeMsg,
-            diagnosticCategory: 'VAULT_RECOVERY',
+            status: 'EXPIRED',
+            code: 'OAUTH_TOKEN_MISSING',
+            error: 'Updated TV OAuth credentials missing access token.',
+            diagnosticCategory: 'AUTH_FAILED',
             recoveryRequired: false,
             account: this._account,
             authMode: 'yt_tv_device_oauth'
           };
-          throw persistErr;
+          if (this._onSessionChange) {
+            try { this._onSessionChange(this._lastStatus); } catch (_) {}
+          }
+          return;
+        }
+        this._credentials = updated;
+        if (this._filePath && this._safeStorage) {
+          try {
+            const existing = readTvOAuthVault({ filePath: this._filePath, safeStorage: this._safeStorage });
+            const basePayload = existing && existing.status === 'OK' && existing.data ? existing.data : {};
+            const expiresAtMs = updated.expiry_date ? new Date(updated.expiry_date).getTime() : basePayload.expiresAt;
+            writeTvOAuthVault({
+              filePath: this._filePath,
+              safeStorage: this._safeStorage,
+              payload: {
+                ...basePayload,
+                version: 1,
+                authMode: 'yt_tv_device_oauth',
+                accessToken: updated.access_token,
+                refreshToken: updated.refresh_token || basePayload.refreshToken || null,
+                expiresAt: Number.isFinite(expiresAtMs) ? expiresAtMs : null,
+                scope: updated.scope || basePayload.scope || null,
+                tokenType: updated.token_type || basePayload.tokenType || 'Bearer',
+                account: this._account || basePayload.account || null,
+                capabilities: YTM_TV_OAUTH_CAPABILITIES,
+                limitations: [...YTM_TV_OAUTH_LIMITATIONS],
+                updatedAt: Date.now()
+              }
+            });
+          } catch (persistErr) {
+            const secrets = [updated.access_token, updated.refresh_token];
+            const safeMsg = sanitizeOAuthSecretText(persistErr && persistErr.message ? persistErr.message : 'Failed to persist refreshed TV credentials.', secrets);
+            const failCode = (persistErr && persistErr.code === 'SECURE_STORAGE_UNAVAILABLE') ? 'SECURE_STORAGE_UNAVAILABLE' : 'PERSIST_FAILED';
+            this._generation += 1;
+            this._detachListeners(yt);
+            this._yt = null;
+            this._lastStatus = {
+              connected: false,
+              status: failCode,
+              code: (persistErr && persistErr.code) || 'PERSIST_FAILED',
+              error: safeMsg,
+              diagnosticCategory: 'VAULT_RECOVERY',
+              recoveryRequired: false,
+              account: this._account,
+              authMode: 'yt_tv_device_oauth'
+            };
+            if (this._onSessionChange) {
+              try { this._onSessionChange(this._lastStatus); } catch (_) {}
+            }
+          }
+        }
+      } catch (unexpectedErr) {
+        const secrets = [this._credentials?.access_token, this._credentials?.refresh_token];
+        const safeMsg = sanitizeOAuthSecretText(unexpectedErr && unexpectedErr.message ? unexpectedErr.message : 'Unexpected credential update error.', secrets);
+        this._lastStatus = {
+          connected: false,
+          status: 'PERSIST_FAILED',
+          code: (unexpectedErr && unexpectedErr.code) || 'PERSIST_FAILED',
+          error: safeMsg,
+          diagnosticCategory: 'VAULT_RECOVERY',
+          recoveryRequired: false,
+          account: this._account,
+          authMode: 'yt_tv_device_oauth'
+        };
+        if (this._onSessionChange) {
+          try { this._onSessionChange(this._lastStatus); } catch (_) {}
         }
       }
     };
@@ -1686,37 +1736,93 @@ function mapTvPlaylistItemToTrack(item) {
   };
 }
 
-async function collectPlaylistTracksWithContinuation(initialPlaylist, maxPages = 50) {
+async function collectPlaylistTracksWithContinuation(initialPlaylist, maxPages = 50, ctx = null) {
   const tracks = [];
   let page = initialPlaylist;
   let pageCount = 0;
+  const checkActive = ctx && typeof ctx.checkActive === 'function' ? ctx.checkActive : null;
+
   while (page && pageCount < maxPages) {
+    if (checkActive) checkActive();
     const items = normalizeObservedArray(page.items);
     for (const item of items) {
       const mapped = mapTvPlaylistItemToTrack(item);
       if (mapped) tracks.push(mapped);
     }
     pageCount++;
-    if (!page.has_continuation || typeof page.getContinuation !== 'function') break;
+    if (!page.has_continuation || typeof page.getContinuation !== 'function') {
+      page = null;
+      break;
+    }
+    if (pageCount >= maxPages) {
+      break;
+    }
+    if (checkActive) checkActive();
     page = await page.getContinuation();
   }
-  return tracks;
+
+  const hasMore = Boolean(page && page.has_continuation && typeof page.getContinuation === 'function' && pageCount >= maxPages);
+  return {
+    tracks,
+    pagesFetched: pageCount,
+    hasMore,
+    complete: !hasMore
+  };
+}
+
+function classifyTvLibraryError(err) {
+  const code = (err && err.code) || 'NOT_AUTHENTICATED';
+  if (code === 'CANCELLED') return { status: 499, httpStatus: 499, errorCode: 'CANCELLED' };
+  if (code === 'ACCOUNT_CHANGED') return { status: 409, httpStatus: 409, errorCode: 'ACCOUNT_CHANGED' };
+  if (code === 'TRANSIENT_ERROR') return { status: 503, httpStatus: 503, errorCode: 'TRANSIENT_ERROR' };
+  if (code === 'SECURE_STORAGE_UNAVAILABLE' || code === 'CORRUPTED_VAULT' || code === 'PERSIST_FAILED') {
+    return { status: 500, httpStatus: 500, errorCode: code };
+  }
+  if (code === 'ACCOUNT_VERIFY_FAILED') return { status: 502, httpStatus: 502, errorCode: 'ACCOUNT_VERIFY_FAILED' };
+  return { status: 401, httpStatus: 401, errorCode: code };
 }
 
 async function fetchTvLibrary(sessionManager, options = {}) {
   const doLikes = options.doLikes !== false;
   const doPlaylists = options.doPlaylists !== false;
   const includePlaylistTracks = Boolean(options.includePlaylistTracks);
+  const expectedAccountId = options.expectedAccountId || null;
+  const signal = options.signal || null;
+  const maxPlaylistPages = Number.isFinite(options.maxPlaylistPages) && options.maxPlaylistPages > 0 ? options.maxPlaylistPages : 20;
+  const maxTrackPages = Number.isFinite(options.maxTrackPages) && options.maxTrackPages > 0 ? options.maxTrackPages : 50;
+
+  let startGeneration;
+  const checkActive = () => {
+    if (signal && signal.aborted) {
+      const err = new Error('Library sync was cancelled.');
+      err.code = 'CANCELLED';
+      throw err;
+    }
+    if (startGeneration !== undefined && typeof sessionManager?._generation === 'number' && sessionManager._generation !== startGeneration) {
+      const err = new Error('YouTube TV session changed during library sync.');
+      err.code = 'ACCOUNT_CHANGED';
+      throw err;
+    }
+    if (expectedAccountId && sessionManager?._account?.id && sessionManager._account.id !== expectedAccountId) {
+      const err = new Error('YouTube TV account changed during library sync.');
+      err.code = 'ACCOUNT_CHANGED';
+      throw err;
+    }
+  };
 
   let yt;
   try {
+    checkActive();
     yt = await sessionManager.getSession();
+    startGeneration = typeof sessionManager?._generation === 'number' ? sessionManager._generation : undefined;
+    checkActive();
   } catch (err) {
+    const classified = classifyTvLibraryError(err);
     return {
       success: false,
-      status: 401,
-      httpStatus: 401,
-      errorCode: err?.code || 'NOT_AUTHENTICATED',
+      status: classified.status,
+      httpStatus: classified.httpStatus,
+      errorCode: classified.errorCode,
       error: err?.message || 'YouTube TV session is not authenticated.'
     };
   }
@@ -1725,48 +1831,105 @@ async function fetchTvLibrary(sessionManager, options = {}) {
   let playlists = [];
   const warnings = [];
   let partial = false;
+  const ctx = { checkActive };
 
   if (doLikes) {
     try {
-      const likedPlaylist = await yt.getPlaylist('LL');
-      likedTracks = await collectPlaylistTracksWithContinuation(likedPlaylist);
+      checkActive();
+      const likedPlaylist = await yt.getPlaylist('LM');
+      const likedResult = await collectPlaylistTracksWithContinuation(likedPlaylist, maxTrackPages, ctx);
+      likedTracks = likedResult.tracks;
+      if (!likedResult.complete) {
+        partial = true;
+        warnings.push(`Liked tracks truncated at ${likedResult.pagesFetched} pages.`);
+      }
     } catch (err) {
+      if (err?.code === 'CANCELLED' || err?.code === 'ACCOUNT_CHANGED') {
+        const classified = classifyTvLibraryError(err);
+        return { success: false, ...classified, error: err.message };
+      }
       partial = true;
       warnings.push(`Liked tracks unavailable: ${err?.message || 'fetch failed'}`);
     }
   }
 
   if (doPlaylists) {
+    const seenPlaylistIds = new Set();
     try {
-      const feed = await yt.getPlaylists();
-      const rawPlaylists = normalizeObservedArray(feed?.playlists || feed?.items || feed?.contents);
-      for (const pl of rawPlaylists) {
-        const plId = pl?.id || pl?.content_id || pl?.endpoint?.payload?.browseId?.replace(/^VL/, '') || null;
-        const plTitle = extractAccountText(pl?.title) || extractAccountText(pl?.metadata?.title?.text ? pl.metadata.title : pl?.metadata?.title) || 'Untitled Playlist';
-        if (!plId) continue;
-        let tracks = [];
-        if (includePlaylistTracks) {
-          try {
-            const fullPl = await yt.getPlaylist(plId);
-            tracks = await collectPlaylistTracksWithContinuation(fullPl);
-          } catch (plErr) {
-            partial = true;
-            warnings.push(`Playlist ${plId} tracks unavailable: ${plErr?.message || 'fetch failed'}`);
+      checkActive();
+      let feed = await yt.getPlaylists();
+      let pageCount = 0;
+      while (feed && pageCount < maxPlaylistPages) {
+        checkActive();
+        const rawPlaylists = normalizeObservedArray(feed?.playlists || feed?.items || feed?.contents);
+        for (const pl of rawPlaylists) {
+          checkActive();
+          const rawId = pl?.id || pl?.content_id || pl?.endpoint?.payload?.browseId || null;
+          const plId = rawId ? String(rawId).replace(/^VL/, '').trim() : null;
+          if (!plId || seenPlaylistIds.has(plId)) continue;
+          seenPlaylistIds.add(plId);
+
+          const plTitle = extractAccountText(pl?.title) || extractAccountText(pl?.metadata?.title?.text ? pl.metadata.title : pl?.metadata?.title) || 'Untitled Playlist';
+          let tracks = [];
+          if (includePlaylistTracks) {
+            try {
+              const fullPl = await yt.getPlaylist(plId);
+              const plResult = await collectPlaylistTracksWithContinuation(fullPl, maxTrackPages, ctx);
+              tracks = plResult.tracks;
+              if (!plResult.complete) {
+                partial = true;
+                warnings.push(`Playlist ${plId} tracks truncated at ${plResult.pagesFetched} pages.`);
+              }
+            } catch (plErr) {
+              if (plErr?.code === 'CANCELLED' || plErr?.code === 'ACCOUNT_CHANGED') throw plErr;
+              partial = true;
+              warnings.push(`Playlist ${plId} tracks unavailable: ${plErr?.message || 'fetch failed'}`);
+            }
           }
+          playlists.push({
+            id: plId,
+            title: plTitle,
+            trackCount: tracks.length || Number(pl?.video_count || pl?.item_count || 0) || 0,
+            tracks,
+            thumbnail: extractHttpsAvatarUrl(pl?.thumbnails || pl?.thumbnail),
+            source: 'yt_tv_device_oauth'
+          });
         }
-        playlists.push({
-          id: plId,
-          title: plTitle,
-          trackCount: tracks.length || Number(pl?.video_count || pl?.item_count || 0) || 0,
-          tracks,
-          thumbnail: extractHttpsAvatarUrl(pl?.thumbnails || pl?.thumbnail),
-          source: 'yt_tv_device_oauth'
-        });
+        pageCount++;
+        if (!feed.has_continuation || typeof feed.getContinuation !== 'function') {
+          feed = null;
+          break;
+        }
+        if (pageCount >= maxPlaylistPages) {
+          partial = true;
+          warnings.push(`Playlist feed truncated at ${maxPlaylistPages} pages.`);
+          break;
+        }
+        checkActive();
+        try {
+          feed = await feed.getContinuation();
+        } catch (contErr) {
+          if (contErr?.code === 'CANCELLED' || contErr?.code === 'ACCOUNT_CHANGED') throw contErr;
+          partial = true;
+          warnings.push(`Playlist feed continuation unavailable: ${contErr?.message || 'fetch failed'}`);
+          break;
+        }
       }
     } catch (err) {
+      if (err?.code === 'CANCELLED' || err?.code === 'ACCOUNT_CHANGED') {
+        const classified = classifyTvLibraryError(err);
+        return { success: false, ...classified, error: err.message };
+      }
       partial = true;
       warnings.push(`Playlists unavailable: ${err?.message || 'fetch failed'}`);
     }
+  }
+
+  try {
+    checkActive();
+  } catch (err) {
+    const classified = classifyTvLibraryError(err);
+    return { success: false, ...classified, error: err.message };
   }
 
   if (partial && likedTracks.length === 0 && playlists.length === 0) {
@@ -1783,8 +1946,11 @@ async function fetchTvLibrary(sessionManager, options = {}) {
     success: true,
     authMode: 'yt_tv_device_oauth',
     likedTracks,
+    likes: likedTracks,
+    liked: likedTracks,
     playlists,
     albums: [],
+    savedAlbums: [],
     partial,
     warnings,
     capabilities: YTM_TV_OAUTH_CAPABILITIES,
@@ -1809,6 +1975,7 @@ module.exports = {
   extractTvAccountFromInfo,
   fetchTvAccount,
   fetchTvLibrary,
+  collectPlaylistTracksWithContinuation,
   readTvOAuthVault,
   writeTvOAuthVault,
   removeTvOAuthVault,

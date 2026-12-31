@@ -2256,10 +2256,11 @@ ipcMain.on('window-minimize', () => {
         };
       }
 
+      const activeTvLibraryImports = new Map();
+
       async function executeYouTubeLogout() {
-        const tvData = readTvOAuthData();
-        if (tvData && (tvData.refreshToken || tvData.accessToken)) {
-          await revokeTvToken({ token: tvData.refreshToken || tvData.accessToken, fetchImpl: fetch }).catch(() => {});
+        if (tvSessionManager && typeof tvSessionManager.disconnect === 'function') {
+          await tvSessionManager.disconnect().catch(() => {});
         }
         return await executeGoogleLogout({
           serverPort,
@@ -2268,7 +2269,9 @@ ipcMain.on('window-minimize', () => {
           cleanLocalSession: async () => {
             fs.mkdirSync(DATA_DIR, { recursive: true });
             fs.writeFileSync(YT_LOGOUT_FLAG, '1', 'utf8');
-            removeTvOAuthVault(TV_OAUTH_FILE);
+            if (!tvSessionManager) {
+              removeTvOAuthVault(TV_OAUTH_FILE);
+            }
             removeGoogleOAuthVault(GOOGLE_OAUTH_FILE);
             latestYtmOAuthMeta = null;
             const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt');
@@ -3423,7 +3426,14 @@ ipcMain.on('window-minimize', () => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
-        if (!serverPort || !requestId) return { success: false, cancelled: false };
+        if (!requestId) return { success: false, cancelled: false };
+        const tvController = activeTvLibraryImports.get(requestId);
+        if (tvController) {
+          tvController.abort();
+          activeTvLibraryImports.delete(requestId);
+          return { success: true, cancelled: true, requestId };
+        }
+        if (!serverPort) return { success: false, cancelled: false };
         try {
           const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/library-cancel`, {
             method: 'POST',
@@ -3506,7 +3516,20 @@ ipcMain.on('window-minimize', () => {
         };
         const runActiveOAuthImport = async () => {
           if (hasActiveTvOAuth() && tvSessionManager) {
-            return await fetchTvLibrary(tvSessionManager, { doLikes, doPlaylists, includePlaylistTracks });
+            const controller = new AbortController();
+            if (requestId) activeTvLibraryImports.set(requestId, controller);
+            try {
+              return await fetchTvLibrary(tvSessionManager, {
+                doLikes,
+                doPlaylists,
+                includePlaylistTracks,
+                expectedAccountId,
+                requestId,
+                signal: controller.signal
+              });
+            } finally {
+              if (requestId) activeTvLibraryImports.delete(requestId);
+            }
           }
           if (hasActiveOAuthDesktop()) {
             return await runGoogleOAuthLibraryImport({ doLikes, doPlaylists, doAlbums });
