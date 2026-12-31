@@ -13,6 +13,22 @@
     'all': Infinity
   };
 
+  const PERIOD_DAYS = {
+    '7d': 7,
+    '30d': 30,
+    '90d': 90,
+    'all': Infinity
+  };
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   const SONIC_PERSONAS = [
     {
       id: 'midnight_synth_explorer',
@@ -55,6 +71,123 @@
     constructor(options = {}) {
       this.storage = options.storage || (typeof localStorage !== 'undefined' ? localStorage : null);
       this.currentPeriod = options.defaultPeriod || '30d';
+      this.encore = options.encore !== undefined ? options.encore : null;
+    }
+
+    _getEncoreSnapshot(period, customData = {}) {
+      let source = null;
+      if (customData && Object.prototype.hasOwnProperty.call(customData, 'encore')) {
+        source = customData.encore;
+      } else if (customData && (Array.isArray(customData.history) || Array.isArray(customData.favorites))) {
+        return null;
+      } else if (this.encore) {
+        source = this.encore;
+      } else if (typeof window !== 'undefined' && window.EclipseEncore) {
+        source = window.EclipseEncore;
+      }
+      if (!source || typeof source.getSnapshot !== 'function') return null;
+      try {
+        const days = PERIOD_DAYS[period] !== undefined ? PERIOD_DAYS[period] : 30;
+        const snap = source.getSnapshot(days);
+        return snap && snap.hasData ? snap : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    _computeFromEncore(period, snap) {
+      const hours = new Array(24).fill(0);
+      if (Array.isArray(snap.hourly)) {
+        for (let i = 0; i < 24; i++) {
+          hours[i] = Math.max(0, Number(snap.hourly[i]) || 0);
+        }
+      }
+      const totalPlays = Math.max(0, Number(snap.totalPlays) || 0);
+      const totalSecs = Math.max(0, Number(snap.totalSecs) || 0);
+      const totalMinutes = Number.isFinite(Number(snap.totalMinutes))
+        ? Math.max(0, Number(snap.totalMinutes))
+        : Math.round(totalSecs / 60);
+      const totalHourPlays = hours.reduce((acc, v) => acc + v, 0);
+      const minutesByHour = hours.map((c) => totalHourPlays > 0 ? Math.round((c / totalHourPlays) * totalMinutes) : 0);
+      const maxCount = Math.max(1, ...hours);
+      let peakHour = 0;
+      for (let i = 1; i < 24; i++) {
+        if (hours[i] > hours[peakHour]) peakHour = i;
+      }
+      const hourlyClock = {
+        hours,
+        minutesByHour,
+        normalized: hours.map((c) => Number((c / maxCount).toFixed(3))),
+        peakHour,
+        peakLabel: `${String(peakHour).padStart(2, '0')}:00`
+      };
+
+      const topTracks = (Array.isArray(snap.topTracks) ? snap.topTracks : []).slice(0, 8).map((t) => ({
+        id: String(t.id || t.key || ''),
+        title: String(t.title || 'Untitled Track'),
+        artist: String(t.artist || 'Unknown Artist'),
+        thumbnail: t.thumbnail || '',
+        plays: Math.max(0, Number(t.plays) || 0),
+        minutes: Number.isFinite(Number(t.minutes)) ? Math.max(0, Number(t.minutes)) : Math.round((Number(t.secs) || 0) / 60),
+        secs: Math.max(0, Number(t.secs) || 0)
+      }));
+      const topArtists = (Array.isArray(snap.topArtists) ? snap.topArtists : []).slice(0, 8).map((a) => ({
+        artist: String(a.artist || 'Unknown Artist'),
+        thumbnail: a.thumbnail || '',
+        plays: Math.max(0, Number(a.plays) || 0),
+        minutes: Number.isFinite(Number(a.minutes)) ? Math.max(0, Number(a.minutes)) : Math.round((Number(a.secs) || 0) / 60),
+        trackCount: Math.max(0, Number(a.trackCount) || 0)
+      }));
+      const decades = Array.isArray(snap.decades) && snap.decades.length > 0
+        ? snap.decades
+        : [{ decade: '2020s', count: Math.max(1, totalPlays), percentage: 100 }];
+
+      const uniqueTracks = Math.max(0, Number(snap.uniqueTracks) || topTracks.length);
+      const uniqueArtists = Math.max(0, Number(snap.uniqueArtists) || topArtists.length);
+      const activeDays = Math.max(0, Number(snap.activeDays) || 0);
+      const targetDays = period === '7d' ? 7 : (period === '30d' ? 20 : 30);
+
+      let radar;
+      if (totalPlays === 0) {
+        radar = { discovery: 65, replay: 50, concentration: 55, consistency: 60, diversity: 70 };
+      } else {
+        const discovery = Math.min(100, Math.max(15, Math.round((uniqueTracks / Math.max(1, totalPlays)) * 115)));
+        const avgPlaysPerTrack = totalPlays / Math.max(1, uniqueTracks);
+        const replay = Math.min(100, Math.max(10, Math.round(Math.min(1, (avgPlaysPerTrack - 0.7) / 4.5) * 100)));
+        const top3Plays = topArtists.slice(0, 3).reduce((acc, a) => acc + a.plays, 0);
+        const concentration = Math.min(100, Math.max(15, Math.round((top3Plays / Math.max(1, totalPlays)) * 100)));
+        const consistency = Math.min(100, Math.max(20, Math.round((activeDays / targetDays) * 100)));
+        const diversity = Math.min(100, Math.max(20, Math.round((uniqueArtists / Math.max(1, uniqueTracks)) * 110)));
+        radar = { discovery, replay, concentration, consistency, diversity };
+      }
+
+      const prev = snap.previous || {};
+      const prevPlays = Math.max(0, Number(prev.totalPlays) || 0);
+      const prevMinutes = Math.max(0, Number(prev.totalMinutes) || 0);
+      const playsDeltaPct = prevPlays > 0 ? Math.round(((totalPlays - prevPlays) / prevPlays) * 100) : (totalPlays > 0 ? 100 : 0);
+      const minutesDeltaPct = prevMinutes > 0 ? Math.round(((totalMinutes - prevMinutes) / prevMinutes) * 100) : (totalMinutes > 0 ? 100 : 0);
+
+      const persona = this.determineSonicPersona(hourlyClock, radar, topArtists, decades);
+
+      return {
+        period,
+        dataSource: 'encore',
+        totalPlays,
+        totalMinutes,
+        totalSecs,
+        uniqueTracks,
+        uniqueArtists,
+        delta: {
+          playsPct: playsDeltaPct,
+          minutesPct: minutesDeltaPct
+        },
+        hourlyClock,
+        radar,
+        topTracks,
+        topArtists,
+        decades,
+        persona
+      };
     }
 
     _readJsonList(keys) {
@@ -122,6 +255,10 @@
     }
 
     computeAnalytics(period = this.currentPeriod, customData = {}) {
+      const encoreSnap = this._getEncoreSnapshot(period, customData);
+      if (encoreSnap) {
+        return this._computeFromEncore(period, encoreSnap);
+      }
       const now = customData.now || Date.now();
       const windowMs = PERIOD_MS[period] || PERIOD_MS['30d'];
       const rawHistory = this.getRawHistory(customData.history);
@@ -163,6 +300,7 @@
 
       return {
         period,
+        dataSource: 'history',
         totalPlays,
         totalMinutes,
         uniqueTracks: new Set(activeSet.map(e => e.id)).size,
@@ -543,23 +681,23 @@
       const topTracksHtml = (data.topTracks.length ? data.topTracks : [{ title: 'Play tracks to build analytics', artist: 'Eclipse Studio', plays: 1 }])
         .slice(0, 5)
         .map((t, idx) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);font-size:13px;">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:75%;"><strong>#${idx + 1}</strong> ${t.title} <span style="opacity:0.6;">• ${t.artist}</span></span>
-          <span style="color:#a855f7;font-weight:700;">${t.plays}x</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:75%;"><strong>#${idx + 1}</strong> ${escapeHtml(t.title)} <span style="opacity:0.6;">• ${escapeHtml(t.artist)}</span></span>
+          <span style="color:#a855f7;font-weight:700;">${Number(t.plays) || 0}x</span>
         </div>`).join('');
 
       const topArtistsHtml = (data.topArtists.length ? data.topArtists : [{ artist: 'Eclipse Artist', plays: 1 }])
         .slice(0, 5)
         .map((a, idx) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);font-size:13px;">
-          <span><strong>#${idx + 1}</strong> ${a.artist}</span>
-          <span style="color:#06b6d4;font-weight:700;">${a.plays} plays</span>
+          <span><strong>#${idx + 1}</strong> ${escapeHtml(a.artist)}</span>
+          <span style="color:#06b6d4;font-weight:700;">${Number(a.plays) || 0} plays</span>
         </div>`).join('');
 
       const decadesHtml = data.decades.map(d => `<div style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:6px;">
-        <span style="width:48px;font-weight:600;">${d.decade}</span>
+        <span style="width:48px;font-weight:600;">${escapeHtml(d.decade)}</span>
         <div style="flex:1;height:8px;background:rgba(255,255,255,0.08);border-radius:99px;overflow:hidden;">
-          <div style="width:${d.percentage}%;height:100%;background:linear-gradient(90deg,#a855f7,#06b6d4);"></div>
+          <div style="width:${Math.max(0, Math.min(100, Number(d.percentage) || 0))}%;height:100%;background:linear-gradient(90deg,#a855f7,#06b6d4);"></div>
         </div>
-        <span style="width:36px;text-align:right;opacity:0.75;">${d.percentage}%</span>
+        <span style="width:36px;text-align:right;opacity:0.75;">${Number(d.percentage) || 0}%</span>
       </div>`).join('');
 
       modal.innerHTML = `
@@ -578,9 +716,9 @@
           <!-- Persona Hero Banner -->
           <div style="padding:18px 20px;border-radius:18px;background:linear-gradient(135deg,rgba(168,85,247,0.22),rgba(6,182,212,0.12));border:1px solid rgba(255,255,255,0.1);margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
             <div>
-              <span style="font-size:11px;padding:3px 10px;border-radius:999px;background:rgba(168,85,247,0.3);color:#e9d5ff;font-weight:700;">${data.persona.badge}</span>
-              <h4 style="margin:8px 0 4px;font-size:20px;font-weight:800;">${data.persona.title}</h4>
-              <p style="margin:0;font-size:13px;opacity:0.8;">${data.persona.tagline}</p>
+              <span style="font-size:11px;padding:3px 10px;border-radius:999px;background:rgba(168,85,247,0.3);color:#e9d5ff;font-weight:700;">${escapeHtml(data.persona.badge)}</span>
+              <h4 style="margin:8px 0 4px;font-size:20px;font-weight:800;">${escapeHtml(data.persona.title)}</h4>
+              <p style="margin:0;font-size:13px;opacity:0.8;">${escapeHtml(data.persona.tagline)}</p>
             </div>
             <div style="display:flex;gap:16px;align-items:center;">
               <div style="text-align:right;">
