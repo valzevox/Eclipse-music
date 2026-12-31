@@ -215,8 +215,9 @@ function createImportHarness(electronAPI) {
 
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'import.js'), 'utf8');
   const autoStart = src.indexOf('async function autoSyncYtmLibraryOnLogin(');
-  const autoEnd = src.indexOf('\nfunction ', autoStart);
-  assert.ok(autoStart > 0 && autoEnd > autoStart, 'autoSyncYtmLibraryOnLogin function bounds');
+  const autoImplStart = src.indexOf('async function _autoSyncYtmLibraryOnLoginImpl(', autoStart);
+  const autoEnd = src.indexOf('\n}', autoImplStart) + 2;
+  assert.ok(autoStart > 0 && autoImplStart > autoStart && autoEnd > autoImplStart, 'autoSyncYtmLibraryOnLogin function bounds');
 
   const importAnchor = src.indexOf('includePlaylistTracks: true');
   const importStart = src.lastIndexOf('async function ', importAnchor);
@@ -804,7 +805,7 @@ test('P0-D/P0-E async persistence: rejects and { success: false } both surface e
     const path = require('path');
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'modules', 'import.js'), 'utf8');
     const start = src.indexOf('async function _autoSyncYtmLibraryOnLoginImpl(');
-    const end = src.indexOf('\nfunction ', start + 10);
+    const end = src.indexOf('\n}', start) + 2;
     const fnSrc = src.slice(start, end > start ? end : undefined);
     vm.runInNewContext(`${fnSrc}\nthis._run = _autoSyncYtmLibraryOnLoginImpl;`, sandbox);
     await sandbox._run(null, { trigger: 'manual' });

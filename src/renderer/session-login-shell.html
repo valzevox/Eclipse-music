@@ -1,0 +1,545 @@
+<!-- src/renderer/session-login-shell.html -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign in</title>
+  <style>
+    :root {
+      --shell-bg: rgba(14, 16, 24, 0.94);
+      --shell-border: rgba(255, 255, 255, 0.10);
+      --shell-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      --shell-radius: 26px;
+      --shell-primary: #D0BCFF;
+      --shell-primary-ink: #1C1330;
+      --shell-text: #F2EFF7;
+      --shell-muted: rgba(230, 225, 229, 0.68);
+      --shell-surface: rgba(255, 255, 255, 0.05);
+      --shell-surface-hover: rgba(255, 255, 255, 0.10);
+      --shell-error: #FFB4AB;
+      --shell-error-bg: rgba(255, 180, 171, 0.10);
+      --shell-error-border: rgba(255, 180, 171, 0.24);
+      --shell-success: #7EE787;
+      --shell-success-bg: rgba(126, 231, 135, 0.12);
+      --shell-slot-bg: rgba(10, 12, 18, 0.88);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--shell-text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    .login-shell-card {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--shell-bg);
+      border: 1px solid var(--shell-border);
+      border-radius: var(--shell-radius);
+      backdrop-filter: blur(22px) saturate(1.2);
+      -webkit-backdrop-filter: blur(22px) saturate(1.2);
+      box-shadow: var(--shell-shadow);
+      overflow: hidden;
+    }
+
+    .shell-header {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      -webkit-app-region: drag;
+    }
+
+    .shell-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .provider-badge {
+      flex: 0 0 38px;
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      color: var(--shell-primary);
+    }
+
+    .provider-badge svg {
+      width: 22px;
+      height: 22px;
+      display: block;
+    }
+
+    .provider-badge[data-provider="youtube"] {
+      color: #FF4D6D;
+      background: rgba(255, 77, 109, 0.12);
+      border-color: rgba(255, 77, 109, 0.24);
+    }
+
+    .provider-badge[data-provider="spotify"] {
+      color: #1ED760;
+      background: rgba(30, 215, 96, 0.12);
+      border-color: rgba(30, 215, 96, 0.24);
+    }
+
+    .provider-badge[data-provider="soundcloud"] {
+      color: #FF7A18;
+      background: rgba(255, 122, 24, 0.12);
+      border-color: rgba(255, 122, 24, 0.24);
+    }
+
+    .shell-titles {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .shell-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 500;
+      letter-spacing: -0.3px;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .shell-helper {
+      margin: 0;
+      font-size: 12px;
+      color: var(--shell-muted);
+      line-height: 1.3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .shell-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 0 0 auto;
+      -webkit-app-region: no-drag;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--shell-border);
+      background: var(--shell-surface);
+      color: var(--shell-text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1;
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 160ms cubic-bezier(0.2, 0, 0, 1), border-color 160ms cubic-bezier(0.2, 0, 0, 1);
+      -webkit-app-region: no-drag;
+    }
+
+    .btn:hover {
+      background: var(--shell-surface-hover);
+      border-color: rgba(255, 255, 255, 0.20);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--shell-primary);
+      outline-offset: 2px;
+    }
+
+    .btn-primary {
+      background: var(--shell-primary);
+      color: var(--shell-primary-ink);
+      border-color: transparent;
+    }
+
+    .btn-primary:hover {
+      background: #DFD2FF;
+      border-color: transparent;
+    }
+
+    .btn-icon {
+      width: 34px;
+      padding: 0;
+      border-radius: 50%;
+    }
+
+    .btn-icon svg {
+      width: 16px;
+      height: 16px;
+    }
+
+    #login-content-slot {
+      flex: 1 1 auto;
+      min-height: 0;
+      position: relative;
+      background: var(--shell-slot-bg);
+      border-radius: 0 0 calc(var(--shell-radius) - 1px) calc(var(--shell-radius) - 1px);
+      overflow: hidden;
+    }
+
+    .slot-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      background: var(--shell-bg);
+      opacity: 1;
+      transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    .slot-overlay.hidden {
+      display: none;
+    }
+
+    .overlay-card {
+      width: min(440px, 100%);
+      border-radius: 18px;
+      background: rgba(20, 23, 35, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      padding: 28px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 14px;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
+    }
+
+    .overlay-card.is-error {
+      border-color: var(--shell-error-border);
+    }
+
+    .overlay-card.is-success {
+      border-color: rgba(126, 231, 135, 0.28);
+    }
+
+    .spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 3px solid rgba(208, 188, 255, 0.20);
+      border-top-color: var(--shell-primary);
+      animation: shellSpin 0.85s linear infinite;
+    }
+
+    .status-glyph {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--shell-surface);
+      color: var(--shell-primary);
+    }
+
+    .status-glyph.error {
+      background: var(--shell-error-bg);
+      color: var(--shell-error);
+    }
+
+    .status-glyph.success {
+      background: var(--shell-success-bg);
+      color: var(--shell-success);
+    }
+
+    .status-glyph svg {
+      width: 24px;
+      height: 24px;
+    }
+
+    .overlay-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 500;
+      letter-spacing: -0.25px;
+    }
+
+    .overlay-message {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--shell-muted);
+      max-width: 380px;
+    }
+
+    .overlay-buttons {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 4px;
+      flex-wrap: wrap;
+    }
+
+    @keyframes shellSpin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spinner {
+        animation: none;
+        border-color: var(--shell-primary);
+      }
+      .btn,
+      .slot-overlay {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="login-shell-card" role="dialog" aria-modal="true" aria-labelledby="shell-title">
+    <header class="shell-header">
+      <div class="shell-brand">
+        <div id="provider-badge" class="provider-badge" aria-hidden="true"></div>
+        <div class="shell-titles">
+          <h1 id="shell-title" class="shell-title">Sign in</h1>
+          <p id="shell-helper" class="shell-helper" aria-live="polite">Your sign-in stays in an isolated temporary window.</p>
+        </div>
+      </div>
+      <div class="shell-actions">
+        <button id="btn-header-cancel" type="button" class="btn">Cancel</button>
+        <button id="btn-header-close" type="button" class="btn btn-icon" aria-label="Close sign-in window">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M6 6l12 12M18 6L6 18"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="login-content-slot">
+      <section id="overlay-loading" class="slot-overlay" aria-live="polite">
+        <div class="overlay-card">
+          <div class="spinner" aria-hidden="true"></div>
+          <h2 id="loading-title" class="overlay-title">Connecting...</h2>
+          <p id="loading-message" class="overlay-message">Opening a secure temporary sign-in view.</p>
+        </div>
+      </section>
+
+      <section id="overlay-verifying" class="slot-overlay hidden" aria-live="polite">
+        <div class="overlay-card">
+          <div class="spinner" aria-hidden="true"></div>
+          <h2 id="verifying-title" class="overlay-title">Verifying your account...</h2>
+          <p id="verifying-message" class="overlay-message">Confirming your session and saving it securely.</p>
+        </div>
+      </section>
+
+      <section id="overlay-connected" class="slot-overlay hidden" aria-live="polite">
+        <div class="overlay-card is-success">
+          <div class="status-glyph success" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12.5l4.5 4.5L19 7.5"/>
+            </svg>
+          </div>
+          <h2 id="connected-title" class="overlay-title">Connected</h2>
+          <p id="connected-message" class="overlay-message">Your account is ready.</p>
+        </div>
+      </section>
+
+      <section id="overlay-error" class="slot-overlay hidden" role="alert" aria-live="assertive">
+        <div class="overlay-card is-error">
+          <div class="status-glyph error" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M12 8v5"/>
+              <circle cx="12" cy="16.2" r="0.7" fill="currentColor" stroke="none"/>
+            </svg>
+          </div>
+          <h2 id="error-title" class="overlay-title">Unable to connect</h2>
+          <p id="error-message" class="overlay-message"></p>
+          <div class="overlay-buttons">
+            <button id="btn-retry" type="button" class="btn btn-primary">Try again</button>
+            <button id="btn-close" type="button" class="btn">Close</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var api = window.sessionLoginShell;
+      var slotEl = document.getElementById('login-content-slot');
+      var badgeEl = document.getElementById('provider-badge');
+      var titleEl = document.getElementById('shell-title');
+      var helperEl = document.getElementById('shell-helper');
+
+      var overlayLoading = document.getElementById('overlay-loading');
+      var overlayVerifying = document.getElementById('overlay-verifying');
+      var overlayConnected = document.getElementById('overlay-connected');
+      var overlayError = document.getElementById('overlay-error');
+
+      var loadingTitleEl = document.getElementById('loading-title');
+      var loadingMessageEl = document.getElementById('loading-message');
+      var verifyingTitleEl = document.getElementById('verifying-title');
+      var verifyingMessageEl = document.getElementById('verifying-message');
+      var connectedTitleEl = document.getElementById('connected-title');
+      var connectedMessageEl = document.getElementById('connected-message');
+      var errorTitleEl = document.getElementById('error-title');
+      var errorMessageEl = document.getElementById('error-message');
+
+      var btnHeaderCancel = document.getElementById('btn-header-cancel');
+      var btnHeaderClose = document.getElementById('btn-header-close');
+      var btnRetry = document.getElementById('btn-retry');
+      var btnClose = document.getElementById('btn-close');
+
+      var PROVIDER_SVGS = {
+        youtube: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="6.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.2 9.1l5.2 2.9-5.2 2.9V9.1z"/></svg>',
+        spotify: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M7.6 10.1c3.1-.9 6.6-.6 9.3.9"/><path d="M8.4 13.1c2.6-.7 5.4-.4 7.7.8"/><path d="M9.3 15.9c1.9-.5 3.9-.3 5.5.6"/></svg>',
+        soundcloud: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 16.5h6.6a3.4 3.4 0 0 0 .3-6.8A4.8 4.8 0 0 0 11 8.8v7.7z"/><path d="M8.2 10.6v5.9"/><path d="M5.6 12v4.5"/><path d="M3.2 13.6v2.9"/></svg>',
+        fallback: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/></svg>'
+      };
+
+      function showOnlyOverlay(target) {
+        overlayLoading.classList.toggle('hidden', target !== overlayLoading);
+        overlayVerifying.classList.toggle('hidden', target !== overlayVerifying);
+        overlayConnected.classList.toggle('hidden', target !== overlayConnected);
+        overlayError.classList.toggle('hidden', target !== overlayError);
+      }
+
+      function renderProviderIcon(provider) {
+        var key = typeof provider === 'string' && Object.prototype.hasOwnProperty.call(PROVIDER_SVGS, provider)
+          ? provider
+          : 'fallback';
+        badgeEl.setAttribute('data-provider', key);
+        badgeEl.innerHTML = PROVIDER_SVGS[key];
+      }
+
+      function reportBounds() {
+        if (!api || !slotEl) return;
+        var rect = slotEl.getBoundingClientRect();
+        api.reportSlotBounds({
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height
+        });
+      }
+
+      function applyState(state) {
+        if (!state || typeof state !== 'object') return;
+        var displayName = state.displayName || 'Account';
+        var phase = state.phase || 'OPENING';
+
+        renderProviderIcon(state.provider);
+        titleEl.textContent = 'Sign in to ' + displayName;
+        helperEl.textContent = state.helperText || 'Your sign-in stays in an isolated temporary window.';
+        btnHeaderCancel.textContent = state.cancelLabel || 'Cancel';
+        btnRetry.textContent = state.retryLabel || 'Try again';
+        btnClose.textContent = state.closeLabel || 'Close';
+
+        if (phase === 'OPENING') {
+          loadingTitleEl.textContent = state.statusText || ('Connecting to ' + displayName + '...');
+          loadingMessageEl.textContent = 'Opening a secure temporary sign-in view.';
+          showOnlyOverlay(overlayLoading);
+        } else if (phase === 'WAITING_FOR_USER') {
+          // Underlying isolated WebContentsView occupies #login-content-slot.
+          showOnlyOverlay(null);
+        } else if (phase === 'VERIFYING') {
+          verifyingTitleEl.textContent = state.statusText || 'Verifying your account...';
+          verifyingMessageEl.textContent = state.helperText || 'Confirming your session and saving it securely.';
+          showOnlyOverlay(overlayVerifying);
+        } else if (phase === 'CONNECTED') {
+          connectedTitleEl.textContent = state.statusText || ('Connected to ' + displayName);
+          connectedMessageEl.textContent = state.helperText || 'Your account is ready.';
+          showOnlyOverlay(overlayConnected);
+        } else if (phase === 'NETWORK_BLOCKED' || phase === 'FAILED' || phase === 'CANCELLED') {
+          errorTitleEl.textContent = state.statusText || (phase === 'NETWORK_BLOCKED' ? ("Can't reach " + displayName) : 'Sign-in failed');
+          errorMessageEl.textContent = state.errorMessage || '';
+          btnRetry.style.display = state.canRetry ? 'inline-flex' : 'none';
+          showOnlyOverlay(overlayError);
+          if (state.canRetry) {
+            btnRetry.focus();
+          } else {
+            btnClose.focus();
+          }
+        }
+
+        reportBounds();
+      }
+
+      if (btnHeaderCancel) {
+        btnHeaderCancel.addEventListener('click', function () {
+          if (api) api.cancel();
+        });
+      }
+      if (btnHeaderClose) {
+        btnHeaderClose.addEventListener('click', function () {
+          if (api) api.cancel();
+        });
+      }
+      if (btnRetry) {
+        btnRetry.addEventListener('click', function () {
+          if (api) api.retry();
+        });
+      }
+      if (btnClose) {
+        btnClose.addEventListener('click', function () {
+          if (api) api.close();
+        });
+      }
+
+      window.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          if (api) api.cancel();
+        }
+      });
+
+      if (typeof ResizeObserver === 'function' && slotEl) {
+        var ro = new ResizeObserver(function () {
+          reportBounds();
+        });
+        ro.observe(slotEl);
+      }
+      window.addEventListener('resize', reportBounds);
+
+      renderProviderIcon('fallback');
+      if (api) {
+        api.onShellState(applyState);
+      }
+      reportBounds();
+    }());
+  </script>
+</body>
+</html>

@@ -16,8 +16,7 @@ const {
 const { WEB_REMIX_CLIENT } = require('../src/server/ytm-client-config');
 const YtmAuthManager = require('../src/server/ytm-auth');
 const { handleInterceptCookie, validateBackendSapisidCredential } = require('../src/server/server');
-const { BrowserLoginService } = require('../src/main/browser-login/browser-login-service');
-const { BrowserLoginException, BrowserLoginFailure } = require('../src/main/browser-login/browser-login-errors');
+const { extractYoutubeCredentials } = require('../src/main/browser-login/session-login-window');
 
 function createReadableStreamFromText(text, chunkSize = 1024) {
   const encoder = new TextEncoder();
@@ -229,7 +228,7 @@ describe('YTM Auth Verification & Production Diagnostics Suite', () => {
     assert.equal(valid.scope, 'youtube');
   });
 
-  it('8. Production Route Integration: BrowserLoginService -> production handleInterceptCookie -> YtmAuthManager', async () => {
+  it('8. Production Route Integration: extractYoutubeCredentials -> production handleInterceptCookie -> YtmAuthManager', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytm-test-'));
     const manager = new YtmAuthManager(tempDir);
 
@@ -289,15 +288,25 @@ describe('YTM Auth Verification & Production Diagnostics Suite', () => {
 
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
-    const service = new BrowserLoginService({ ytmAuthUrl: `http://127.0.0.1:${port}/api/ytm/intercept-cookie` });
-
     const records = [
       new BrowserCookieRecord({ name: 'SAPISID', value: 'secret_prod_sapisid', domain: '.youtube.com', secure: true }),
+      new BrowserCookieRecord({ name: 'SID', value: 'sid_prod_ok', domain: '.youtube.com', secure: true }),
       new BrowserCookieRecord({ name: 'VISITOR_INFO1_LIVE', value: 'vis_token_prod', domain: '.youtube.com' })
     ];
+    const extracted = extractYoutubeCredentials(records);
+    assert.ok(extracted);
 
     try {
-      const authResult = await service.authenticateWithRecords(records);
+      const resp = await fetch(`http://127.0.0.1:${port}/api/ytm/intercept-cookie`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cookie: extracted.cookieHeader,
+          sapisidCredential: { name: 'SAPISID', value: 'secret_prod_sapisid', domain: '.youtube.com', path: '/', secure: true, expiry: null }
+        })
+      });
+      assert.equal(resp.status, 200);
+      const authResult = await resp.json();
       assert.ok(authResult.success);
       assert.ok(authResult.account.id);
       assert.equal(authResult.account.pageId, 'PAGE_PROD_999');
@@ -422,7 +431,7 @@ describe('YTM Auth Verification & Production Diagnostics Suite', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('12. End-to-End: Upstream HTTP 400 diagnostics propagate through BrowserLoginService into BrowserLoginException details', async () => {
+  it('12. End-to-End: Upstream HTTP 400 diagnostics propagate from production handleInterceptCookie JSON payload', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-test-ytm-diag-propagation-'));
     const manager = new YtmAuthManager(tempDir);
     await manager.init();
@@ -455,30 +464,33 @@ describe('YTM Auth Verification & Production Diagnostics Suite', () => {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
 
-    const service = new BrowserLoginService({ ytmAuthUrl: `http://127.0.0.1:${port}/api/ytm/intercept-cookie` });
     const records = [
       new BrowserCookieRecord({ name: 'SAPISID', value: 'secret_test_sapisid', domain: '.youtube.com', path: '/', secure: true }),
+      new BrowserCookieRecord({ name: 'SID', value: 'sid_test_123', domain: '.youtube.com', path: '/', secure: true }),
       new BrowserCookieRecord({ name: 'VISITOR_INFO1_LIVE', value: 'vis_123', domain: '.youtube.com' })
     ];
+    const extracted = extractYoutubeCredentials(records);
+    assert.ok(extracted);
 
     try {
-      await service.authenticateWithRecords(records);
-      assert.fail('Should throw BrowserLoginException');
-    } catch (err) {
-      assert.ok(err instanceof BrowserLoginException, 'Must be instance of BrowserLoginException');
-      assert.equal(err.reason, BrowserLoginFailure.SESSION_REJECTED);
-      assert.ok(err.message.includes('ACCOUNT_SWITCHER_HTTP_REJECTED'));
-      assert.ok(err.message.includes('HTTP 400'));
-
-      // Validate details object propagation
-      assert.ok(err.details, 'details property must be attached');
-      assert.equal(err.details.upstreamStatus, 400);
-      assert.equal(err.details.code, 'ACCOUNT_SWITCHER_HTTP_REJECTED');
-      assert.equal(err.details.stage, 'endpoint_response');
-      assert.equal(err.details.upstreamDiagnostic.reasons[0].reason, 'badRequest');
-      assert.equal(err.details.upstreamDiagnostic.message, 'API format version mismatch');
-      assert.equal(err.details.requestFingerprint.selectedCredentialScope, 'youtube');
-      assert.equal(err.details.requestFingerprint.isCredentialInCookieHeader, true);
+      const resp = await fetch(`http://127.0.0.1:${port}/api/ytm/intercept-cookie`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cookie: extracted.cookieHeader,
+          sapisidCredential: { name: 'SAPISID', value: 'secret_test_sapisid', domain: '.youtube.com', path: '/', secure: true, expiry: null }
+        })
+      });
+      assert.equal(resp.status, 502);
+      const errBody = await resp.json();
+      assert.equal(errBody.success, false);
+      assert.equal(errBody.code, 'ACCOUNT_SWITCHER_HTTP_REJECTED');
+      assert.equal(errBody.upstreamStatus, 400);
+      assert.equal(errBody.stage, 'endpoint_response');
+      assert.equal(errBody.upstreamDiagnostic.reasons[0].reason, 'badRequest');
+      assert.equal(errBody.upstreamDiagnostic.message, 'API format version mismatch');
+      assert.equal(errBody.requestFingerprint.selectedCredentialScope, 'youtube');
+      assert.equal(errBody.requestFingerprint.isCredentialInCookieHeader, true);
     } finally {
       server.close();
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -1043,20 +1055,12 @@ describe('YTM Auth Verification & Production Diagnostics Suite', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('23. Preflight SAPISIDHASH check: LOGIN_INFO alone without SAPISID is rejected with clear message', async () => {
-    const service = new BrowserLoginService({ ytmAuthUrl: 'http://127.0.0.1:38472/api/ytm/intercept-cookie' });
+  it('23. Preflight SAPISIDHASH check: LOGIN_INFO alone without SAPISID is rejected by extractYoutubeCredentials', () => {
     const loginOnlyCookies = [
       new BrowserCookieRecord({ name: 'LOGIN_INFO', value: 'login_only_val', domain: '.youtube.com', path: '/', secure: true })
     ];
 
-    await assert.rejects(
-      async () => {
-        await service.authenticateWithRecords(loginOnlyCookies);
-      },
-      (err) => {
-        assert.ok(err.message.includes('SAPISIDHASH') || err.message.includes('SAPISID'));
-        return true;
-      }
-    );
+    assert.equal(extractYoutubeCredentials(loginOnlyCookies), null);
+    assert.equal(extractSapisidCredential(loginOnlyCookies, 'music.youtube.com', '/getAccountSwitcherEndpoint'), null);
   });
 });

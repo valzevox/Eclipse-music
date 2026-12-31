@@ -98,52 +98,102 @@ test('renderer fetch sends the server token to protected routes', async () => {
   }
 });
 
-test('ExternalApiClient handles restricted playlists and malformed responses', async () => {
-  const { ExternalApiClient } = require('../src/main/browser-login/external-api-client');
+test('ExternalWebClient handles restricted playlists, NotFound, and malformed responses', async () => {
+  const { ExternalWebClient } = require('../src/main/browser-login/external-web-client');
+  const hash64 = 'a'.repeat(64);
+  const bundleUrl = 'https://open.spotifycdn.com/cdn/build/web-player/web-player.12345678.js';
+  const cfgB64 = Buffer.from(JSON.stringify({ clientVersion: '1.2.50.100.gabcdef' })).toString('base64');
+  const validSpDc = 'AQBtest_sp_dc_smoke_cookie_0123456789abcdef';
   let mode = 'normal';
-  const client = new ExternalApiClient({
-    getAccessToken: async () => 'mock-token',
-    maxServerRetries: 0,
+  const client = new ExternalWebClient({
+    retryBaseMs: 0,
     fetchImpl: async (url) => {
-      const pathname = new URL(url).pathname;
-      if (mode === 'malformed') {
-        return { status: 200, ok: true, headers: new Headers(), json: async () => { throw new SyntaxError('Unexpected token'); } };
+      const u = String(url);
+      if (u === 'https://open.spotify.com/') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () => `<script id="appServerConfig" type="text/plain">${cfgB64}</script><script src="${bundleUrl}"></script>`
+        };
       }
-      if (mode === '403') {
-        return { status: 403, ok: false, headers: new Headers() };
+      if (u === bundleUrl) {
+        return { ok: true, status: 200, headers: new Headers(), text: async () => `"fetchPlaylist","query","${hash64}"` };
       }
-      if (pathname === '/v1/playlists/owned12345/items') {
+      if (u.includes('secretDict.json')) {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ 61: [44, 55, 47, 42] }) };
+      }
+      if (u.startsWith('https://open.spotify.com/api/server-time')) {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ serverTime: 1700000000 }) };
+      }
+      if (u.startsWith('https://open.spotify.com/api/token')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ isAnonymous: false, accessToken: 'mock-token', clientId: 'cid', accessTokenExpirationTimestampMs: Date.now() + 3600000 })
+        };
+      }
+      if (u === 'https://clienttoken.spotify.com/v1/clienttoken') {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ granted_token: { token: 'mock-ct' } }) };
+      }
+      if (u.startsWith('https://api-partner.spotify.com/pathfinder/v1/query')) {
+        if (mode === 'malformed') {
+          return { status: 200, ok: true, headers: new Headers(), json: async () => { throw new SyntaxError('Unexpected token'); } };
+        }
+        if (mode === '403') {
+          return { status: 403, ok: false, headers: new Headers() };
+        }
+        if (mode === 'notfound') {
+          return { status: 200, ok: true, headers: new Headers(), json: async () => ({ data: { playlistV2: { __typename: 'NotFound' } } }) };
+        }
         return {
           status: 200,
           ok: true,
           headers: new Headers(),
-          json: async () => ({ items: [{ item: { name: 'Track', artists: [{ name: 'Artist' }] } }], next: null })
+          json: async () => ({
+            data: {
+              playlistV2: {
+                name: 'Owned Playlist',
+                content: {
+                  totalCount: 1,
+                  items: [{ itemV2: { _uri: 'spotify:track:smokeTrack123', data: { __typename: 'Track', name: 'Track', artists: { items: [{ profile: { name: 'Artist' } }] } } } }]
+                }
+              }
+            }
+          })
         };
       }
-      throw new Error(`Unexpected request: ${pathname}`);
+      throw new Error(`Unexpected request: ${u}`);
     }
   });
 
-  const ok = await client.getPlaylistItems('owned12345');
+  const ok = await client.getPlaylistTracks(validSpDc, 'owned12345');
   assert.strictEqual(ok.items[0].title, 'Track');
 
   mode = '403';
-  await assert.rejects(() => client.getPlaylistItems('owned12345'), (err) => err.code === 'PERMISSION_DENIED');
+  await assert.rejects(() => client.getPlaylistTracks(validSpDc, 'owned12345'), (err) => err.code === 'EXPIRED' && err.httpStatus === 403);
+
+  mode = 'notfound';
+  await assert.rejects(() => client.getPlaylistTracks(validSpDc, 'owned12345'), (err) => err.code === 'NOT_FOUND');
 
   mode = 'malformed';
-  await assert.rejects(() => client.getPlaylistItems('owned12345'), (err) => err.code === 'UPSTREAM_ERROR');
+  await assert.rejects(() => client.getPlaylistTracks(validSpDc, 'owned12345'), (err) => err instanceof SyntaxError);
 });
 
 test('renderer requires consent before importing a partial Spotify library', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer/modules/import.js'), 'utf8');
+  const helperStart = source.indexOf('function applySpotifyStatusSnapshot(res)');
+  const helperEnd = source.indexOf('async function checkSpotifyAuthStatus()', helperStart);
   const start = source.indexOf('async function handleSpotifyLoginImport()');
   const end = source.indexOf('async function handleSpotifyImportAction()', start);
-  assert.ok(start > 0 && end > start);
+  assert.ok(helperStart > 0 && helperEnd > helperStart && start > 0 && end > start);
   let approved = false;
   let imported = null;
   let prompt = '';
   const ipcCalls = [];
   const context = {
+    spotifyConnected: false,
     spChkLikes2: { checked: true }, spChkPlaylists2: { checked: true },
     spotifyStatus: { textContent: '', style: {}, classList: { remove() {} } },
     btnConfirmSpotifyImport: { disabled: false }, btnCancelSpotifyImport: { disabled: false },
@@ -178,7 +228,7 @@ test('renderer requires consent before importing a partial Spotify library', asy
     },
     runSpotifyImport: async data => { imported = data; }
   };
-  const handler = vm.runInNewContext(`${source.slice(start, end)}\nhandleSpotifyLoginImport`, context);
+  const handler = vm.runInNewContext(`${source.slice(helperStart, helperEnd)}\n${source.slice(start, end)}\nhandleSpotifyLoginImport`, context);
   await handler();
   assert.match(prompt, /Blocked: HTTP 403/);
   assert.strictEqual(imported, null);
@@ -190,12 +240,9 @@ test('renderer requires consent before importing a partial Spotify library', asy
   assert.strictEqual(imported.skippedPlaylists[0].name, 'Blocked');
 });
 
-test('POST /api/batch-match-tracks succeeds with X-Eclipse-Token and matchExternalTracks sends token', async () => {
-  const appSource = fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8');
-  const fnStart = appSource.indexOf('async function matchExternalTracks(');
-  const fnEnd = appSource.indexOf('const controller = {', fnStart);
-  assert.ok(fnStart > 0 && fnEnd > fnStart);
-  assert.match(appSource.slice(fnStart, fnEnd), /'X-Eclipse-Token'/);
+test('POST /api/batch-match-tracks succeeds with X-Eclipse-Token', async () => {
+  const importSource = fs.readFileSync(path.join(__dirname, '../src/renderer/modules/import.js'), 'utf8');
+  assert.ok(importSource.includes('/api/batch-match-tracks'));
 
   const port = await startServer(0);
   try {

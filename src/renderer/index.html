@@ -2055,7 +2055,7 @@
                   </span>
                   <div style="display: flex; flex-direction: column;">
                     <span class="setting-name">SoundCloud</span>
-                    <span id="settings-soundcloud-account-status" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">OAuth broker required</span>
+                    <span id="settings-soundcloud-account-status" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Not connected</span>
                   </div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
@@ -4001,7 +4001,6 @@
       <div class="sp-modes" id="sp-modes">
         <button type="button" class="active" data-mode="link">Playlist link</button>
         <button type="button" data-mode="file">Export files</button>
-        <button type="button" data-mode="login">Log in</button>
       </div>
       <div class="sp-pane" data-mode="link">
         <div style="position: relative; width: 100%; margin-bottom: 12px;">
@@ -4048,33 +4047,7 @@
             <line x1="12" y1="9" x2="12" y2="13"></line>
             <line x1="12" y1="17" x2="12.01" y2="17"></line>
           </svg>
-          <span>We don't steal anything, and Eclipse is open-source. Want to import everything? Use the export files (or log in, if you set that up). Want zero risk? Import a single playlist by link instead.</span>
-        </div>
-      </div>
-      <div class="sp-pane hidden" data-mode="login">
-        <div style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 12px; line-height: 1.4;">Connect with official Spotify OAuth 2.0 PKCE (loopback redirect <code id="sp-redirect-uri" style="user-select: all; background: var(--md-sys-color-surface-container, rgba(255,255,255,0.06)); padding: 2px 6px; border-radius: 4px; font-family: monospace;">http://127.0.0.1:&lt;ephemeral-port&gt;/callback</code>, no client secret required). Configure your Client ID and scopes in the Integration Center.</div>
-        <div style="position: relative; width: 100%; margin-bottom: 12px;">
-          <input type="text" id="sp-client-id" class="pill-text-input" placeholder="32-char hex Spotify Client ID" style="width: 100%; box-sizing: border-box;">
-        </div>
-        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-          <button type="button" class="btn-outline-pill" id="btn-sp-login">Open Spotify Connection</button>
-          <span id="sp-login-status" style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Not connected</span>
-        </div>
-        <div style="display: flex; gap: 16px; margin-bottom: 12px;">
-          <label style="display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--font-scale, 1)); cursor: pointer;">
-            <input type="checkbox" id="sp-chk-likes-2" class="m3-checkbox" checked> <span>Liked songs</span>
-          </label>
-          <label style="display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--font-scale, 1)); cursor: pointer;">
-            <input type="checkbox" id="sp-chk-playlists-2" class="m3-checkbox" checked> <span>Playlists</span>
-          </label>
-        </div>
-        <div class="sp-warning">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-            <line x1="12" y1="9" x2="12" y2="13"></line>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-          </svg>
-          <span>We don't steal anything, and Eclipse is open-source. Want to import everything? Use the export files (or log in, if you set that up). Want zero risk? Import a single playlist by link instead.</span>
+          <span>We don't steal anything, and Eclipse is open-source. Want to import your full library? Use export files or connect your account in Settings.</span>
         </div>
       </div>
       <div id="spotify-import-progress-wrap" class="hidden" style="display: none !important; margin-bottom: 16px; flex-direction: column; align-items: center; gap: 8px;">
@@ -4189,10 +4162,9 @@
         </div>
       </div>
       <div class="link-pane sp-pane hidden" data-mode="login">
-        <div style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 12px; line-height: 1.4;">Connect your YouTube Music account via Browser Profile or Eclipse Extension to sync your library, likes, and playlists.</div>
+        <div style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 12px; line-height: 1.4;">Connect your YouTube Music account to sync your library, likes, and playlists.</div>
         <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
           <button type="button" class="btn-outline-pill" id="btn-google-login">Connect YouTube Music</button>
-          <button type="button" class="btn-outline-pill" id="btn-google-cookie-toggle">Paste Cookie</button>
           <button type="button" class="btn-outline-pill hidden" id="btn-google-logout">Log out</button>
           <span id="google-login-status" style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-outline); word-break: break-word;">Not connected</span>
         </div>
@@ -4217,14 +4189,6 @@
             <div class="m3-dropdown-menu" id="google-target-menu">
               <button class="m3-dropdown-option selected" data-value="new" type="button">Separate playlists</button>
             </div>
-          </div>
-        </div>
-        <div id="google-cookie-box" class="hidden" style="margin-bottom: 14px; background: rgba(0,0,0,0.04); padding: 12px; border-radius: 12px; border: 1px solid var(--md-sys-color-outline-variant, #ccc);">
-          <div style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 6px;">Paste Cookie string from YouTube / YouTube Music (or cookies.txt file):</div>
-          <textarea id="google-cookie-input" class="pill-text-input" placeholder="Paste cookie header (e.g. SAPISID=...; HSID=...) or cookies.txt format here" style="width: 100%; height: 70px; resize: vertical; font-family: monospace; font-size: 11px; padding: 8px; box-sizing: border-box;"></textarea>
-          <div style="display: flex; gap: 8px; margin-top: 8px; align-items: center;">
-            <button type="button" class="btn-outline-pill" id="btn-google-cookie-apply" style="font-size: 12px; padding: 4px 12px;">Apply Cookie</button>
-            <span id="google-cookie-msg" style="font-size: 12px; color: var(--md-sys-color-outline);"></span>
           </div>
         </div>
         <div class="sp-warning">
@@ -4866,185 +4830,6 @@
 
   <div class="toast-container" id="toast-container"></div>
 
-  <!-- YouTube Music Account Connection Dialog -->
-  <div id="browser-login-dialog" class="modal-backdrop hidden">
-    <div class="dialog-card browser-login-dialog-card">
-      <div class="dialog-header">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--md-sys-color-primary);"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
-          <h3 style="margin: 0;">Connect YouTube Music</h3>
-        </div>
-        <button class="btn-icon-pill" id="btn-close-browser-login" type="button" title="Close">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="browser-login-desc">
-        Choose a sign-in method to connect your YouTube Music account and sync your library.
-      </div>
-
-      <div class="sp-modes" id="browser-login-modes">
-        <button type="button" class="active" data-mode="inapp" id="tab-login-inapp">In-App Sign-In</button>
-        <button type="button" data-mode="profiles" id="tab-login-profiles">Browser Profiles</button>
-        <button type="button" data-mode="extension" id="tab-login-extension">Extension Pairing</button>
-        <button type="button" data-mode="cookie" id="tab-login-cookie">Paste Cookie</button>
-      </div>
-
-      <!-- Tab Pane 1: In-App Sign-In -->
-      <div class="browser-login-pane sp-pane" id="pane-login-inapp" data-mode="inapp">
-        <div style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 14px; line-height: 1.45;">
-          Sign in directly inside Eclipse using an isolated Google session. Your credentials stay local on your device.
-        </div>
-        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px;">
-          <button type="button" id="btn-inapp-ytm-signin" class="btn-pill-primary">Sign in with Google</button>
-          <button type="button" id="btn-inapp-ytm-browser-fallback" class="btn-outline-pill">Open in Browser</button>
-          <button type="button" id="btn-inapp-ytm-logout" class="btn-outline-pill hidden">Log out</button>
-        </div>
-        <div id="inapp-ytm-status" style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Not connected</div>
-      </div>
-
-      <!-- Tab Pane 2: Browser Profiles -->
-      <div class="browser-login-pane sp-pane hidden" id="pane-login-profiles" data-mode="profiles">
-        <div class="browser-pane-header">
-          <span class="browser-pane-title" data-i18n>Detected Profiles</span>
-          <button type="button" id="btn-refresh-browser-profiles" class="btn-outline-pill">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px;"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-            Refresh
-          </button>
-        </div>
-        <div id="browser-profiles-list" class="browser-profiles-list">
-          <div class="browser-profiles-empty">Discovering browser profiles...</div>
-        </div>
-      </div>
-
-      <!-- Tab Pane 4: Paste Cookie -->
-      <div class="browser-login-pane sp-pane hidden" id="pane-login-cookie" data-mode="cookie">
-        <div style="font-size: calc(13px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant); margin-bottom: 10px; line-height: 1.4;">
-          Paste a YouTube / YouTube Music cookie header (e.g. <code>SAPISID=...; SID=...</code>) or Netscape <code>cookies.txt</code> content.
-        </div>
-        <textarea id="modal-ytm-cookie-input" class="pill-text-input" placeholder="SAPISID=...; HSID=...; SSID=..." style="width: 100%; height: 96px; resize: vertical; font-family: monospace; font-size: 11.5px; padding: 10px; box-sizing: border-box; margin-bottom: 10px;"></textarea>
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <button type="button" id="btn-modal-ytm-cookie-apply" class="btn-pill-primary">Apply Cookie</button>
-          <span id="modal-ytm-cookie-msg" style="font-size: 12px; color: var(--md-sys-color-outline);"></span>
-        </div>
-      </div>
-
-      <!-- Tab Pane 2: Extension Pairing -->
-      <div class="browser-login-pane sp-pane hidden" id="pane-login-extension" data-mode="extension">
-        <div class="pairing-card">
-          <div class="pairing-header">
-            <div class="pairing-title-group">
-              <span class="pairing-label">Eclipse Companion Extension</span>
-              <span class="pairing-sublabel">For Google Chrome, Microsoft Edge, and Brave Browser</span>
-            </div>
-            <span id="extension-pairing-badge" class="pairing-badge">Ready</span>
-          </div>
-
-          <div class="pairing-stages">
-            <!-- Stage 1: Get Extension -->
-            <div class="pairing-stage" id="stage-get-extension">
-              <div class="pairing-stage-header">
-                <span class="stage-tag">Stage 1</span>
-                <span class="stage-title">Get Extension</span>
-              </div>
-              <div class="stage-body">
-                <p class="stage-desc">Download the extension ZIP package to load into your browser.</p>
-                <div class="stage-actions">
-                  <button type="button" id="btn-export-extension" class="btn-pill-primary">Download Extension (.zip)</button>
-                  <button type="button" id="btn-open-extension-folder" class="btn-outline-pill hidden">Open Folder</button>
-                  <button type="button" id="btn-reexport-extension" class="btn-outline-pill hidden">Re-download</button>
-                </div>
-                <div id="extension-saved-path-box" class="extension-path-box hidden">
-                  <span class="extension-path-label">Saved to:</span>
-                  <code id="extension-saved-path" class="extension-path-code"></code>
-                </div>
-              </div>
-            </div>
-
-            <!-- Stage 2: Browser Setup -->
-            <div class="pairing-stage" id="stage-browser-setup">
-              <div class="pairing-stage-header">
-                <span class="stage-tag">Stage 2</span>
-                <span class="stage-title">Browser Setup</span>
-              </div>
-              <div class="stage-body">
-                <div class="pairing-browser-actions">
-                  <button type="button" id="btn-open-chrome-ext" class="btn-outline-pill">Open Chrome</button>
-                  <button type="button" id="btn-open-edge-ext" class="btn-outline-pill">Open Edge</button>
-                  <button type="button" id="btn-open-brave-ext" class="btn-outline-pill">Open Brave</button>
-                </div>
-                <ol class="pairing-instruction-list">
-                  <li><strong>Extract ZIP:</strong> Unzip the downloaded file to a local folder.</li>
-                  <li><strong>Open Extensions page:</strong> Click your browser button above or go to <code>chrome://extensions</code> (or <code>edge://extensions</code>, <code>brave://extensions</code>).</li>
-                  <li><strong>Enable Developer Mode:</strong> Toggle the "Developer mode" switch in the top-right corner.</li>
-                  <li><strong>Load unpacked:</strong> Click the "Load unpacked" button in the top toolbar.</li>
-                  <li><strong>Select folder:</strong> Choose the extracted extension folder.</li>
-                  <li><strong>Pin to toolbar:</strong> Pin Eclipse Connect to your browser toolbar for quick access.</li>
-                </ol>
-                <div class="pairing-confirmations">
-                  <label class="pairing-checkbox-label">
-                    <input type="checkbox" id="chk-ext-extracted" class="pairing-checkbox">
-                    <span>1. ZIP extracted to folder</span>
-                  </label>
-                  <label class="pairing-checkbox-label">
-                    <input type="checkbox" id="chk-ext-loaded" class="pairing-checkbox">
-                    <span>2. Extension loaded unpacked in browser</span>
-                  </label>
-                  <label class="pairing-checkbox-label">
-                    <input type="checkbox" id="chk-ext-pinned" class="pairing-checkbox">
-                    <span>3. Extension pinned to toolbar</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            <!-- Stage 3: Pair Session -->
-            <div class="pairing-stage" id="stage-pair-session">
-              <div class="pairing-stage-header">
-                <span class="stage-tag">Stage 3</span>
-                <span class="stage-title">Pair Session</span>
-              </div>
-              <div class="stage-body">
-                <label class="pairing-checkbox-label prerequisite-checkbox">
-                  <input type="checkbox" id="chk-ytm-signedin" class="pairing-checkbox">
-                  <span>Signed in to YouTube Music in this browser profile</span>
-                </label>
-                <div class="pairing-actions">
-                  <button type="button" id="btn-start-extension-pairing" class="btn-pill-primary" disabled>Start Pairing</button>
-                  <button type="button" id="btn-cancel-extension-pairing" class="btn-outline-pill hidden">Cancel Pairing</button>
-                </div>
-
-                <div id="extension-pairing-info" class="pairing-info-box hidden">
-                  <div class="pairing-field-row">
-                    <span class="pairing-field-label" data-i18n>Pairing Port:</span>
-                    <div class="pairing-code-action">
-                      <code id="pairing-port-val" class="pairing-code">--</code>
-                      <button type="button" id="btn-copy-pairing-port" class="btn-outline-pill" style="padding: 2px 8px; font-size: 11px;">Copy Port</button>
-                    </div>
-                  </div>
-                  <div class="pairing-field-row">
-                    <span class="pairing-field-label">One-Time Nonce:</span>
-                    <div class="pairing-nonce-row">
-                      <code id="pairing-nonce-val" class="pairing-code pairing-code-truncate">--</code>
-                      <button type="button" id="btn-copy-pairing-nonce" class="btn-outline-pill" style="padding: 2px 8px; font-size: 11px;">Copy Nonce</button>
-                    </div>
-                  </div>
-                  <div class="pairing-field-row" style="margin-top: 4px;">
-                    <button type="button" id="btn-copy-all-details" class="btn-outline-pill" style="width: 100%; font-size: 12px; padding: 4px 10px;">Copy All Details</button>
-                  </div>
-                  <div id="pairing-countdown-box" class="pairing-waiting-text">
-                    Waiting for extension connection (<span id="pairing-countdown-val">120</span>s remaining)...
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div id="browser-login-error" class="browser-login-error-box hidden"></div>
-    </div>
-  </div>
-
   <div id="css-editor" class="css-editor hidden">
     <div class="css-editor-bar">
       <span class="css-editor-title">CSS editor</span>
@@ -5117,397 +4902,225 @@
   <script src="features/eclipse-analytics.js"></script>
   <script src="ui/frame-governor.js"></script>
   <script src="ui/integration-bridge.js"></script>
-  <!-- External Session Connection Center -->
-  <div id="external-session-dialog" class="modal-backdrop hidden">
-    <div class="dialog-card browser-login-dialog-card" style="max-width: 560px;">
-      <div class="dialog-header">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--md-sys-color-primary);"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          <h3 style="margin: 0;">External Session Connection Center</h3>
-        </div>
-        <button class="btn-icon-pill" id="btn-close-external-session" type="button" title="Close" data-i18n-attr="title">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-
-      <!-- Status Badges: Extension Bridge + State Machine -->
-      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px;">
-        <span class="pairing-badge" id="ext-badge-bridge" title="Extension Bridge Status" data-i18n data-i18n-attr="title">Eclipse Connect: Not Installed</span>
-        <span class="pairing-badge" id="ext-state-badge" data-state="unpaired" data-i18n>State: unpaired</span>
-      </div>
-
-      <!-- Consent & Privacy Disclosure -->
-      <div id="ext-consent-box" class="pairing-card" style="margin-bottom: 12px; padding: 12px 14px;">
-        <div style="font-weight: 600; font-size: 13px; margin-bottom: 6px;" data-i18n>Consent &amp; Privacy Disclosure</div>
-        <ul style="margin: 0 0 10px 16px; padding: 0; font-size: 12px; opacity: 0.85; line-height: 1.45;">
-          <li><strong>Data accessed:</strong> Read-only external session profile and playlist metadata.</li>
-          <li><strong>Purpose:</strong> Syncing your external library and playback context into Eclipse.</li>
-          <li><strong>Encrypted local retention:</strong> Credentials are sealed in the OS-backed encrypted vault and never stored in renderer storage.</li>
-          <li><strong>Always-available Disconnect:</strong> You can revoke and wipe the local session at any time.</li>
-        </ul>
-        <label class="pairing-checkbox-label" style="margin: 0;">
-          <input type="checkbox" id="chk-external-consent" class="pairing-checkbox">
-          <span data-i18n>I understand and consent to connecting an external session</span>
-        </label>
-      </div>
-
-      <!-- Connection Method Tabs -->
-      <div class="sp-modes" id="external-session-modes">
-        <button type="button" class="active" data-mode="window" id="tab-ext-window">Isolated Login Window</button>
-        <button type="button" data-mode="bridge" id="tab-ext-bridge">Eclipse Connect</button>
-      </div>
-
-      <!-- Method 1: Isolated Login Window (Default) -->
-      <div class="browser-login-pane sp-pane" id="pane-ext-window" data-mode="window">
-        <div class="pairing-card">
-          <div class="pairing-header">
-            <div class="pairing-title-group">
-              <span class="pairing-label" data-i18n>Isolated Login Window</span>
-              <span class="pairing-sublabel" data-i18n>Sandboxed in-app session window</span>
-            </div>
-            <span class="pairing-badge" data-i18n>Recommended</span>
-          </div>
-          <p class="stage-desc" style="margin: 8px 0 12px;" data-i18n>Opens an isolated session partition inside Eclipse to sign in and sync your external library.</p>
-          <div class="pairing-actions">
-            <button type="button" id="btn-ext-open-login-window" class="btn-pill-primary" disabled>Open Isolated Login Window</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Method 2: Eclipse Connect Extension -->
-      <div class="browser-login-pane sp-pane hidden" id="pane-ext-bridge" data-mode="bridge">
-        <div class="pairing-card">
-          <div class="pairing-header">
-            <div class="pairing-title-group">
-              <span class="pairing-label" data-i18n>Eclipse Connect Extension</span>
-              <span class="pairing-sublabel" data-i18n>Local loopback pairing with browser extension</span>
-            </div>
-          </div>
-          <div id="ext-browser-matrix" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 10px 0; font-size: 12px;">
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Chrome: <span data-browser-status="chrome">Ready</span></div>
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Edge: <span data-browser-status="edge">Ready</span></div>
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Brave: <span data-browser-status="brave">Ready</span></div>
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px;">Opera: <span data-browser-status="opera">Ready</span></div>
-            <div class="extension-path-box" style="margin: 0; padding: 6px 8px; grid-column: span 2;">Coc Coc: <span data-browser-status="coccoc">Ready</span></div>
-          </div>
-          <div class="browser-pane-header" style="margin-top: 8px;">
-            <span class="browser-pane-title" data-i18n>Detected Profiles</span>
-            <button type="button" id="btn-ext-refresh-profiles" class="btn-outline-pill">Refresh</button>
-          </div>
-          <div id="ext-profiles-list" class="browser-profiles-list" style="margin-bottom: 10px;">
-            <div class="browser-profiles-empty" data-i18n>Click Refresh to scan local browser profiles.</div>
-          </div>
-          <div class="pairing-actions">
-            <button type="button" id="btn-ext-start-pairing" class="btn-pill-primary" disabled>Start Extension Pairing</button>
-            <button type="button" id="btn-ext-cancel-pairing" class="btn-outline-pill hidden">Cancel Pairing</button>
-          </div>
-          <div id="ext-pairing-info" class="pairing-info-box hidden" style="margin-top: 10px;">
-            <div class="pairing-field-row">
-              <span class="pairing-field-label" data-i18n>Pairing Port:</span>
-              <code id="ext-pairing-port" class="pairing-code">--</code>
-              <button type="button" id="btn-ext-copy-port" class="btn-outline-pill" style="padding: 2px 8px; font-size: 11px;">Copy Port</button>
-            </div>
-            <div class="pairing-field-row">
-              <span class="pairing-field-label" data-i18n>Session Code:</span>
-              <code id="ext-pairing-nonce" class="pairing-code pairing-code-truncate">--</code>
-              <button type="button" id="btn-ext-copy-nonce" class="btn-outline-pill" style="padding: 2px 8px; font-size: 11px;">Copy Nonce</button>
-            </div>
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px;">
-              <div class="pairing-waiting-text" style="margin: 0;">
-                Waiting for extension (<span id="ext-pairing-countdown">120</span>s remaining)...
-              </div>
-              <button type="button" id="btn-ext-copy-all" class="btn-outline-pill" style="padding: 2px 10px; font-size: 11px;">Copy All Details</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Connected Profile & Library Import Panel -->
-      <div id="ext-connected-panel" class="pairing-card hidden" style="margin-top: 12px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px;">
-          <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
-            <img id="ext-profile-avatar" src="" alt="" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: rgba(255,255,255,0.08); display: none; flex-shrink: 0;">
-            <div style="min-width: 0;">
-              <div id="ext-profile-name" style="font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" data-i18n>Connected Account</div>
-              <div id="ext-profile-meta" style="font-size: 12px; opacity: 0.75;" data-i18n>Web session active</div>
-            </div>
-          </div>
-          <div style="display: flex; gap: 6px; flex-shrink: 0;">
-            <button type="button" id="btn-ext-refresh-library" class="btn-outline-pill" style="padding: 4px 10px; font-size: 12px;">Refresh</button>
-            <button type="button" id="btn-ext-sync-all" class="btn-pill-primary" style="padding: 4px 12px; font-size: 12px;">Sync All</button>
-          </div>
-        </div>
-
-        <div id="ext-liked-row" class="extension-path-box" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; padding: 8px 10px;">
-          <div style="min-width: 0;">
-            <div style="font-weight: 600; font-size: 13px;" data-i18n>Liked Songs</div>
-            <div id="ext-liked-count" style="font-size: 11px; opacity: 0.75;" data-i18n>Loading...</div>
-          </div>
-          <button type="button" id="btn-ext-import-liked" class="btn-outline-pill" style="padding: 4px 10px; font-size: 12px; flex-shrink: 0;" disabled>Import to Favorites</button>
-        </div>
-
-        <div style="font-size: 12px; font-weight: 600; opacity: 0.85; margin-bottom: 6px;" data-i18n>Playlists</div>
-        <div id="ext-playlists-list" class="browser-profiles-list" style="max-height: 220px; overflow-y: auto;">
-          <div class="browser-profiles-empty" data-i18n>Loading playlists...</div>
-        </div>
-        <div id="ext-import-status" class="hidden" style="margin-top: 8px; font-size: 12px; opacity: 0.85;"></div>
-      </div>
-
-      <!-- State Machine Controls: Reconnect / Disconnect / Manual Fallback -->
-      <div id="ext-session-controls" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; justify-content: flex-end;">
-        <button type="button" id="btn-ext-manual-fallback" class="btn-outline-pill hidden">Manual Fallback</button>
-        <button type="button" id="btn-ext-reconnect" class="btn-outline-pill hidden">Reconnect</button>
-        <button type="button" id="btn-ext-disconnect" class="btn-outline-pill hidden" title="Clears the locally stored credential" data-i18n-attr="title">Disconnect</button>
-      </div>
-
-      <div id="ext-session-error" class="browser-login-error-box hidden"></div>
-    </div>
-  </div>
-
   <!-- Unified Integration Center Dialog -->
   <div id="integration-center-dialog" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ic-dialog-title">
     <div class="dialog-card ic-dialog-card">
-      <div class="dialog-header ic-header">
+      <div class="settings-card-header ic-header">
         <div class="ic-title-group">
-          <div class="ic-title-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-          </div>
-          <div>
-            <h3 id="ic-dialog-title" class="ic-title">Account Integration Center</h3>
-            <p class="ic-subtitle">Manage connected accounts securely. Public playlist link and file imports work without signing in.</p>
-          </div>
+          <h3 id="ic-dialog-title" class="ic-title">Connections</h3>
         </div>
         <div class="ic-header-actions">
           <button class="btn-outline-pill ic-btn-sm" id="ic-refresh-all" type="button" title="Refresh connection statuses">Refresh</button>
-          <button class="btn-icon-pill" id="ic-btn-close" type="button" title="Close" aria-label="Close Integration Center">
+          <button class="btn-icon-pill" id="ic-btn-close" type="button" title="Close" aria-label="Close Connections">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
       </div>
 
-      <div class="ic-tabs" id="ic-tabs" role="tablist" aria-label="Music service providers">
-        <button type="button" role="tab" class="ic-tab active" id="ic-tab-youtube" aria-selected="true" aria-controls="ic-pane-youtube" data-provider="youtube">
-          <span class="ic-tab-dot" id="ic-tab-dot-youtube" data-tone="idle" aria-hidden="true"></span>
-          <span>YouTube Music</span>
-        </button>
-        <button type="button" role="tab" class="ic-tab" id="ic-tab-spotify" aria-selected="false" aria-controls="ic-pane-spotify" tabindex="-1" data-provider="spotify">
-          <span class="ic-tab-dot" id="ic-tab-dot-spotify" data-tone="idle" aria-hidden="true"></span>
-          <span>Spotify</span>
-        </button>
-        <button type="button" role="tab" class="ic-tab" id="ic-tab-soundcloud" aria-selected="false" aria-controls="ic-pane-soundcloud" tabindex="-1" data-provider="soundcloud">
-          <span class="ic-tab-dot" id="ic-tab-dot-soundcloud" data-tone="warning" aria-hidden="true"></span>
-          <span>SoundCloud</span>
-        </button>
+      <div class="ic-modal-layout">
+        <div class="ic-tabs" id="ic-tabs" role="tablist" aria-label="Music service providers" aria-orientation="vertical">
+          <button type="button" role="tab" class="ic-tab active" id="ic-tab-youtube" aria-selected="true" aria-controls="ic-pane-youtube" aria-label="YouTube Music" data-provider="youtube">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 0C5.376 0 0 5.376 0 12s5.376 12 12 12 12-5.376 12-12S18.624 0 12 0zm0 19.104c-3.924 0-7.104-3.18-7.104-7.104S8.076 4.896 12 4.896s7.104 3.18 7.104 7.104-3.18 7.104-7.104 7.104zm0-13.333c-3.44 0-6.229 2.789-6.229 6.229s2.789 6.229 6.229 6.229 6.229-2.789 6.229-6.229-2.789-6.229-6.229-6.229zm-1.75 9.138V9.091l5.426 3.092-5.426 3.092z"/>
+            </svg>
+            <span class="ic-tab-label">YouTube Music</span>
+            <span class="ic-tab-dot" id="ic-tab-dot-youtube" data-tone="idle" aria-hidden="true"></span>
+          </button>
+          <button type="button" role="tab" class="ic-tab" id="ic-tab-spotify" aria-selected="false" aria-controls="ic-pane-spotify" aria-label="Spotify" tabindex="-1" data-provider="spotify">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"/><path d="M7 9.5c3.5-1 7.5-.7 10.5 1"/><path d="M7.5 12.7c3-.8 6-.5 8.5.9"/><path d="M8 15.8c2.5-.6 4.5-.4 6.5.7"/>
+            </svg>
+            <span class="ic-tab-label">Spotify</span>
+            <span class="ic-tab-dot" id="ic-tab-dot-spotify" data-tone="idle" aria-hidden="true"></span>
+          </button>
+          <button type="button" role="tab" class="ic-tab" id="ic-tab-soundcloud" aria-selected="false" aria-controls="ic-pane-soundcloud" aria-label="SoundCloud" tabindex="-1" data-provider="soundcloud">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M1.175 12.225c-.051 0-.094.044-.103.097l-.29 3.01c-.01.076.046.14.122.14.051 0 .094-.043.103-.097l.29-3.01a.117.117 0 0 0-.122-.14zm1.037-1.127c-.06 0-.11.048-.12.112l-.438 4.148c-.01.082.05.15.132.15.06 0 .11-.048.12-.112l.438-4.148c.01-.082-.05-.15-.132-.15zm1.096-.693c-.07 0-.13.054-.14.126l-.496 4.838c-.01.088.055.163.143.163.07 0 .13-.054.14-.126l.496-4.838c.01-.088-.055-.163-.143-.163zm1.144-.436c-.08 0-.148.06-.16.142l-.527 5.275c-.01.094.06.175.154.175.08 0 .148-.06.16-.142l.527-5.275c.01-.094-.06-.175-.154-.175zm1.18-.328c-.09 0-.165.068-.178.16l-.525 5.603c-.01.1.066.187.168.187.09 0 .165-.068.178-.16l.525-5.603c.01-.1-.066-.187-.168-.187zm1.205-.109c-.1 0-.183.075-.198.176l-.504 5.712c-.01.106.072.198.179.198.1 0 .183-.075.198-.176l.504-5.712c.01-.106-.072-.198-.179-.198zm1.222.054c-.11 0-.2.083-.217.195l-.47 5.658c-.01.112.078.21.192.21.11 0 .2-.083.217-.195l.47-5.658c.01-.112-.078-.21-.192-.21zm1.233.273c-.12 0-.218.09-.236.213l-.427 5.385c-.01.12.083.22.206.22.12 0 .218-.09.236-.213l.427-5.385c.01-.12-.083-.22-.206-.22zm1.238.655c-.13 0-.236.1-.255.232l-.374 4.73c-.01.126.09.232.22.232.13 0 .236-.1.255-.232l.374-4.73c.01-.126-.09-.232-.22-.232zm3.328-4.323c-.31 0-.61.05-.89.15a3.49 3.49 0 0 0-2.02-1.46c-.14-.04-.26.06-.26.2v8.94c0 .12.1.22.22.22h6.14c1.93 0 3.5-1.57 3.5-3.5s-1.57-3.5-3.5-3.5c-.38 0-.74.06-1.07.18-.08-1.59-1.39-2.85-3.03-2.85z"/>
+            </svg>
+            <span class="ic-tab-label">SoundCloud</span>
+            <span class="ic-tab-dot" id="ic-tab-dot-soundcloud" data-tone="idle" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="ic-body" id="ic-body">
+          <!-- YouTube Music Panel -->
+          <section class="ic-pane active" id="ic-pane-youtube" role="tabpanel" aria-labelledby="ic-tab-youtube" data-provider="youtube">
+            <div class="ic-section">
+              <div class="ic-provider-hero">
+                <div class="ic-provider-identity">
+                  <div class="ic-provider-logo ic-logo-ytm" aria-hidden="true">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M12 0C5.376 0 0 5.376 0 12s5.376 12 12 12 12-5.376 12-12S18.624 0 12 0zm0 19.104c-3.924 0-7.104-3.18-7.104-7.104S8.076 4.896 12 4.896s7.104 3.18 7.104 7.104-3.18 7.104-7.104 7.104zm0-13.333c-3.44 0-6.229 2.789-6.229 6.229s2.789 6.229 6.229 6.229 6.229-2.789 6.229-6.229-2.789-6.229-6.229-6.229zm-1.75 9.138V9.091l5.426 3.092-5.426 3.092z"/>
+                    </svg>
+                  </div>
+                  <div class="ic-provider-text">
+                    <h4 class="ic-provider-name">YouTube Music</h4>
+                    <p class="ic-provider-desc">Sign in to sync your likes, playlists, and saved albums into Eclipse.</p>
+                  </div>
+                </div>
+                <span class="ic-state-badge" id="ic-ytm-state-badge" data-state="NOT_CONNECTED" data-tone="idle">Not connected</span>
+              </div>
+              <span class="ic-oauth-sep-badge hidden" id="ic-ytm-google-oauth-badge" data-tone="idle"></span>
+            </div>
+
+            <div class="ic-banner ic-banner-error hidden" id="ic-ytm-blocked-banner" role="alert">
+              <div class="ic-banner-body" id="ic-ytm-blocked-text"></div>
+              <div class="ic-banner-actions">
+                <button type="button" class="btn-pill-primary ic-btn-sm" id="ic-ytm-blocked-retry">Try again</button>
+                <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-ytm-blocked-close">Close</button>
+              </div>
+            </div>
+            <div class="ic-banner hidden" id="ic-ytm-storage-banner" role="alert"></div>
+
+            <div class="ic-section hidden" id="ic-ytm-account-section">
+              <div class="ic-card ic-account-card">
+                <div class="ic-account-identity">
+                  <img class="ic-avatar" id="ic-ytm-account-avatar" alt="" style="display: none;">
+                  <div class="ic-account-info">
+                    <div class="ic-account-name-row">
+                      <span class="ic-account-name" id="ic-ytm-account-name">YouTube Music account</span>
+                      <span class="ic-state-badge ic-badge-compact" id="ic-ytm-account-status-pill" data-tone="connected">Active</span>
+                    </div>
+                    <div class="ic-account-meta" id="ic-ytm-account-meta"></div>
+                  </div>
+                </div>
+                <button type="button" class="btn-outline-pill ic-btn-sm ic-btn-danger hidden" id="ic-ytm-disconnect">Disconnect</button>
+              </div>
+              <div class="ic-accounts-list hidden" id="ic-ytm-accounts-list"></div>
+            </div>
+
+            <div class="ic-section hidden" id="ic-ytm-candidates-wrap">
+              <div class="ic-section-title">Choose YouTube Music account</div>
+              <div class="ic-candidates-list" id="ic-ytm-candidates-list"></div>
+            </div>
+
+            <div class="ic-section ic-action-section">
+              <div class="ic-actions">
+                <button type="button" class="btn-pill-primary" id="ic-ytm-connect">Connect YouTube Music</button>
+                <button type="button" class="btn-outline-pill hidden" id="ic-ytm-cancel">Cancel</button>
+                <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-ytm-open-import">Import by link</button>
+              </div>
+              <p class="ic-footnote">Public playlist link imports work without signing in. Credentials are stored encrypted on this device only.</p>
+            </div>
+
+            <div class="ic-inline-msg hidden" id="ic-ytm-message" data-tone="info" role="status" aria-live="polite"></div>
+          </section>
+
+          <!-- Spotify Panel -->
+          <section class="ic-pane hidden" id="ic-pane-spotify" role="tabpanel" aria-labelledby="ic-tab-spotify" data-provider="spotify">
+            <div class="ic-section">
+              <div class="ic-provider-hero">
+                <div class="ic-provider-identity">
+                  <div class="ic-provider-logo ic-logo-sp" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                      <circle cx="12" cy="12" r="10"/><path d="M7 9.5c3.5-1 7.5-.7 10.5 1"/><path d="M7.5 12.7c3-.8 6-.5 8.5.9"/><path d="M8 15.8c2.5-.6 4.5-.4 6.5.7"/>
+                    </svg>
+                  </div>
+                  <div class="ic-provider-text">
+                    <h4 class="ic-provider-name">Spotify</h4>
+                    <p class="ic-provider-desc">Sign in to import your Spotify liked songs and playlists directly into Eclipse.</p>
+                  </div>
+                </div>
+                <span class="ic-state-badge" id="ic-sp-state-badge" data-state="NOT_CONNECTED" data-tone="idle">Not connected</span>
+              </div>
+            </div>
+
+            <div class="ic-banner ic-banner-error hidden" id="ic-sp-blocked-banner" role="alert">
+              <div class="ic-banner-body" id="ic-sp-blocked-text"></div>
+              <div class="ic-banner-actions">
+                <button type="button" class="btn-pill-primary ic-btn-sm" id="ic-sp-blocked-retry">Try again</button>
+                <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-sp-blocked-close">Close</button>
+              </div>
+            </div>
+            <div class="ic-banner hidden" id="ic-sp-storage-banner" role="alert"></div>
+
+            <div class="ic-section hidden" id="ic-sp-account-section">
+              <div class="ic-card ic-account-card">
+                <div class="ic-account-identity">
+                  <img class="ic-avatar" id="ic-sp-account-avatar" alt="" style="display: none;">
+                  <div class="ic-account-info">
+                    <div class="ic-account-name-row">
+                      <span class="ic-account-name" id="ic-sp-account-name">Spotify account</span>
+                      <span class="ic-state-badge ic-badge-compact" id="ic-sp-account-status-pill" data-tone="connected">Active</span>
+                    </div>
+                    <div class="ic-account-meta" id="ic-sp-account-meta"></div>
+                  </div>
+                </div>
+                <button type="button" class="btn-outline-pill ic-btn-sm ic-btn-danger hidden" id="ic-sp-disconnect">Disconnect</button>
+              </div>
+              <div class="ic-accounts-list hidden" id="ic-sp-accounts-list"></div>
+            </div>
+
+            <div class="ic-section ic-action-section">
+              <div class="ic-actions">
+                <button type="button" class="btn-pill-primary" id="ic-sp-connect">Connect Spotify</button>
+                <button type="button" class="btn-outline-pill hidden" id="ic-sp-cancel">Cancel</button>
+                <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-sp-open-import">Import Files / Link</button>
+              </div>
+              <p class="ic-footnote">Export file and public link imports work without signing in. Credentials are stored encrypted on this device only.</p>
+            </div>
+
+            <div class="ic-inline-msg hidden" id="ic-sp-message" data-tone="info" role="status" aria-live="polite"></div>
+          </section>
+
+          <!-- SoundCloud Panel -->
+          <section class="ic-pane hidden" id="ic-pane-soundcloud" role="tabpanel" aria-labelledby="ic-tab-soundcloud" data-provider="soundcloud">
+            <div class="ic-section">
+              <div class="ic-provider-hero">
+                <div class="ic-provider-identity">
+                  <div class="ic-provider-logo ic-logo-sc" aria-hidden="true">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M1.175 12.225c-.051 0-.094.044-.103.097l-.29 3.01c-.01.076.046.14.122.14.051 0 .094-.043.103-.097l.29-3.01a.117.117 0 0 0-.122-.14zm1.037-1.127c-.06 0-.11.048-.12.112l-.438 4.148c-.01.082.05.15.132.15.06 0 .11-.048.12-.112l.438-4.148c.01-.082-.05-.15-.132-.15zm1.096-.693c-.07 0-.13.054-.14.126l-.496 4.838c-.01.088.055.163.143.163.07 0 .13-.054.14-.126l.496-4.838c.01-.088-.055-.163-.143-.163zm1.144-.436c-.08 0-.148.06-.16.142l-.527 5.275c-.01.094.06.175.154.175.08 0 .148-.06.16-.142l.527-5.275c.01-.094-.06-.175-.154-.175zm1.18-.328c-.09 0-.165.068-.178.16l-.525 5.603c-.01.1.066.187.168.187.09 0 .165-.068.178-.16l.525-5.603c.01-.1-.066-.187-.168-.187zm1.205-.109c-.1 0-.183.075-.198.176l-.504 5.712c-.01.106.072.198.179.198.1 0 .183-.075.198-.176l.504-5.712c.01-.106-.072-.198-.179-.198zm1.222.054c-.11 0-.2.083-.217.195l-.47 5.658c-.01.112.078.21.192.21.11 0 .2-.083.217-.195l.47-5.658c.01-.112-.078-.21-.192-.21zm1.233.273c-.12 0-.218.09-.236.213l-.427 5.385c-.01.12.083.22.206.22.12 0 .218-.09.236-.213l.427-5.385c.01-.12-.083-.22-.206-.22zm1.238.655c-.13 0-.236.1-.255.232l-.374 4.73c-.01.126.09.232.22.232.13 0 .236-.1.255-.232l.374-4.73c.01-.126-.09-.232-.22-.232zm3.328-4.323c-.31 0-.61.05-.89.15a3.49 3.49 0 0 0-2.02-1.46c-.14-.04-.26.06-.26.2v8.94c0 .12.1.22.22.22h6.14c1.93 0 3.5-1.57 3.5-3.5s-1.57-3.5-3.5-3.5c-.38 0-.74.06-1.07.18-.08-1.59-1.39-2.85-3.03-2.85z"/>
+                    </svg>
+                  </div>
+                  <div class="ic-provider-text">
+                    <h4 class="ic-provider-name">SoundCloud</h4>
+                    <p class="ic-provider-desc">Sign in to sync your liked tracks, playlists, albums, and listening history.</p>
+                  </div>
+                </div>
+                <span class="ic-state-badge" id="ic-sc-state-badge" data-state="NOT_CONNECTED" data-tone="idle">Not connected</span>
+              </div>
+            </div>
+
+            <div class="ic-banner ic-banner-error hidden" id="ic-sc-blocked-banner" role="alert">
+              <div class="ic-banner-body" id="ic-sc-blocked-text"></div>
+              <div class="ic-banner-actions">
+                <button type="button" class="btn-pill-primary ic-btn-sm" id="ic-sc-blocked-retry">Try again</button>
+                <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-sc-blocked-close">Close</button>
+              </div>
+            </div>
+            <div class="ic-banner hidden" id="ic-sc-storage-banner" role="alert"></div>
+
+            <div class="ic-section hidden" id="ic-sc-account-section">
+              <div class="ic-card ic-account-card">
+                <div class="ic-account-identity">
+                  <img class="ic-avatar" id="ic-sc-account-avatar" alt="" style="display: none;">
+                  <div class="ic-account-info">
+                    <div class="ic-account-name-row">
+                      <span class="ic-account-name" id="ic-sc-account-name">SoundCloud account</span>
+                      <span class="ic-state-badge ic-badge-compact" id="ic-sc-account-status-pill" data-tone="connected">Active</span>
+                    </div>
+                    <div class="ic-account-meta" id="ic-sc-account-meta"></div>
+                  </div>
+                </div>
+                <button type="button" class="btn-outline-pill ic-btn-sm ic-btn-danger hidden" id="ic-sc-disconnect">Disconnect</button>
+              </div>
+              <div class="ic-accounts-list hidden" id="ic-sc-accounts-list"></div>
+            </div>
+
+            <div class="ic-section ic-action-section">
+              <div class="ic-actions">
+                <button type="button" class="btn-pill-primary" id="ic-sc-connect">Connect SoundCloud</button>
+                <button type="button" class="btn-outline-pill hidden" id="ic-sc-cancel">Cancel</button>
+                <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-sc-open-import">Import Public URL</button>
+              </div>
+              <p class="ic-footnote">Public track and playlist URL imports work without signing in. Credentials are stored encrypted on this device only.</p>
+            </div>
+
+            <div class="ic-inline-msg hidden" id="ic-sc-message" data-tone="info" role="status" aria-live="polite"></div>
+          </section>
+        </div>
       </div>
-
-      <!-- YouTube Music Panel -->
-      <section class="ic-pane" id="ic-pane-youtube" role="tabpanel" aria-labelledby="ic-tab-youtube" data-provider="youtube">
-        <div class="ic-pane-top">
-          <div class="ic-provider-summary">
-            <span class="ic-provider-pill ic-provider-pill-ytm">YouTube Music</span>
-            <span class="ic-state-badge" id="ic-ytm-state-badge" data-state="DISCONNECTED" data-tone="idle">Not connected</span>
-          </div>
-          <span class="ic-oauth-sep-badge hidden" id="ic-ytm-google-oauth-badge" data-tone="idle">Google Data OAuth: Not linked</span>
-        </div>
-
-        <p class="ic-lead">
-          Sign-in runs in your <strong>system browser</strong> — not an embedded Electron browser window. Opening the browser alone does not mark your account connected until Eclipse verifies a paired extension or imported profile session.
-        </p>
-
-        <div class="ic-account-box hidden" id="ic-ytm-account-box">
-          <div class="ic-account-info">
-            <div class="ic-account-name" id="ic-ytm-account-name">YouTube Music connected</div>
-            <div class="ic-account-meta" id="ic-ytm-account-meta">Session verified via OS-encrypted store</div>
-          </div>
-          <button type="button" class="btn-outline-pill ic-btn-sm ic-btn-danger" id="ic-ytm-disconnect">Disconnect</button>
-        </div>
-
-        <div class="ic-step-card">
-          <div class="ic-step-header">
-            <span class="ic-step-num">Step 1</span>
-            <span class="ic-step-title">Sign in inside your system browser</span>
-          </div>
-          <p class="ic-step-desc">Open YouTube Music in your default browser and make sure you are signed in to the right Google account and brand channel.</p>
-          <div class="ic-actions">
-            <button type="button" class="btn-pill-primary" id="ic-ytm-open-browser">Open YouTube Music in Browser</button>
-            <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-ytm-open-import">Public URL Import</button>
-          </div>
-        </div>
-
-        <div class="ic-step-card">
-          <div class="ic-step-header">
-            <span class="ic-step-num">Step 2A</span>
-            <span class="ic-step-title">Pair via Eclipse Connect Extension</span>
-          </div>
-          <p class="ic-step-desc">Recommended for Chrome, Edge, and Brave. Start a one-time loopback pairing session and confirm it in the Eclipse Connect Extension.</p>
-          <div class="ic-actions">
-            <button type="button" class="btn-pill-primary" id="ic-ytm-start-pairing">Start Pairing</button>
-            <button type="button" class="btn-outline-pill hidden" id="ic-ytm-cancel-pairing">Cancel Pairing</button>
-            <button type="button" class="btn-outline-pill hidden" id="ic-ytm-retry">Retry</button>
-          </div>
-          <div class="ic-helper-row">
-            <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-ytm-export-ext">Export Extension (.zip)</button>
-            <button type="button" class="btn-outline-pill ic-btn-sm hidden" id="ic-ytm-reveal-ext">Open Folder</button>
-            <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-ytm-open-chrome-ext">Chrome Extensions</button>
-            <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-ytm-open-edge-ext">Edge Extensions</button>
-            <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-ytm-open-brave-ext">Brave Extensions</button>
-          </div>
-          <div class="ic-pairing-box hidden" id="ic-ytm-pairing-info">
-            <div class="ic-pairing-row">
-              <span class="ic-pairing-label">Loopback Port</span>
-              <code class="ic-code" id="ic-ytm-pairing-port">--</code>
-              <button type="button" class="btn-outline-pill ic-btn-xs" id="ic-ytm-copy-port">Copy</button>
-            </div>
-            <div class="ic-pairing-row">
-              <span class="ic-pairing-label">One-Time Nonce</span>
-              <code class="ic-code ic-code-truncate" id="ic-ytm-pairing-nonce">--</code>
-              <button type="button" class="btn-outline-pill ic-btn-xs" id="ic-ytm-copy-nonce">Copy</button>
-            </div>
-            <div class="ic-pairing-footer">
-              <span class="ic-pairing-countdown">
-                <span class="ic-spinner" aria-hidden="true"></span>
-                Waiting for extension (<span id="ic-ytm-pairing-countdown">120</span>s remaining)
-              </span>
-              <button type="button" class="btn-outline-pill ic-btn-xs" id="ic-ytm-copy-all">Copy All Details</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="ic-step-card">
-          <div class="ic-step-header ic-step-header-between">
-            <div class="ic-step-header-left">
-              <span class="ic-step-num">Step 2B</span>
-              <span class="ic-step-title">Or import from a browser profile</span>
-            </div>
-            <button type="button" class="btn-outline-pill ic-btn-xs" id="ic-ytm-refresh-profiles">Refresh</button>
-          </div>
-          <p class="ic-step-desc">Only sanitized browser display labels are shown. No filesystem paths are displayed or sent from the UI.</p>
-          <div class="ic-profiles-list" id="ic-ytm-profiles-list">
-            <div class="ic-empty-note">Open this tab or click Refresh to scan available browser profiles.</div>
-          </div>
-        </div>
-
-        <div class="ic-step-card hidden" id="ic-ytm-candidates-wrap">
-          <div class="ic-step-header">
-            <span class="ic-step-num">Select</span>
-            <span class="ic-step-title">Choose YouTube Music account</span>
-          </div>
-          <div class="ic-candidates-list" id="ic-ytm-candidates-list"></div>
-        </div>
-
-        <div class="ic-inline-msg hidden" id="ic-ytm-message" data-tone="info" role="status" aria-live="polite"></div>
-      </section>
-
-      <!-- Spotify Panel -->
-      <section class="ic-pane hidden" id="ic-pane-spotify" role="tabpanel" aria-labelledby="ic-tab-spotify" data-provider="spotify">
-        <div class="ic-pane-top">
-          <div class="ic-provider-summary">
-            <span class="ic-provider-pill ic-provider-pill-sp">Spotify</span>
-            <span class="ic-state-badge" id="ic-sp-state-badge" data-state="CONFIG_REQUIRED" data-tone="warning">Setup required</span>
-          </div>
-        </div>
-
-        <p class="ic-lead">
-          Connects using <strong>official Spotify OAuth 2.0 PKCE</strong> with a local loopback redirect (<code class="ic-code" id="ic-sp-redirect-hint">http://127.0.0.1:&lt;ephemeral-port&gt;/callback</code>). No client secret is required or stored.
-        </p>
-
-        <div class="ic-banner hidden" id="ic-sp-reauth-banner" data-tone="warning" role="alert">
-          Legacy web session preserved — reconnect with official Spotify OAuth or disconnect
-        </div>
-        <div class="ic-banner hidden" id="ic-sp-storage-banner" data-tone="warning" role="alert"></div>
-
-        <div class="ic-account-box hidden" id="ic-sp-account-box">
-          <div class="ic-account-identity">
-            <img class="ic-avatar" id="ic-sp-account-avatar" alt="" style="display: none;">
-            <div class="ic-account-info">
-              <div class="ic-account-name" id="ic-sp-account-name">Spotify account connected</div>
-              <div class="ic-account-meta" id="ic-sp-account-meta">Authorized via Spotify OAuth 2.0 PKCE</div>
-            </div>
-          </div>
-          <button type="button" class="btn-outline-pill ic-btn-sm ic-btn-danger" id="ic-sp-disconnect">Disconnect</button>
-        </div>
-
-        <div class="ic-step-card">
-          <div class="ic-step-header">
-            <span class="ic-step-num">OAuth App</span>
-            <span class="ic-step-title">Spotify Client ID (non-secret)</span>
-          </div>
-          <label class="ic-field-label" for="ic-sp-client-id">32-character hexadecimal Client ID</label>
-          <div class="ic-input-row">
-            <input type="text" id="ic-sp-client-id" class="pill-text-input ic-input" placeholder="e.g. 0123456789abcdef0123456789abcdef" maxlength="64" autocomplete="off" spellcheck="false">
-            <button type="button" class="btn-outline-pill" id="ic-sp-save-client-id">Save</button>
-          </div>
-          <div class="ic-field-hint" id="ic-sp-client-id-hint" data-tone="muted">Enter your 32-character hexadecimal Spotify App Client ID (no client secret needed).</div>
-        </div>
-
-        <div class="ic-step-card">
-          <div class="ic-step-header">
-            <span class="ic-step-num">Scopes</span>
-            <span class="ic-step-title">Access permissions</span>
-          </div>
-          <p class="ic-step-desc">Basic sign-in requests <code>user-read-private</code> only.</p>
-          <label class="ic-checkbox-card" for="ic-sp-include-library">
-            <input type="checkbox" id="ic-sp-include-library" class="m3-checkbox">
-            <span>
-              <strong>Include library &amp; private playlist read access</strong>
-              <small class="ic-checkbox-sub">Optional: adds <code>user-library-read</code> and <code>playlist-read-private</code>.</small>
-            </span>
-          </label>
-          <div class="ic-actions">
-            <button type="button" class="btn-pill-primary" id="ic-sp-connect" disabled>Connect with Spotify</button>
-            <button type="button" class="btn-outline-pill hidden" id="ic-sp-cancel">Cancel</button>
-            <button type="button" class="btn-outline-pill hidden" id="ic-sp-retry">Retry</button>
-            <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-sp-open-import">Import Files / Link</button>
-          </div>
-        </div>
-
-        <div class="ic-inline-msg hidden" id="ic-sp-message" data-tone="info" role="status" aria-live="polite"></div>
-      </section>
-
-      <!-- SoundCloud Panel -->
-      <section class="ic-pane hidden" id="ic-pane-soundcloud" role="tabpanel" aria-labelledby="ic-tab-soundcloud" data-provider="soundcloud">
-        <div class="ic-pane-top">
-          <div class="ic-provider-summary">
-            <span class="ic-provider-pill ic-provider-pill-sc">SoundCloud</span>
-            <span class="ic-state-badge" id="ic-sc-state-badge" data-state="CONFIG_REQUIRED" data-tone="warning">Setup required</span>
-          </div>
-        </div>
-
-        <p class="ic-lead">
-          SoundCloud account authentication uses an Eclipse OAuth broker so no confidential client secret is ever bundled inside the desktop app.
-        </p>
-
-        <div class="ic-banner hidden" id="ic-sc-config-banner" data-tone="warning" role="alert">
-          SoundCloud account login requires an Eclipse OAuth broker server because SoundCloud requires a confidential client secret for token exchange and refresh.
-        </div>
-
-        <div class="ic-account-box hidden" id="ic-sc-account-box">
-          <div class="ic-account-identity">
-            <img class="ic-avatar" id="ic-sc-account-avatar" alt="" style="display: none;">
-            <div class="ic-account-info">
-              <div class="ic-account-name" id="ic-sc-account-name">SoundCloud account connected</div>
-              <div class="ic-account-meta" id="ic-sc-account-meta">Authorized via Eclipse OAuth broker</div>
-            </div>
-          </div>
-          <button type="button" class="btn-outline-pill ic-btn-sm ic-btn-danger" id="ic-sc-disconnect">Disconnect</button>
-        </div>
-
-        <div class="ic-step-card">
-          <div class="ic-step-header">
-            <span class="ic-step-num">Account</span>
-            <span class="ic-step-title">SoundCloud account login</span>
-          </div>
-          <p class="ic-step-desc">Public SoundCloud playlist and track URL imports continue to work without signing in.</p>
-          <div class="ic-actions">
-            <button type="button" class="btn-pill-primary" id="ic-sc-connect" disabled>Connect SoundCloud</button>
-            <button type="button" class="btn-outline-pill hidden" id="ic-sc-cancel">Cancel</button>
-            <button type="button" class="btn-outline-pill hidden" id="ic-sc-retry">Retry</button>
-            <button type="button" class="btn-outline-pill ic-btn-sm" id="ic-sc-open-import">Import Public URL</button>
-          </div>
-        </div>
-
-        <div class="ic-inline-msg hidden" id="ic-sc-message" data-tone="info" role="status" aria-live="polite"></div>
-      </section>
     </div>
   </div>
 

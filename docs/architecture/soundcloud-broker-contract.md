@@ -1,13 +1,10 @@
-# Eclipse SoundCloud OAuth Broker Contract
+# Eclipse SoundCloud OAuth Broker Contract (Archived)
 
-> **Deployment status:** No Eclipse-hosted SoundCloud OAuth broker server is currently deployed or configured in Eclipse PC. Until an operator sets `ECLIPSE_SOUNDCLOUD_BROKER_URL` or configures `soundcloudBrokerUrl` in `integration-config.json`, the desktop client fails closed and reports:
->
-> - `state`: `CONFIG_REQUIRED`
-> - `status`: `BLOCKED_CONFIG`
-> - `connected`: `false`
-> - `configured`: `false`
-> - `reason`: `SOUNDCLOUD_BROKER_NOT_CONFIGURED`
-> - `message`: `SoundCloud account login requires an Eclipse OAuth broker server because SoundCloud requires a confidential client secret for token exchange and refresh.`
+> [!WARNING]
+> **ARCHIVED / SUPERSEDED — NOT REQUIRED FOR DESKTOP LOGIN.**
+> This contract is retained strictly for historical reference. SoundCloud sign-in in Eclipse PC is now handled directly by the unified isolated session-login popup (`src/main/browser-login/session-login-window.js`) and `src/main/external-session/soundcloud-session-service.js` + `src/main/external-session/soundcloud-session-api.js`, with zero broker server setup, zero `BLOCKED_CONFIG` gate, and zero confidential `client_secret` on disk. See [integration-center-auth.md](./integration-center-auth.md) for the active architecture.
+
+> **Historical deployment note (superseded):** When this contract was active (through `v1.6.0`), no Eclipse-hosted SoundCloud OAuth broker server was deployed, and the retired `src/main/external-session/soundcloud-auth-service.js` reported `CONFIG_REQUIRED` / `BLOCKED_CONFIG`. That service and its companion `soundcloud-api-client.js` have been removed on branch `fix/unified-session-login-audiofx-popup`.
 
 ## 1. Why a Broker Is Required
 
