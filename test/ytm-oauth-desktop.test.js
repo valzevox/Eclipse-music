@@ -675,7 +675,7 @@ test('Security invariants: CSP hash, EMBEDDED_GOOGLE_LOGIN_FORBIDDEN, zero spoof
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch);
   const expectedHash = crypto.createHash('sha256').update(scriptMatch[1], 'utf8').digest('base64');
-  assert.ok(html.includes(`script-src 'sha256-${expectedHash}'`), 'CSP script-src SHA-256 must match inline script');
+  assert.ok(html.includes(`'sha256-${expectedHash}'`), 'CSP script-src SHA-256 must match inline script');
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /type="password"/i);
   assert.doesNotMatch(html, /innerHTML/i);

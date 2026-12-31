@@ -785,3 +785,66 @@ test('P0-D/P0-E async persistence: rejects and { success: false } both surface e
     assert.ok(!toasts.some(t => t.type === 'success'), `must not show success toast for mode=${mode}`);
   }
 });
+
+test('TV OAuth contract: import.js consumes fetchTvLibrary likes + playlists (name/cover/accountId) into state.favorites and state.playlists cleanly', async () => {
+  const { fetchTvLibrary } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  const tvResponse = await fetchTvLibrary({
+    _generation: 1,
+    _account: { id: 'yt_tv_acc_contract' },
+    getSession: async () => ({
+      getPlaylist: async () => ({
+        items: [{
+          id: 'vidContract1',
+          title: 'TV Liked Track',
+          artists: [{ name: 'Artist A' }, { name: 'Artist B' }],
+          duration: { seconds: 195 },
+          thumbnail: { contents: [{ url: 'https://lh3.googleusercontent.com/like-cover.jpg' }] }
+        }],
+        has_continuation: false
+      }),
+      getPlaylists: async () => ({
+        playlists: [{
+          id: 'VLPL_TV_CONTRACT',
+          title: { text: 'TV Contract Mix' },
+          video_count: { text: '24 songs' },
+          thumbnails: [{ url: 'https://lh3.googleusercontent.com/pl-cover.jpg' }]
+        }],
+        has_continuation: false
+      })
+    })
+  }, { expectedAccountId: 'yt_tv_acc_contract' });
+
+  const { sandbox } = createImportHarness({
+    googleImportLibrary: async () => tvResponse
+  });
+  sandbox.activeYtmAccountId = 'default';
+  sandbox.stampAddedAt = (t) => ({ ...t, addedAt: 1700000000000 });
+  sandbox.sanitizeTrackForStorage = (t) => t;
+  sandbox.createPlaylist = (name, tracks, cover) => {
+    const pl = { id: 'local_' + (sandbox.state.playlists.length + 1), name, tracks: tracks || [], cover: cover || '' };
+    sandbox.state.playlists.push(pl);
+    return pl;
+  };
+  sandbox.window.EclipseAlbumSyncEngine = require('../src/renderer/library/album-sync-engine');
+
+  await sandbox.autoSyncYtmLibraryOnLogin(null, { trigger: 'manual' });
+
+  assert.equal(sandbox.activeYtmAccountId, 'yt_tv_acc_contract');
+  assert.equal(sandbox.state.favorites.length, 1);
+  assert.equal(sandbox.state.favorites[0].id, 'vidContract1');
+  assert.equal(sandbox.state.favorites[0].artist, 'Artist A, Artist B');
+  assert.equal(sandbox.state.favorites[0].cover, 'https://lh3.googleusercontent.com/like-cover.jpg');
+
+  assert.equal(sandbox.state.playlists.length, 1);
+  assert.equal(sandbox.state.playlists[0].name, 'TV Contract Mix');
+  assert.equal(sandbox.state.playlists[0].cover, 'https://lh3.googleusercontent.com/pl-cover.jpg');
+  assert.equal(sandbox.state.playlists[0].ytId, 'PL_TV_CONTRACT');
+  assert.equal(sandbox.state.playlists[0].accountId, 'yt_tv_acc_contract');
+  assert.equal(sandbox.state.playlists[0].trackCount, 24);
+  assert.equal(sandbox.state.playlists[0].tracksHydrated, false);
+
+  assert.equal(sandbox.state.savedAlbums.length, 1);
+  assert.equal(sandbox.state.savedAlbums[0].title, 'TV Contract Mix');
+  assert.equal(sandbox.state.savedAlbums[0].cover, 'https://lh3.googleusercontent.com/pl-cover.jpg');
+});

@@ -45,9 +45,12 @@ const { SessionLoginWindow } = require('./browser-login/session-login-window');
 const { YtmOAuthDesktop, readGoogleOAuthVault, writeGoogleOAuthVault, removeGoogleOAuthVault } = require('./browser-login/ytm-oauth-desktop');
 const {
   YtmTvDeviceAuth,
+  YtmTvSessionManager,
   YTM_TV_OAUTH_CAPABILITIES,
   YTM_TV_OAUTH_LIMITATIONS,
   fetchTvAccount,
+  fetchTvLibrary,
+  classifyTvLibraryError,
   revokeToken: revokeTvToken,
   readTvOAuthVault,
   writeTvOAuthVault,
@@ -1759,7 +1762,18 @@ ipcMain.on('window-minimize', () => {
       let providerAuthService = null;
       let activeYtmOAuth = null;
       let latestYtmOAuthMeta = null;
+      const TV_OAUTH_FILE = path.join(DATA_DIR, 'ytm-tv-oauth.enc');
+      let tvSessionManager = new YtmTvSessionManager({
+        filePath: TV_OAUTH_FILE,
+        safeStorage
+      });
       app.on('will-quit', (event) => {
+        try {
+          if (tvSessionManager && typeof tvSessionManager.dispose === 'function') {
+            tvSessionManager.dispose();
+          }
+          tvSessionManager = null;
+        } catch (_) {}
         try {
           if (activeYtmOAuth && typeof activeYtmOAuth.dispose === 'function') {
             activeYtmOAuth.dispose();
@@ -1920,7 +1934,6 @@ ipcMain.on('window-minimize', () => {
 
       const YT_LOGOUT_FLAG = path.join(DATA_DIR, '.yt-logged-out');
       const GOOGLE_OAUTH_FILE = path.join(DATA_DIR, 'google-oauth.enc');
-      const TV_OAUTH_FILE = path.join(DATA_DIR, 'ytm-tv-oauth.enc');
 
       function getTvOAuthVaultState() {
         return readTvOAuthVault({ filePath: TV_OAUTH_FILE, safeStorage });
@@ -2244,19 +2257,36 @@ ipcMain.on('window-minimize', () => {
         };
       }
 
-      async function executeYouTubeLogout() {
-        const tvData = readTvOAuthData();
-        if (tvData && (tvData.refreshToken || tvData.accessToken)) {
-          await revokeTvToken({ token: tvData.refreshToken || tvData.accessToken, fetchImpl: fetch }).catch(() => {});
+      const activeTvLibraryImports = new Map();
+
+      function abortActiveTvLibraryImports() {
+        for (const [reqId, controller] of activeTvLibraryImports.entries()) {
+          try {
+            if (controller && controller.signal && !controller.signal.aborted) {
+              controller.abort();
+            }
+          } catch (_) {}
+          activeTvLibraryImports.delete(reqId);
         }
+      }
+
+      async function executeYouTubeLogout() {
+        abortActiveTvLibraryImports();
+        if (tvSessionManager && typeof tvSessionManager.disconnect === 'function') {
+          await tvSessionManager.disconnect().catch(() => {});
+        }
+        abortActiveTvLibraryImports();
         return await executeGoogleLogout({
           serverPort,
           fetchImpl: fetch,
           readOAuthData: readGoogleOAuthData,
           cleanLocalSession: async () => {
+            abortActiveTvLibraryImports();
             fs.mkdirSync(DATA_DIR, { recursive: true });
             fs.writeFileSync(YT_LOGOUT_FLAG, '1', 'utf8');
-            removeTvOAuthVault(TV_OAUTH_FILE);
+            if (!tvSessionManager) {
+              removeTvOAuthVault(TV_OAUTH_FILE);
+            }
             removeGoogleOAuthVault(GOOGLE_OAUTH_FILE);
             latestYtmOAuthMeta = null;
             const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt');
@@ -2354,15 +2384,18 @@ ipcMain.on('window-minimize', () => {
             };
             try {
               pushTvPhase('verifying_account', 'Verifying YouTube account...');
-              const identity = await fetchTvAccount({
+              const sessionInit = await tvSessionManager.initializeWithCredentials({
                 accessToken: tokens.accessToken,
                 refreshToken: tokens.refreshToken,
                 expiresAt: tokens.expiresAt,
-                expiresIn: tokens.expiresIn
-              });
+                expiresIn: tokens.expiresIn,
+                scope: tokens.scope || null,
+                tokenType: tokens.tokenType || 'Bearer'
+              }, { persist: true });
+              const identity = sessionInit && sessionInit.account ? sessionInit.account : null;
               const safeAccount = sanitizeYouTubeAccountSnapshot({
                 ...identity,
-                name: identity.displayName,
+                name: identity?.displayName,
                 identityType: 'yt_tv_device_oauth'
               });
               if (!safeAccount || !safeAccount.id) {
@@ -2371,23 +2404,6 @@ ipcMain.on('window-minimize', () => {
                 throw err;
               }
               pushTvPhase('persisting', 'Saving encrypted session...');
-              writeTvOAuthVault({
-                filePath: TV_OAUTH_FILE,
-                safeStorage,
-                payload: {
-                  version: 1,
-                  authMode: 'yt_tv_device_oauth',
-                  accessToken: tokens.accessToken.trim(),
-                  refreshToken: tokens.refreshToken || null,
-                  expiresAt: Number.isFinite(tokens.expiresAt) ? tokens.expiresAt : null,
-                  scope: tokens.scope || null,
-                  tokenType: tokens.tokenType || 'Bearer',
-                  account: safeAccount,
-                  capabilities: YTM_TV_OAUTH_CAPABILITIES,
-                  limitations: [...YTM_TV_OAUTH_LIMITATIONS],
-                  updatedAt: Date.now()
-                }
-              });
               try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
               return {
                 success: true,
@@ -2721,7 +2737,8 @@ ipcMain.on('window-minimize', () => {
           const ytStorageErr = yt.status === 'SECURE_STORAGE_UNAVAILABLE' ||
             yt.status === 'MASTER_KEY_RECOVERY_REQUIRED' ||
             yt.status === 'CORRUPTED_OR_RECOVERY_REQUIRED' ||
-            yt.status === 'CORRUPTED_VAULT';
+            yt.status === 'CORRUPTED_VAULT' ||
+            yt.status === 'PERSIST_FAILED';
           const resolvedCode = typeof yt.code === 'string'
             ? yt.code
             : (ytStorageErr ? yt.status : popupStatus.errorCode);
@@ -3288,11 +3305,12 @@ ipcMain.on('window-minimize', () => {
             status === 'CORRUPTED_OR_RECOVERY_REQUIRED' ||
             status === 'CORRUPTED_VAULT';
           if (!ytmConnected && !hasLegacyVaultErr && !fs.existsSync(YT_LOGOUT_FLAG)) {
-            const tvVault = getTvOAuthVaultState();
-            const tvAuth = tvVault && tvVault.status === 'OK' ? tvVault.data : null;
-            if (tvAuth && tvAuth.authMode === 'yt_tv_device_oauth' && tvAuth.account && tvAuth.account.id && tvAuth.account.id !== 'unknown') {
+            const tvStatus = tvSessionManager
+              ? await tvSessionManager.getVerifiedStatus()
+              : { connected: false, status: 'SIGNED_OUT' };
+            if (tvStatus && tvStatus.connected && tvStatus.account && tvStatus.account.id && tvStatus.account.id !== 'unknown') {
               ytmConnected = true;
-              ytmAccount = sanitizeYouTubeAccountSnapshot(tvAuth.account);
+              ytmAccount = sanitizeYouTubeAccountSnapshot(tvStatus.account);
               status = 'READY_CONNECTED';
               code = null;
               error = null;
@@ -3301,12 +3319,22 @@ ipcMain.on('window-minimize', () => {
               authMode = 'yt_tv_device_oauth';
               capabilities = YTM_TV_OAUTH_CAPABILITIES;
               limitations = [...YTM_TV_OAUTH_LIMITATIONS];
-            } else if (tvVault && (tvVault.status === 'CORRUPTED_VAULT' || tvVault.status === 'SECURE_STORAGE_UNAVAILABLE')) {
-              status = tvVault.status;
-              code = tvVault.status;
-              error = tvVault.error || 'Unable to unlock ytm-tv-oauth.enc.';
-              diagnosticCategory = 'VAULT_RECOVERY';
-              recoveryRequired = tvVault.status === 'CORRUPTED_VAULT';
+            } else if (tvStatus && (
+              tvStatus.status === 'CORRUPTED_VAULT'
+              || tvStatus.status === 'SECURE_STORAGE_UNAVAILABLE'
+              || tvStatus.status === 'PERSIST_FAILED'
+              || tvStatus.status === 'EXPIRED'
+              || tvStatus.status === 'TRANSIENT_ERROR'
+              || tvStatus.status === 'RATE_LIMITED'
+              || tvStatus.status === 'ACCOUNT_VERIFY_FAILED'
+              || tvStatus.status === 'ACCOUNT_PROFILE_UNAVAILABLE'
+            )) {
+              status = tvStatus.status;
+              code = tvStatus.code || tvStatus.status;
+              error = tvStatus.error || 'Unable to verify YouTube TV session.';
+              diagnosticCategory = tvStatus.diagnosticCategory || 'AUTH_FAILED';
+              recoveryRequired = Boolean(tvStatus.recoveryRequired);
+              authMode = 'yt_tv_device_oauth';
             } else if (auth && auth.authMode === 'google_oauth_desktop' && auth.account && auth.account.id && auth.account.id !== 'unknown') {
               ytmConnected = true;
               ytmAccount = sanitizeYouTubeAccountSnapshot(auth.account);
@@ -3423,7 +3451,14 @@ ipcMain.on('window-minimize', () => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
-        if (!serverPort || !requestId) return { success: false, cancelled: false };
+        if (!requestId) return { success: false, cancelled: false };
+        const tvController = activeTvLibraryImports.get(requestId);
+        if (tvController) {
+          tvController.abort();
+          activeTvLibraryImports.delete(requestId);
+          return { success: true, cancelled: true, requestId };
+        }
+        if (!serverPort) return { success: false, cancelled: false };
         try {
           const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/library-cancel`, {
             method: 'POST',
@@ -3491,7 +3526,7 @@ ipcMain.on('window-minimize', () => {
         const doPlaylists = !opts || opts.doPlaylists !== false;
         const doAlbums = !opts || opts.doAlbums !== false;
         const includePlaylistTracks = Boolean(opts && opts.includePlaylistTracks === true);
-        const expectedAccountId = (opts && opts.accountId) || null;
+        const expectedAccountId = (opts && (opts.expectedAccountId || opts.accountId)) || null;
         const requestId = (opts && opts.requestId) || null;
 
         const hasActiveOAuthDesktop = () => {
@@ -3499,11 +3534,79 @@ ipcMain.on('window-minimize', () => {
           const v = getGoogleOAuthVaultState();
           return Boolean(v && v.status === 'OK' && v.data && v.data.authMode === 'google_oauth_desktop');
         };
-
-        if (!serverPort) {
+        const hasActiveTvOAuth = () => {
+          if (fs.existsSync(YT_LOGOUT_FLAG)) return false;
+          const tvLast = tvSessionManager && tvSessionManager._lastStatus ? tvSessionManager._lastStatus.status : null;
+          if (
+            tvLast === 'PERSIST_FAILED'
+            || tvLast === 'CORRUPTED_VAULT'
+            || tvLast === 'SECURE_STORAGE_UNAVAILABLE'
+            || tvLast === 'EXPIRED'
+            || tvLast === 'TRANSIENT_ERROR'
+            || tvLast === 'RATE_LIMITED'
+          ) {
+            return true;
+          }
+          const v = getTvOAuthVaultState();
+          if (!v || v.status === 'MISSING') return false;
+          if (v.status === 'CORRUPTED_VAULT' || v.status === 'SECURE_STORAGE_UNAVAILABLE') return true;
+          return Boolean(v.status === 'OK' && v.data && v.data.authMode === 'yt_tv_device_oauth');
+        };
+        const runActiveOAuthImport = async () => {
+          if (hasActiveTvOAuth() && tvSessionManager) {
+            const trackingId = requestId || `tv_import_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+            const controller = new AbortController();
+            activeTvLibraryImports.set(trackingId, controller);
+            try {
+              const tvRes = await fetchTvLibrary(tvSessionManager, {
+                doLikes,
+                doPlaylists,
+                includePlaylistTracks,
+                expectedAccountId,
+                requestId,
+                signal: controller.signal
+              });
+              if (controller.signal.aborted && (!tvRes || tvRes.errorCode !== 'CANCELLED')) {
+                return {
+                  success: false,
+                  status: 499,
+                  httpStatus: 499,
+                  errorCode: 'CANCELLED',
+                  error: 'Library sync was cancelled.'
+                };
+              }
+              return tvRes;
+            } catch (tvErr) {
+              if (controller.signal.aborted || tvErr?.code === 'CANCELLED' || tvErr?.name === 'AbortError') {
+                return {
+                  success: false,
+                  status: 499,
+                  httpStatus: 499,
+                  errorCode: 'CANCELLED',
+                  error: 'Library sync was cancelled.'
+                };
+              }
+              const classified = classifyTvLibraryError(tvErr);
+              return {
+                success: false,
+                ...classified,
+                error: sanitizeIntegrationErrorMessage(tvErr)
+              };
+            } finally {
+              if (activeTvLibraryImports.get(trackingId) === controller) {
+                activeTvLibraryImports.delete(trackingId);
+              }
+            }
+          }
           if (hasActiveOAuthDesktop()) {
             return await runGoogleOAuthLibraryImport({ doLikes, doPlaylists, doAlbums });
           }
+          return null;
+        };
+
+        if (!serverPort) {
+          const oauthResult = await runActiveOAuthImport();
+          if (oauthResult) return oauthResult;
           return { success: false, status: 503, httpStatus: 503, errorCode: 'BACKEND_UNAVAILABLE', error: 'Internal server not ready' };
         }
         try {
@@ -3516,8 +3619,9 @@ ipcMain.on('window-minimize', () => {
           if (!res.ok) {
             const code = data && typeof data.errorCode === 'string' ? data.errorCode : '';
             const legacyUnauth = res.status === 401 || code === 'NOT_AUTHENTICATED' || code === 'INVALID_CREDENTIAL' || code === 'NO_ACCOUNT';
-            if (legacyUnauth && hasActiveOAuthDesktop()) {
-              return await runGoogleOAuthLibraryImport({ doLikes, doPlaylists, doAlbums });
+            if (legacyUnauth) {
+              const oauthResult = await runActiveOAuthImport();
+              if (oauthResult) return oauthResult;
             }
             return {
               ...data,
@@ -3528,9 +3632,8 @@ ipcMain.on('window-minimize', () => {
           }
           return data;
         } catch (err) {
-          if (hasActiveOAuthDesktop()) {
-            return await runGoogleOAuthLibraryImport({ doLikes, doPlaylists, doAlbums });
-          }
+          const oauthResult = await runActiveOAuthImport();
+          if (oauthResult) return oauthResult;
           return {
             success: false,
             status: 502,
