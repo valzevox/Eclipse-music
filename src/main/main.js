@@ -50,6 +50,7 @@ const {
   YTM_TV_OAUTH_LIMITATIONS,
   fetchTvAccount,
   fetchTvLibrary,
+  classifyTvLibraryError,
   revokeToken: revokeTvToken,
   readTvOAuthVault,
   writeTvOAuthVault,
@@ -2258,15 +2259,29 @@ ipcMain.on('window-minimize', () => {
 
       const activeTvLibraryImports = new Map();
 
+      function abortActiveTvLibraryImports() {
+        for (const [reqId, controller] of activeTvLibraryImports.entries()) {
+          try {
+            if (controller && controller.signal && !controller.signal.aborted) {
+              controller.abort();
+            }
+          } catch (_) {}
+          activeTvLibraryImports.delete(reqId);
+        }
+      }
+
       async function executeYouTubeLogout() {
+        abortActiveTvLibraryImports();
         if (tvSessionManager && typeof tvSessionManager.disconnect === 'function') {
           await tvSessionManager.disconnect().catch(() => {});
         }
+        abortActiveTvLibraryImports();
         return await executeGoogleLogout({
           serverPort,
           fetchImpl: fetch,
           readOAuthData: readGoogleOAuthData,
           cleanLocalSession: async () => {
+            abortActiveTvLibraryImports();
             fs.mkdirSync(DATA_DIR, { recursive: true });
             fs.writeFileSync(YT_LOGOUT_FLAG, '1', 'utf8');
             if (!tvSessionManager) {
@@ -2722,7 +2737,8 @@ ipcMain.on('window-minimize', () => {
           const ytStorageErr = yt.status === 'SECURE_STORAGE_UNAVAILABLE' ||
             yt.status === 'MASTER_KEY_RECOVERY_REQUIRED' ||
             yt.status === 'CORRUPTED_OR_RECOVERY_REQUIRED' ||
-            yt.status === 'CORRUPTED_VAULT';
+            yt.status === 'CORRUPTED_VAULT' ||
+            yt.status === 'PERSIST_FAILED';
           const resolvedCode = typeof yt.code === 'string'
             ? yt.code
             : (ytStorageErr ? yt.status : popupStatus.errorCode);
@@ -3303,7 +3319,16 @@ ipcMain.on('window-minimize', () => {
               authMode = 'yt_tv_device_oauth';
               capabilities = YTM_TV_OAUTH_CAPABILITIES;
               limitations = [...YTM_TV_OAUTH_LIMITATIONS];
-            } else if (tvStatus && (tvStatus.status === 'CORRUPTED_VAULT' || tvStatus.status === 'SECURE_STORAGE_UNAVAILABLE' || tvStatus.status === 'EXPIRED' || tvStatus.status === 'TRANSIENT_ERROR' || tvStatus.status === 'ACCOUNT_VERIFY_FAILED' || tvStatus.status === 'ACCOUNT_PROFILE_UNAVAILABLE')) {
+            } else if (tvStatus && (
+              tvStatus.status === 'CORRUPTED_VAULT'
+              || tvStatus.status === 'SECURE_STORAGE_UNAVAILABLE'
+              || tvStatus.status === 'PERSIST_FAILED'
+              || tvStatus.status === 'EXPIRED'
+              || tvStatus.status === 'TRANSIENT_ERROR'
+              || tvStatus.status === 'RATE_LIMITED'
+              || tvStatus.status === 'ACCOUNT_VERIFY_FAILED'
+              || tvStatus.status === 'ACCOUNT_PROFILE_UNAVAILABLE'
+            )) {
               status = tvStatus.status;
               code = tvStatus.code || tvStatus.status;
               error = tvStatus.error || 'Unable to verify YouTube TV session.';
@@ -3501,7 +3526,7 @@ ipcMain.on('window-minimize', () => {
         const doPlaylists = !opts || opts.doPlaylists !== false;
         const doAlbums = !opts || opts.doAlbums !== false;
         const includePlaylistTracks = Boolean(opts && opts.includePlaylistTracks === true);
-        const expectedAccountId = (opts && opts.accountId) || null;
+        const expectedAccountId = (opts && (opts.expectedAccountId || opts.accountId)) || null;
         const requestId = (opts && opts.requestId) || null;
 
         const hasActiveOAuthDesktop = () => {
@@ -3511,15 +3536,29 @@ ipcMain.on('window-minimize', () => {
         };
         const hasActiveTvOAuth = () => {
           if (fs.existsSync(YT_LOGOUT_FLAG)) return false;
+          const tvLast = tvSessionManager && tvSessionManager._lastStatus ? tvSessionManager._lastStatus.status : null;
+          if (
+            tvLast === 'PERSIST_FAILED'
+            || tvLast === 'CORRUPTED_VAULT'
+            || tvLast === 'SECURE_STORAGE_UNAVAILABLE'
+            || tvLast === 'EXPIRED'
+            || tvLast === 'TRANSIENT_ERROR'
+            || tvLast === 'RATE_LIMITED'
+          ) {
+            return true;
+          }
           const v = getTvOAuthVaultState();
-          return Boolean(v && v.status === 'OK' && v.data && v.data.authMode === 'yt_tv_device_oauth');
+          if (!v || v.status === 'MISSING') return false;
+          if (v.status === 'CORRUPTED_VAULT' || v.status === 'SECURE_STORAGE_UNAVAILABLE') return true;
+          return Boolean(v.status === 'OK' && v.data && v.data.authMode === 'yt_tv_device_oauth');
         };
         const runActiveOAuthImport = async () => {
           if (hasActiveTvOAuth() && tvSessionManager) {
+            const trackingId = requestId || `tv_import_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
             const controller = new AbortController();
-            if (requestId) activeTvLibraryImports.set(requestId, controller);
+            activeTvLibraryImports.set(trackingId, controller);
             try {
-              return await fetchTvLibrary(tvSessionManager, {
+              const tvRes = await fetchTvLibrary(tvSessionManager, {
                 doLikes,
                 doPlaylists,
                 includePlaylistTracks,
@@ -3527,8 +3566,36 @@ ipcMain.on('window-minimize', () => {
                 requestId,
                 signal: controller.signal
               });
+              if (controller.signal.aborted && (!tvRes || tvRes.errorCode !== 'CANCELLED')) {
+                return {
+                  success: false,
+                  status: 499,
+                  httpStatus: 499,
+                  errorCode: 'CANCELLED',
+                  error: 'Library sync was cancelled.'
+                };
+              }
+              return tvRes;
+            } catch (tvErr) {
+              if (controller.signal.aborted || tvErr?.code === 'CANCELLED' || tvErr?.name === 'AbortError') {
+                return {
+                  success: false,
+                  status: 499,
+                  httpStatus: 499,
+                  errorCode: 'CANCELLED',
+                  error: 'Library sync was cancelled.'
+                };
+              }
+              const classified = classifyTvLibraryError(tvErr);
+              return {
+                success: false,
+                ...classified,
+                error: sanitizeIntegrationErrorMessage(tvErr)
+              };
             } finally {
-              if (requestId) activeTvLibraryImports.delete(requestId);
+              if (activeTvLibraryImports.get(trackingId) === controller) {
+                activeTvLibraryImports.delete(trackingId);
+              }
             }
           }
           if (hasActiveOAuthDesktop()) {
