@@ -941,6 +941,7 @@ test('mapTvPlaylistItemToTrack supports MusicResponsiveListItem artists[], Video
     videoId: 'vidSong1111',
     title: 'Neon Horizon',
     artist: 'Artist One, Artist Two',
+    artists: ['Artist One', 'Artist Two'],
     duration: 210,
     thumbnail: 'https://lh3.googleusercontent.com/song-thumb.jpg',
     cover: 'https://lh3.googleusercontent.com/song-thumb.jpg',
@@ -948,6 +949,17 @@ test('mapTvPlaylistItemToTrack supports MusicResponsiveListItem artists[], Video
     source: 'yt_tv_device_oauth',
     platform: 'ytmusic'
   });
+
+  // Single valid artist preserves artist string + artists array
+  const singleArtistSong = mapTvPlaylistItemToTrack({
+    id: 'vidSingle11',
+    title: 'Solo Wave',
+    artists: [{ name: 'Solo Artist' }],
+    duration: { seconds: 195 }
+  });
+  assert.equal(singleArtistSong.artist, 'Solo Artist');
+  assert.deepEqual(singleArtistSong.artists, ['Solo Artist']);
+  assert.equal(singleArtistSong.duration, 195);
 
   // 2. MusicResponsiveListItem video: authors[] without artists[] or author
   const videoItem = mapTvPlaylistItemToTrack({
@@ -958,9 +970,10 @@ test('mapTvPlaylistItemToTrack supports MusicResponsiveListItem artists[], Video
     thumbnails: [{ url: 'https://i.ytimg.com/vi/vidClip2222/hqdefault.jpg' }]
   });
   assert.equal(videoItem.artist, 'Studio Channel, Guest Channel');
+  assert.deepEqual(videoItem.artists, ['Studio Channel', 'Guest Channel']);
   assert.equal(videoItem.cover, 'https://i.ytimg.com/vi/vidClip2222/hqdefault.jpg');
 
-  // 3. PlaylistVideo: author fallback, NaN duration sanitized to 0, N/A author rejected
+  // 3. PlaylistVideo: author fallback, NaN duration sanitized to null, N/A author rejected
   const pvValid = mapTvPlaylistItemToTrack({
     id: 'vidPV333333',
     title: { text: 'PV Track' },
@@ -970,7 +983,8 @@ test('mapTvPlaylistItemToTrack supports MusicResponsiveListItem artists[], Video
   });
   assert.equal(pvValid.title, 'PV Track');
   assert.equal(pvValid.artist, 'Video Creator');
-  assert.equal(pvValid.duration, 0);
+  assert.deepEqual(pvValid.artists, ['Video Creator']);
+  assert.equal(pvValid.duration, null);
   assert.equal(pvValid.thumbnail, 'https://i.ytimg.com/vi/vidPV333333/hq.jpg');
 
   const pvInvalidArtist = mapTvPlaylistItemToTrack({
@@ -981,8 +995,32 @@ test('mapTvPlaylistItemToTrack supports MusicResponsiveListItem artists[], Video
     author: { name: 'null' }
   });
   assert.equal(pvInvalidArtist.artist, 'Unknown Artist');
+  assert.deepEqual(pvInvalidArtist.artists, []);
+  assert.equal(pvInvalidArtist.duration, null);
   assert.equal(pvInvalidArtist.thumbnail, '');
   assert.equal(pvInvalidArtist.cover, '');
+
+  // Duration edge cases: positive kept; missing, NaN, Infinity, -Infinity, negative, zero -> null
+  for (const [label, rawDur, expected] of [
+    ['positive object', { seconds: 245 }, 245],
+    ['positive number', 120, 120],
+    ['missing', undefined, null],
+    ['null', null, null],
+    ['NaN', { seconds: Number.NaN }, null],
+    ['Infinity', { seconds: Number.POSITIVE_INFINITY }, null],
+    ['-Infinity', { seconds: Number.NEGATIVE_INFINITY }, null],
+    ['negative', { seconds: -10 }, null],
+    ['zero', { seconds: 0 }, null],
+    ['zero number', 0, null]
+  ]) {
+    const mappedDur = mapTvPlaylistItemToTrack({
+      id: 'vidDurCheck',
+      title: 'Duration Case',
+      artists: [{ name: 'Dur Artist' }],
+      duration: rawDur
+    });
+    assert.strictEqual(mappedDur.duration, expected, `duration case: ${label}`);
+  }
 
   // 4. LockupView with content_id, metadata_rows fallback (ONLY when artists/authors unavailable), and CollectionThumbnailView
   const lockup = mapTvPlaylistItemToTrack({
@@ -1006,6 +1044,8 @@ test('mapTvPlaylistItemToTrack supports MusicResponsiveListItem artists[], Video
   assert.equal(lockup.videoId, 'vidLockup55');
   assert.equal(lockup.title, 'Lockup Track');
   assert.equal(lockup.artist, 'Lockup Artist');
+  assert.deepEqual(lockup.artists, ['Lockup Artist']);
+  assert.equal(lockup.duration, null);
   assert.equal(lockup.cover, 'https://i.ytimg.com/vi/vidLockup55/maxresdefault.jpg');
   assert.equal(lockup.platform, 'ytmusic');
 
@@ -1019,6 +1059,7 @@ test('mapTvPlaylistItemToTrack supports MusicResponsiveListItem artists[], Video
     }
   });
   assert.equal(preferArtists.artist, 'Primary Artist');
+  assert.deepEqual(preferArtists.artists, ['Primary Artist']);
   assert.equal(mapTvPlaylistItemToTrack({ content_id: 'PL999', content_type: 'PLAYLIST', metadata: { title: { text: 'PL' } } }), null);
   assert.equal(mapTvPlaylistItemToTrack({ id: 'vidNoTitle', title: 'N/A' }), null);
 });
@@ -1208,7 +1249,7 @@ test('collectPlaylistTracksWithContinuation handles missing getContinuation, thr
         {
           id: 'dup1',
           title: 'Shared Name (Alt)',
-          artists: [{ name: 'Enriched Artist' }],
+          artists: [{ name: 'Enriched Artist' }, { name: 'Featured Artist' }],
           duration: { seconds: 205 },
           thumbnails: [{ url: 'https://i.ytimg.com/vi/dup1/hqdefault.jpg' }]
         },
@@ -1226,12 +1267,32 @@ test('collectPlaylistTracksWithContinuation handles missing getContinuation, thr
   assert.equal(dedupRes.tracks.length, 2);
   assert.equal(dedupRes.tracks[0].id, 'dup1');
   assert.equal(dedupRes.tracks[0].title, 'Shared Name');
-  assert.equal(dedupRes.tracks[0].artist, 'Enriched Artist');
+  assert.equal(dedupRes.tracks[0].artist, 'Enriched Artist, Featured Artist');
+  assert.deepEqual(dedupRes.tracks[0].artists, ['Enriched Artist', 'Featured Artist']);
   assert.equal(dedupRes.tracks[0].duration, 205);
   assert.equal(dedupRes.tracks[0].cover, 'https://i.ytimg.com/vi/dup1/hqdefault.jpg');
   assert.equal(dedupRes.tracks[1].id, 'distinct2');
   assert.equal(dedupRes.tracks[1].artist, 'Second Artist');
+  assert.deepEqual(dedupRes.tracks[1].artists, ['Second Artist']);
   assert.equal(dedupRes.tracks[1].duration, 140);
+
+  // Page 1 missing duration (null) and empty artists -> enriched from page 2
+  const missingMetaDedup = await collectPlaylistTracksWithContinuation({
+    items: [
+      { id: 'dupNullDur', title: 'Late Meta' }
+    ],
+    has_continuation: true,
+    getContinuation: async () => ({
+      items: [
+        { id: 'dupNullDur', title: 'Late Meta', artists: [{ name: 'Real Artist' }], duration: { seconds: 173 } }
+      ],
+      has_continuation: false
+    })
+  });
+  assert.equal(missingMetaDedup.tracks.length, 1);
+  assert.equal(missingMetaDedup.tracks[0].artist, 'Real Artist');
+  assert.deepEqual(missingMetaDedup.tracks[0].artists, ['Real Artist']);
+  assert.equal(missingMetaDedup.tracks[0].duration, 173);
 });
 
 test('fetchTvLibrary enforces expectedAccountId (match, mismatch, missing verified account) while keeping omitted expectedAccountId working', async () => {

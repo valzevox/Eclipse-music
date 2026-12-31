@@ -1883,11 +1883,11 @@ function mapTvPlaylistItemToTrack(item) {
   if (!videoId || !title) return null;
 
   const artistNames = extractTvArtistNames(item);
-  const artist = artistNames.join(', ') || 'Unknown Artist';
+  const artist = artistNames.length > 0 ? artistNames.join(', ') : 'Unknown Artist';
   const rawDuration = typeof item.duration === 'number' ? item.duration : item.duration?.seconds;
   const duration = (typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0)
     ? rawDuration
-    : 0;
+    : null;
   const thumbnail = extractTvThumbnailUrl(item);
 
   return {
@@ -1895,6 +1895,7 @@ function mapTvPlaylistItemToTrack(item) {
     videoId,
     title,
     artist,
+    artists: artistNames,
     duration,
     thumbnail,
     cover: thumbnail,
@@ -2008,7 +2009,12 @@ function mergeTvTrackIntoList(tracks, seenIndexById, mapped) {
   if (!normId) return;
   if (!seenIndexById.has(normId)) {
     seenIndexById.set(normId, tracks.length);
-    tracks.push({ ...mapped, id: normId, videoId: normId });
+    tracks.push({
+      ...mapped,
+      id: normId,
+      videoId: normId,
+      artists: Array.isArray(mapped.artists) ? [...mapped.artists] : []
+    });
     return;
   }
   const idx = seenIndexById.get(normId);
@@ -2016,7 +2022,11 @@ function mergeTvTrackIntoList(tracks, seenIndexById, mapped) {
   const next = { ...existing };
 
   if (!isValidTvArtistString(existing.artist) && isValidTvArtistString(mapped.artist)) {
+    const incomingArtists = Array.isArray(mapped.artists)
+      ? mapped.artists.filter((name) => isValidTvArtistString(name))
+      : [];
     next.artist = mapped.artist;
+    next.artists = incomingArtists.length > 0 ? incomingArtists : [mapped.artist];
   }
   const existingThumb = existing.thumbnail || existing.cover || '';
   const incomingThumb = mapped.thumbnail || mapped.cover || '';
