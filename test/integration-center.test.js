@@ -319,8 +319,8 @@ test('UI & Legacy Removal: index.html has zero duplicate IDs, zero legacy login 
   assert.ok(dlgPos !== -1 && appScriptPos !== -1 && dlgPos < appScriptPos);
   assert.ok(bridgePos < icPos && icPos < importPos);
 
-  // All 3 Settings Connect buttons + #btn-google-login route to IntegrationCenter.open(...)
-  for (const id of ['btn-settings-connect-ytm', 'btn-open-external-session', 'btn-settings-connect-soundcloud', 'btn-google-login']) {
+  // All 3 Settings Connect buttons route to IntegrationCenter.open(...)
+  for (const id of ['btn-settings-connect-ytm', 'btn-open-external-session', 'btn-settings-connect-soundcloud']) {
     assert.ok(seen.has(id), `Missing button #${id}`);
   }
   assert.ok(importSrc.includes("IntegrationCenter.open('youtube')"));
@@ -328,7 +328,7 @@ test('UI & Legacy Removal: index.html has zero duplicate IDs, zero legacy login 
   assert.ok(icSrc.includes("btn-settings-connect-soundcloud") || icSrc.includes("bindSettingsTrigger(d.settings[provider].btn, provider)"));
 
   // Public Import buttons & link/file tabs stay functional without login
-  for (const id of ['btn-open-spotify-import', 'btn-open-ytm-import', 'btn-open-sc-import', 'spotify-import-modal']) {
+  for (const id of ['btn-open-spotify-import', 'btn-open-ytm-import', 'btn-open-sc-import', 'spotify-import-modal', 'link-import-modal', 'link-import-url', 'link-import-target', 'link-import-error', 'link-import-name-input', 'btn-confirm-link-import', 'btn-cancel-link-import']) {
     assert.ok(seen.has(id), `Missing public import element #${id}`);
   }
   const spModalMatch = html.match(/id="spotify-import-modal"[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/);
@@ -336,6 +336,13 @@ test('UI & Legacy Removal: index.html has zero duplicate IDs, zero legacy login 
   assert.equal(spModalMatch[0].includes('data-mode="login"'), false, 'Duplicate Spotify import login tab must be removed');
   assert.equal(spModalMatch[0].includes('data-mode="link"'), true, 'Public link import tab must remain');
   assert.equal(spModalMatch[0].includes('data-mode="file"'), true, 'File import tab must remain');
+
+  const linkModalStart = html.indexOf('id="link-import-modal"');
+  const linkModalEnd = html.indexOf('id="add-to-playlist-modal"');
+  assert.ok(linkModalStart !== -1 && linkModalEnd > linkModalStart);
+  const linkModalHtml = html.slice(linkModalStart, linkModalEnd);
+  assert.equal(linkModalHtml.includes('data-mode="login"'), false, 'Legacy #link-import-modal login pane must be removed');
+  assert.equal(linkModalHtml.includes('data-mode="link"'), true, 'Public link import pane must remain');
 
   // Section 13.3: ZERO legacy login UI elements anywhere in renderer
   const forbiddenIds = [
@@ -352,10 +359,30 @@ test('UI & Legacy Removal: index.html has zero duplicate IDs, zero legacy login 
     'btn-google-cookie-toggle',
     'google-cookie-input',
     'btn-google-cookie-apply',
-    'ic-ytm-start-pairing'
+    'ic-ytm-start-pairing',
+    'link-modes',
+    'link-mode-link',
+    'link-mode-login',
+    'btn-google-login',
+    'btn-google-logout',
+    'google-login-status',
+    'google-chk-likes',
+    'google-chk-playlists',
+    'google-import-target',
+    'google-target-dropdown',
+    'google-target-trigger',
+    'google-target-label',
+    'google-target-menu'
   ];
   for (const badId of forbiddenIds) {
     assert.equal(seen.has(badId), false, `Legacy element #${badId} must be removed from index.html`);
+  }
+
+  for (const deadSym of ['handleGoogleLoginImport', 'setLinkImportMode', 'populateTargetDropdown']) {
+    assert.equal(importSrc.includes(deadSym), false, `Dead login-only symbol ${deadSym} must be removed from import.js`);
+  }
+  for (const keptSym of ['googleConnected', 'googleAuthErrorState', 'activeYtmAccountId', 'checkGoogleAuthStatus', 'updateGoogleAuthUI', 'librarySyncCoordinator', 'autoSyncYtmLibraryOnLogin', 'btnSettingsConnectYtm']) {
+    assert.ok(importSrc.includes(keptSym), `Preserved sync/auth symbol ${keptSym} must remain in import.js`);
   }
 
   assert.equal(appSrc.includes('ExternalSessionController'), false, 'ExternalSessionController must be removed from app.js');
@@ -572,4 +599,245 @@ test('Renderer integration-center.js: 9 states, statusFetchSeq stale snapshot gu
   assert.equal(ic._escapeHtml('<img src=x onerror="alert(1)">'), '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
 
   ic.destroy();
+});
+
+test('Renderer integration-center.js: YTM companion ytmPhase + MASTER_KEY_RECOVERY_REQUIRED copy, extension folder action, Spotify/SC unchanged', async () => {
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'index.html'), 'utf8');
+  const icSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'modules', 'integration-center.js'), 'utf8');
+
+  // Confirm Spotify and SoundCloud copy stayed untouched
+  assert.ok(icSrc.includes("waitingMessage: 'Finish signing in to Spotify in the popup window.'"));
+  assert.ok(icSrc.includes("verifyingMessage: 'Verifying your Spotify session...'"));
+  assert.ok(icSrc.includes("waitingMessage: 'Finish signing in to SoundCloud in the popup window.'"));
+  assert.ok(icSrc.includes("verifyingMessage: 'Verifying your SoundCloud session...'"));
+  assert.ok(icSrc.includes("waitingMessage: 'Complete Google sign-in in your browser, then click Eclipse Connect to finish.'"));
+
+  function createHarness(withExtensionFolderApi) {
+    class HTMLElement {}
+    const els = new Map();
+    function makeEl(id) {
+      const classes = new Set(id === 'integration-center-dialog' ? ['modal-backdrop', 'hidden'] : []);
+      const listeners = new Map();
+      const attrs = new Map();
+      const children = [];
+      const el = Object.assign(new HTMLElement(), {
+        id,
+        className: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        style: {},
+        dataset: {},
+        offsetParent: {},
+        parentNode: null,
+        children,
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => {
+            const next = force === undefined ? !classes.has(c) : Boolean(force);
+            if (next) classes.add(c); else classes.delete(c);
+            return next;
+          },
+          contains: (c) => classes.has(c)
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) || null,
+        removeAttribute: (k) => attrs.delete(k),
+        appendChild: (child) => {
+          child.parentNode = el;
+          children.push(child);
+          if (child.id) els.set(child.id, child);
+          return child;
+        },
+        insertBefore: (child, refNode) => {
+          child.parentNode = el;
+          const idx = refNode ? children.indexOf(refNode) : -1;
+          if (idx >= 0) children.splice(idx, 0, child);
+          else children.push(child);
+          if (child.id) els.set(child.id, child);
+          return child;
+        },
+        removeChild: (child) => {
+          const idx = children.indexOf(child);
+          if (idx >= 0) children.splice(idx, 1);
+          child.parentNode = null;
+          if (child.id) els.delete(child.id);
+        },
+        closest: () => null,
+        contains: () => true,
+        querySelectorAll: () => [],
+        focus: () => { doc.activeElement = el; },
+        addEventListener: (ev, fn) => {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        removeEventListener: (ev, fn) => {
+          if (!listeners.has(ev)) return;
+          listeners.set(ev, listeners.get(ev).filter((f) => f !== fn));
+        },
+        dispatch: async (ev, eventObj = {}) => {
+          for (const fn of listeners.get(ev) || []) {
+            await fn({ target: el, preventDefault: () => {}, stopPropagation: () => {}, ...eventObj });
+          }
+        }
+      });
+      Object.defineProperty(el, 'nextSibling', {
+        get() {
+          if (!el.parentNode) return null;
+          const idx = el.parentNode.children.indexOf(el);
+          return idx >= 0 && idx + 1 < el.parentNode.children.length ? el.parentNode.children[idx + 1] : null;
+        }
+      });
+      return el;
+    }
+
+    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+      if (!els.has(m[1])) els.set(m[1], makeEl(m[1]));
+    }
+    const ytmPane = els.get('ic-pane-youtube');
+    const ytmMsg = els.get('ic-ytm-message');
+    ytmPane.appendChild(ytmMsg);
+
+    const doc = {
+      readyState: 'complete',
+      activeElement: null,
+      body: makeEl('body'),
+      documentElement: makeEl('html'),
+      getElementById: (id) => els.get(id) || null,
+      createElement: () => makeEl(''),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    let stateListener = null;
+    let openFolderCalls = 0;
+    const electronAPI = {
+      integrationGetAllStatuses: async () => ({
+        youtube: { state: 'NOT_CONNECTED', connected: false },
+        spotify: { state: 'NOT_CONNECTED', connected: false },
+        soundcloud: { state: 'NOT_CONNECTED', connected: false }
+      }),
+      onIntegrationState: (cb) => { stateListener = cb; return () => {}; }
+    };
+    if (withExtensionFolderApi) {
+      electronAPI.integrationOpenExtensionFolder = async () => {
+        openFolderCalls += 1;
+        return { ok: true };
+      };
+    }
+
+    const win = {
+      HTMLElement,
+      innerWidth: 1280,
+      dispatchEvent: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: (fn) => { fn(); return 1; },
+      cancelAnimationFrame: () => {},
+      matchMedia: () => ({ matches: true }),
+      CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+      electronAPI
+    };
+
+    vm.runInNewContext(icSrc, {
+      window: win,
+      document: doc,
+      HTMLElement,
+      CustomEvent: win.CustomEvent,
+      navigator: {},
+      requestAnimationFrame: win.requestAnimationFrame,
+      cancelAnimationFrame: win.cancelAnimationFrame,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval
+    });
+
+    return {
+      ic: win.IntegrationCenter,
+      els,
+      getStateListener: () => stateListener,
+      getOpenFolderCalls: () => openFolderCalls
+    };
+  }
+
+  // With integrationOpenExtensionFolder available
+  const h = createHarness(true);
+  await new Promise((r) => setImmediate(r));
+  const emit = h.getStateListener();
+  const ytmMsgEl = h.els.get('ic-ytm-message');
+  const ytmBadgeEl = h.els.get('ic-ytm-state-badge');
+  const ytmSettingsStatusEl = h.els.get('settings-ytm-account-status');
+
+  // WAITING_FOR_USER without ytmPhase uses updated default system browser waitingMessage
+  emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER' });
+  assert.equal(ytmMsgEl.textContent, 'Complete Google sign-in in your browser, then click Eclipse Connect to finish.');
+
+  // All 5 ytmPhase friendly statuses
+  emit({ provider: 'youtube', operationId: 'yt-1', state: 'OPENING', ytmPhase: 'opening_browser' });
+  assert.equal(ytmMsgEl.textContent, 'Opening browser...');
+
+  emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER', ytmPhase: 'waiting_google_signin' });
+  assert.equal(ytmMsgEl.textContent, 'Waiting for Google sign-in...');
+
+  emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER', ytmPhase: 'waiting_bridge' });
+  assert.equal(ytmMsgEl.textContent, 'Waiting for Eclipse Connect...');
+
+  emit({ provider: 'youtube', operationId: 'yt-1', state: 'VERIFYING', ytmPhase: 'verifying' });
+  assert.equal(ytmMsgEl.textContent, 'Verifying YouTube Music session...');
+
+  emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER', ytmPhase: 'bridge_missing' });
+  assert.ok(ytmMsgEl.textContent.includes('Browser bridge not available'));
+  assert.ok(ytmMsgEl.textContent.toLowerCase().includes('eclipse connect'));
+  assert.equal(ytmBadgeEl.textContent, 'Bridge unavailable');
+  assert.equal(ytmSettingsStatusEl.textContent, 'Browser bridge not available');
+
+  // Open extension folder button is visible and calls API
+  const wrap = h.els.get('ic-ytm-bridge-actions');
+  assert.ok(wrap, 'Expected #ic-ytm-bridge-actions container to be created');
+  assert.equal(wrap.classList.contains('hidden'), false);
+  const btnOpenExt = h.els.get('ic-ytm-open-extension-folder');
+  assert.ok(btnOpenExt, 'Expected Open extension folder button');
+  assert.equal(btnOpenExt.textContent, 'Open extension folder');
+  await btnOpenExt.dispatch('click');
+  assert.equal(h.getOpenFolderCalls(), 1);
+
+  // Moving to CONNECTED hides the button and clears ytmPhase
+  emit({ provider: 'youtube', operationId: 'yt-1', state: 'CONNECTED', connected: true, account: { id: 'yt1', displayName: 'YT User' } });
+  assert.equal(wrap.classList.contains('hidden'), true);
+
+  // MASTER_KEY_RECOVERY_REQUIRED via status alone (without state:'FAILED') renders non-destructive copy and never says "Failed"
+  emit({ provider: 'youtube', status: 'MASTER_KEY_RECOVERY_REQUIRED', code: 'MASTER_KEY_RECOVERY_REQUIRED', connected: false });
+  assert.ok(ytmMsgEl.textContent.toLowerCase().includes('preserved'));
+  assert.ok(ytmMsgEl.textContent.toLowerCase().includes('cannot be decrypted'));
+  assert.equal(/\bfailed\b/i.test(ytmMsgEl.textContent), false);
+  assert.equal(/\b(wipe|delete|auto-wipe)\b/i.test(ytmMsgEl.textContent), false);
+  assert.equal(ytmBadgeEl.textContent, 'Recovery required');
+  assert.equal(ytmBadgeEl.dataset.tone, 'warning');
+  assert.equal(ytmSettingsStatusEl.textContent, 'Recovery required');
+  assert.equal(h.els.get('ic-ytm-connect').textContent, 'Reconnect YouTube Music');
+
+  // Also works when state:'FAILED' + errorCode:'MASTER_KEY_RECOVERY_REQUIRED'
+  emit({ provider: 'youtube', state: 'FAILED', errorCode: 'MASTER_KEY_RECOVERY_REQUIRED', errorMessage: 'Generic failure' });
+  assert.ok(ytmMsgEl.textContent.toLowerCase().includes('preserved'));
+  assert.equal(ytmBadgeEl.textContent, 'Recovery required');
+  assert.equal(ytmSettingsStatusEl.textContent, 'Recovery required');
+
+  // Spotify FAILED state remains unchanged
+  emit({ provider: 'spotify', state: 'FAILED', errorCode: 'AUTH_FAILED', errorMessage: 'Spotify error' });
+  assert.equal(h.els.get('ic-sp-state-badge').textContent, 'Failed');
+  assert.equal(h.els.get('settings-spotify-account-status').textContent, 'Connection failed');
+
+  h.ic.destroy();
+
+  // Without integrationOpenExtensionFolder API, bridge_missing still renders message but no button
+  const hNoApi = createHarness(false);
+  await new Promise((r) => setImmediate(r));
+  hNoApi.getStateListener()({ provider: 'youtube', operationId: 'yt-2', state: 'WAITING_FOR_USER', ytmPhase: 'bridge_missing' });
+  assert.ok(hNoApi.els.get('ic-ytm-message').textContent.includes('Browser bridge not available'));
+  assert.equal(hNoApi.els.get('ic-ytm-open-extension-folder'), undefined);
+  hNoApi.ic.destroy();
 });

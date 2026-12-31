@@ -1,0 +1,307 @@
+<!-- src/renderer/ytm-handoff-companion.html -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-/7gcML78eYX1tVomFnc5n4Sc/JTS3cidMCrBpYjf1UU='; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Connect YouTube Music</title>
+  <style>
+    :root {
+      --shell-bg: rgba(14, 16, 24, 0.94);
+      --shell-border: rgba(255, 255, 255, 0.10);
+      --shell-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      --shell-radius: 26px;
+      --shell-primary: #D0BCFF;
+      --shell-primary-ink: #1C1330;
+      --shell-text: #F2EFF7;
+      --shell-muted: rgba(230, 225, 229, 0.68);
+      --shell-surface: rgba(255, 255, 255, 0.05);
+      --shell-surface-hover: rgba(255, 255, 255, 0.10);
+      --shell-error: #FFB4AB;
+      --shell-error-bg: rgba(255, 180, 171, 0.10);
+      --shell-success: #7EE787;
+      --shell-success-bg: rgba(126, 231, 135, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--shell-text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .companion-card {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--shell-bg);
+      border: 1px solid var(--shell-border);
+      border-radius: var(--shell-radius);
+      backdrop-filter: blur(22px) saturate(1.2);
+      -webkit-backdrop-filter: blur(22px) saturate(1.2);
+      box-shadow: var(--shell-shadow);
+      overflow: hidden;
+    }
+
+    .header {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      -webkit-app-region: drag;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #FF4D6D;
+      background: rgba(255, 77, 109, 0.12);
+      border: 1px solid rgba(255, 77, 109, 0.24);
+    }
+
+    .badge svg { width: 20px; height: 20px; display: block; }
+
+    .title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 2px 0 0 0;
+      font-size: 11.5px;
+      color: var(--shell-muted);
+    }
+
+    .btn-icon {
+      appearance: none;
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1px solid var(--shell-border);
+      background: var(--shell-surface);
+      color: var(--shell-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      -webkit-app-region: no-drag;
+    }
+
+    .btn-icon:hover { background: var(--shell-surface-hover); }
+    .btn-icon svg { width: 15px; height: 15px; }
+
+    .body {
+      flex: 1 1 auto;
+      padding: 24px 24px 20px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 12px;
+    }
+
+    .status-glyph {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: var(--shell-surface);
+      border: 2px solid rgba(208, 188, 255, 0.24);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--shell-primary);
+    }
+
+    .status-glyph.is-busy {
+      border-top-color: var(--shell-primary);
+      animation: companionSpin 0.9s linear infinite;
+    }
+
+    .status-glyph.is-success {
+      background: var(--shell-success-bg);
+      border-color: rgba(126, 231, 135, 0.35);
+      color: var(--shell-success);
+    }
+
+    .status-glyph.is-error {
+      background: var(--shell-error-bg);
+      border-color: rgba(255, 180, 171, 0.35);
+      color: var(--shell-error);
+    }
+
+    .status-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+    }
+
+    .status-helper {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--shell-muted);
+      max-width: 380px;
+    }
+
+    .diag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: var(--shell-error);
+      background: var(--shell-error-bg);
+      border: 1px solid rgba(255, 180, 171, 0.22);
+      border-radius: 10px;
+      padding: 6px 10px;
+      max-width: 400px;
+    }
+
+    .actions {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 0 20px 20px 20px;
+    }
+
+    .btn {
+      appearance: none;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid var(--shell-border);
+      background: var(--shell-surface);
+      color: var(--shell-text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .btn:hover { background: var(--shell-surface-hover); }
+
+    .btn-primary {
+      background: var(--shell-primary);
+      color: var(--shell-primary-ink);
+      border-color: transparent;
+    }
+
+    .btn-primary:hover { background: #DFD2FF; }
+
+    .hidden { display: none; }
+
+    @keyframes companionSpin {
+      to { transform: rotate(360deg); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .status-glyph.is-busy { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="companion-card" role="dialog" aria-modal="true" aria-labelledby="companion-status">
+    <header class="header">
+      <div class="brand">
+        <div class="badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <circle cx="12" cy="12" r="6.2" fill="none" stroke="currentColor" stroke-width="1.3"/>
+            <path d="M10.2 9.1l5.2 2.9-5.2 2.9V9.1z"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="title">YouTube Music</h1>
+          <p class="subtitle">System browser sign-in</p>
+        </div>
+      </div>
+      <button id="btn-header-close" type="button" class="btn-icon" aria-label="Close sign-in window">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <path d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
+    </header>
+
+    <main class="body">
+      <div id="companion-glyph" class="status-glyph is-busy" aria-hidden="true"></div>
+      <h2 id="companion-status" class="status-title" aria-live="polite">Opening browser...</h2>
+      <p id="companion-helper" class="status-helper">Launching your default browser for Google sign-in.</p>
+      <div id="companion-diag" class="diag hidden" role="status"></div>
+    </main>
+
+    <footer class="actions">
+      <button id="btn-open-extension" type="button" class="btn hidden">Open Extension Folder</button>
+      <button id="btn-retry" type="button" class="btn btn-primary hidden">Retry</button>
+      <button id="btn-cancel" type="button" class="btn">Cancel</button>
+    </footer>
+  </div>
+  <script>(function () {
+  'use strict';
+  var api = window.ytmHandoffCompanion;
+  var statusEl = document.getElementById('companion-status');
+  var helperEl = document.getElementById('companion-helper');
+  var glyphEl = document.getElementById('companion-glyph');
+  var diagEl = document.getElementById('companion-diag');
+  var btnOpenExt = document.getElementById('btn-open-extension');
+  var btnRetry = document.getElementById('btn-retry');
+  var btnCancel = document.getElementById('btn-cancel');
+  var btnHeaderClose = document.getElementById('btn-header-close');
+  function applyState(state) {
+    if (!state || typeof state !== 'object') return;
+    if (statusEl) statusEl.textContent = state.statusText || 'Opening browser...';
+    if (helperEl) helperEl.textContent = state.errorMessage || state.helperText || '';
+    if (glyphEl) {
+      glyphEl.className = 'status-glyph' + (state.connected ? ' is-success' : (state.failed ? ' is-error' : (state.busy ? ' is-busy' : '')));
+    }
+    if (diagEl) {
+      var d = state.diagnostics;
+      if (state.failed && d && d.diagnosticCategory) {
+        diagEl.textContent = 'Diagnostic: ' + d.diagnosticCategory + (d.os ? ' (' + d.os + ')' : '');
+        diagEl.classList.remove('hidden');
+      } else {
+        diagEl.textContent = '';
+        diagEl.classList.add('hidden');
+      }
+    }
+    if (btnOpenExt) btnOpenExt.classList.toggle('hidden', !state.showExtensionHelp);
+    if (btnRetry) btnRetry.classList.toggle('hidden', !state.canRetry);
+    if (btnCancel) btnCancel.textContent = (state.connected || state.failed || state.cancelled) ? 'Close' : 'Cancel';
+  }
+  if (btnOpenExt) btnOpenExt.addEventListener('click', function () { if (api) api.openExtensionFolder(); });
+  if (btnRetry) btnRetry.addEventListener('click', function () { if (api) api.retry(); });
+  if (btnCancel) btnCancel.addEventListener('click', function () { if (api) api.cancel(); });
+  if (btnHeaderClose) btnHeaderClose.addEventListener('click', function () { if (api) api.close(); });
+  window.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') { event.preventDefault(); if (api) api.cancel(); }
+  });
+  if (api) api.onState(applyState);
+}());</script>
+</body>
+</html>

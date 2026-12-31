@@ -511,6 +511,12 @@ class SessionLoginWindow {
   }
 
   open() {
+    if (this.provider === 'youtube') {
+      const err = new Error('Google sign-in must use the system browser.');
+      err.code = 'EMBEDDED_GOOGLE_LOGIN_FORBIDDEN';
+      err.reason = 'EMBEDDED_GOOGLE_LOGIN_FORBIDDEN';
+      return Promise.reject(err);
+    }
     if (this._shellWindow || this._closed) {
       return Promise.reject(new Error('Session login window cannot be opened more than once'));
     }

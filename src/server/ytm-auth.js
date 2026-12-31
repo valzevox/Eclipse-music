@@ -38,6 +38,16 @@ class YtmAuthManager {
     this._initPromise = null;
   }
 
+  _sanitizeDiagnosticMessage(message) {
+    if (!message) return null;
+    let out = String(message);
+    out = out.replace(/\b(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID|__Secure-1PSID|__Secure-3PSID|__Secure-1PSIDTS|__Secure-3PSIDTS|SID|HSID|SSID|APISID|LOGIN_INFO|SIDCC|__Secure-1PSIDCC|__Secure-3PSIDCC)=[^;\s&"']+/gi, '[REDACTED]');
+    out = out.replace(/\b(?:SAPISIDHASH|SAPISID1PHASH|SAPISID3PHASH)\s+[^\s;,]+/gi, '[REDACTED]');
+    out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]');
+    out = out.replace(/\b[0-9a-f]{32,}\b/gi, '[REDACTED_KEY]');
+    return out.slice(0, 300);
+  }
+
   getAuthStatus() {
     if (!this._initSettled) {
       return {
@@ -47,23 +57,35 @@ class YtmAuthManager {
         accountCount: 0,
         error: null,
         code: null,
+        diagnosticCategory: null,
+        recoveryRequired: false,
       };
     }
     if (this._lastLoadError) {
       const code = this._lastLoadError.code || 'CORRUPTED_OR_RECOVERY_REQUIRED';
       let status = 'CORRUPTED_OR_RECOVERY_REQUIRED';
+      let recoveryRequired = true;
       if (code === 'SECURE_STORAGE_UNAVAILABLE') {
         status = 'SECURE_STORAGE_UNAVAILABLE';
+        recoveryRequired = false;
       } else if (code === 'MASTER_KEY_RECOVERY_REQUIRED') {
         status = 'MASTER_KEY_RECOVERY_REQUIRED';
+        recoveryRequired = true;
+      } else if (code === 'CORRUPTED_VAULT') {
+        status = 'CORRUPTED_OR_RECOVERY_REQUIRED';
+        recoveryRequired = true;
       }
       return {
         status,
         ready: true,
         connected: false,
         accountCount: Array.isArray(this.accounts) ? this.accounts.length : 0,
-        error: this._lastLoadError.message || String(this._lastLoadError),
+        error: this._sanitizeDiagnosticMessage(this._lastLoadError.message || String(this._lastLoadError)),
         code,
+        diagnosticCategory: this._lastLoadError.diagnosticCategory || 'VAULT_RECOVERY',
+        recoveryRequired: typeof this._lastLoadError.recoveryRequired === 'boolean'
+          ? this._lastLoadError.recoveryRequired
+          : recoveryRequired,
       };
     }
     const count = Array.isArray(this.accounts) ? this.accounts.length : 0;
@@ -76,6 +98,8 @@ class YtmAuthManager {
         accountCount: count,
         error: null,
         code: null,
+        diagnosticCategory: null,
+        recoveryRequired: false,
       };
     }
     return {
@@ -85,6 +109,8 @@ class YtmAuthManager {
       accountCount: count,
       error: null,
       code: null,
+      diagnosticCategory: null,
+      recoveryRequired: false,
     };
   }
 
@@ -127,13 +153,84 @@ class YtmAuthManager {
   _secureStorageUnavailableError() {
     const err = new Error('Secure storage (safeStorage or hardware vault) is unavailable in packaged production mode');
     err.code = 'SECURE_STORAGE_UNAVAILABLE';
+    err.recoveryRequired = false;
+    err.diagnosticCategory = 'VAULT_RECOVERY';
     return err;
   }
 
   _masterKeyRecoveryError(message = 'Master key is missing while encrypted accounts exist; recovery required') {
     const err = new Error(message);
     err.code = 'MASTER_KEY_RECOVERY_REQUIRED';
+    err.recoveryRequired = true;
+    err.diagnosticCategory = 'VAULT_RECOVERY';
     return err;
+  }
+
+  _corruptedVaultError(message = 'Encrypted accounts payload is corrupted or has invalid schema') {
+    const err = new Error(message);
+    err.code = 'CORRUPTED_VAULT';
+    err.recoveryRequired = true;
+    err.diagnosticCategory = 'VAULT_RECOVERY';
+    return err;
+  }
+
+  _isValidEncryptedEnvelope(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return false;
+    }
+    if (payload.enc !== true) {
+      return false;
+    }
+    if (payload.type === 'safeStorage') {
+      return typeof payload.data === 'string' && payload.data.length > 0;
+    }
+    if (payload.type === 'aes-256-gcm' || payload.type === 'aes256') {
+      if (typeof payload.iv !== 'string' || typeof payload.tag !== 'string' || typeof payload.data !== 'string') {
+        return false;
+      }
+      if (payload.type === 'aes-256-gcm' || payload.v === 2) {
+        if (!/^[0-9a-f]{24}$/i.test(payload.iv)) return false;
+        if (!/^[0-9a-f]{32}$/i.test(payload.tag)) return false;
+      } else {
+        if (payload.iv.length === 0 || payload.iv.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(payload.iv)) return false;
+        if (payload.tag.length === 0 || payload.tag.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(payload.tag)) return false;
+      }
+      if (payload.data.length === 0 || payload.data.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(payload.data)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  _readAndDecryptExistingVault(key, decryptErrorMessage = 'Encrypted accounts file cannot be decrypted with the current master key') {
+    const raw = fs.readFileSync(this.encStoragePath, 'utf8');
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (_) {
+      throw this._corruptedVaultError('Encrypted accounts file is malformed JSON');
+    }
+    if (!this._isValidEncryptedEnvelope(parsed)) {
+      throw this._corruptedVaultError('Encrypted accounts file has an invalid envelope schema');
+    }
+    if (parsed.type === 'safeStorage' && !this._canUseSafeStorage()) {
+      throw this._secureStorageUnavailableError();
+    }
+    const decryptedStr = this._decryptData(parsed, key);
+    if (decryptedStr === null) {
+      throw this._masterKeyRecoveryError(decryptErrorMessage);
+    }
+    let loaded;
+    try {
+      loaded = JSON.parse(decryptedStr);
+    } catch (_) {
+      throw this._corruptedVaultError('Decrypted accounts payload is not valid JSON');
+    }
+    if (!Array.isArray(loaded)) {
+      throw this._corruptedVaultError('Decrypted accounts payload is not an array');
+    }
+    return loaded;
   }
 
   async _getOrCreateMasterKeyAsync() {
@@ -192,21 +289,24 @@ class YtmAuthManager {
             const reRead = fs.readFileSync(tmpKeyPath);
             const verifiedHex = ss.decryptString(reRead).trim();
             if (verifiedHex.toLowerCase() !== legacyHex.toLowerCase()) {
-              throw new Error('Migrated master key round-trip verification failed');
+              throw this._masterKeyRecoveryError('Migrated master key round-trip verification failed');
             }
             if (fs.existsSync(this.encStoragePath)) {
-              const encRaw = fs.readFileSync(this.encStoragePath, 'utf8');
-              const encParsed = JSON.parse(encRaw);
-              const decCheck = this._decryptData(encParsed, legacyBuf);
-              if (!decCheck) {
-                throw new Error('Legacy key migration failed to decrypt existing ytm-accounts.enc');
-              }
+              this._readAndDecryptExistingVault(
+                legacyBuf,
+                'Legacy key migration failed to decrypt existing ytm-accounts.enc'
+              );
             }
             fs.renameSync(tmpKeyPath, this.masterKeyPath);
             this._cachedMasterKey = legacyBuf;
             return this._cachedMasterKey;
           } catch (migErr) {
             try { if (fs.existsSync(tmpKeyPath)) fs.unlinkSync(tmpKeyPath); } catch (_) {}
+            if (migErr && typeof migErr === 'object') {
+              if (!migErr.code) migErr.code = 'MASTER_KEY_RECOVERY_REQUIRED';
+              if (migErr.recoveryRequired === undefined) migErr.recoveryRequired = migErr.code !== 'SECURE_STORAGE_UNAVAILABLE';
+              if (!migErr.diagnosticCategory) migErr.diagnosticCategory = 'VAULT_RECOVERY';
+            }
             throw migErr;
           }
         }
@@ -279,9 +379,7 @@ class YtmAuthManager {
         } catch (_) {}
         const legacyHex = raw.toString('utf8').trim();
         if (!/^[0-9a-f]{64}$/i.test(legacyHex)) {
-          const recoveryErr = new Error('Master key file exists but cannot be decrypted by safeStorage and is not valid legacy plaintext hex');
-          recoveryErr.code = 'MASTER_KEY_RECOVERY_REQUIRED';
-          throw recoveryErr;
+          throw this._masterKeyRecoveryError('Master key file exists but cannot be decrypted by safeStorage and is not valid legacy plaintext hex');
         }
       } else if (!this.isPackaged) {
         try {
@@ -291,6 +389,7 @@ class YtmAuthManager {
             return this._cachedMasterKey;
           }
         } catch (_) {}
+        throw this._masterKeyRecoveryError('Master key file exists but is not readable without safeStorage');
       }
     } else if (fs.existsSync(this.encStoragePath)) {
       throw this._masterKeyRecoveryError('Master key file missing while encrypted accounts exist');
@@ -338,33 +437,35 @@ class YtmAuthManager {
       if (fs.existsSync(this.encStoragePath)) {
         try {
           const key = await this._getOrCreateMasterKeyAsync();
-          const raw = fs.readFileSync(this.encStoragePath, 'utf8');
-          const parsed = JSON.parse(raw);
-          const decryptedStr = this._decryptData(parsed, key);
-          if (decryptedStr) {
-            const loaded = JSON.parse(decryptedStr);
-            if (Array.isArray(loaded)) {
-              this.accounts = loaded;
-              if (fs.existsSync(this.storagePath)) {
-                try { fs.unlinkSync(this.storagePath); } catch (_) {}
-              }
-              return this.accounts;
-            }
+          const loaded = this._readAndDecryptExistingVault(
+            key,
+            'Encrypted accounts file cannot be decrypted with the current master key'
+          );
+          this.accounts = loaded;
+          if (fs.existsSync(this.storagePath)) {
+            try { fs.unlinkSync(this.storagePath); } catch (_) {}
           }
-          const corruptErr = new Error('Encrypted accounts payload is corrupted or unreadable');
-          corruptErr.code = 'CORRUPTED_OR_RECOVERY_REQUIRED';
-          this._lastLoadError = corruptErr;
+          this._lastLoadError = null;
           return this.accounts;
         } catch (encErr) {
-          if (encErr && (encErr.code === 'MASTER_KEY_RECOVERY_REQUIRED' || encErr.code === 'SECURE_STORAGE_UNAVAILABLE')) {
+          this._cachedMasterKey = null;
+          if (encErr && (
+            encErr.code === 'MASTER_KEY_RECOVERY_REQUIRED' ||
+            encErr.code === 'SECURE_STORAGE_UNAVAILABLE' ||
+            encErr.code === 'CORRUPTED_VAULT'
+          )) {
+            if (encErr.recoveryRequired === undefined) encErr.recoveryRequired = encErr.code !== 'SECURE_STORAGE_UNAVAILABLE';
+            if (!encErr.diagnosticCategory) encErr.diagnosticCategory = 'VAULT_RECOVERY';
             this._lastLoadError = encErr;
-            logger.log('warn', `ytm-auth: Recovery/security guard triggered during loadAccounts: ${encErr.message}`);
+            logger.log('warn', `ytm-auth: Recovery/security guard triggered during loadAccounts: ${this._sanitizeDiagnosticMessage(encErr.message)}`);
             return this.accounts;
           }
           const wrappedErr = encErr instanceof Error ? encErr : new Error(String(encErr || 'Decryption failed'));
           if (!wrappedErr.code) wrappedErr.code = 'CORRUPTED_OR_RECOVERY_REQUIRED';
+          if (wrappedErr.recoveryRequired === undefined) wrappedErr.recoveryRequired = true;
+          if (!wrappedErr.diagnosticCategory) wrappedErr.diagnosticCategory = 'VAULT_RECOVERY';
           this._lastLoadError = wrappedErr;
-          logger.log('warn', `ytm-auth: Failed to decrypt accounts with master key: ${wrappedErr.message}`);
+          logger.log('warn', `ytm-auth: Failed to decrypt accounts with master key: ${this._sanitizeDiagnosticMessage(wrappedErr.message)}`);
           return this.accounts;
         }
       }
@@ -387,8 +488,10 @@ class YtmAuthManager {
     } catch (e) {
       const wrappedErr = e instanceof Error ? e : new Error(String(e || 'Failed to load accounts'));
       if (!wrappedErr.code) wrappedErr.code = 'CORRUPTED_OR_RECOVERY_REQUIRED';
+      if (wrappedErr.recoveryRequired === undefined) wrappedErr.recoveryRequired = true;
+      if (!wrappedErr.diagnosticCategory) wrappedErr.diagnosticCategory = 'VAULT_RECOVERY';
       this._lastLoadError = wrappedErr;
-      logger.log('warn', `ytm-auth: Failed to load accounts: ${wrappedErr.message}`);
+      logger.log('warn', `ytm-auth: Failed to load accounts: ${this._sanitizeDiagnosticMessage(wrappedErr.message)}`);
       this.accounts = [];
     }
     return this.accounts;
@@ -404,6 +507,19 @@ class YtmAuthManager {
       // Await master key with GUARANTEED hardware persistence!
       // If native vault write rejects (e.g. AndroidKeyStore/Keychain error), throws immediately!
       const key = await this._getOrCreateMasterKeyAsync();
+
+      // Refuse to overwrite an existing unreadable or corrupted vault file.
+      if (fs.existsSync(this.encStoragePath)) {
+        try {
+          this._readAndDecryptExistingVault(
+            key,
+            'Refusing to overwrite unreadable existing ytm-accounts.enc; master key recovery required'
+          );
+        } catch (existingErr) {
+          this._cachedMasterKey = null;
+          throw existingErr;
+        }
+      }
 
       const encryptedPayload = this._encryptData(plainStr, key);
       const serialized = JSON.stringify(encryptedPayload);
@@ -438,7 +554,7 @@ class YtmAuthManager {
     } catch (e) {
       this._lastSaveError = e;
       try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
-      logger.log('error', `ytm-auth: Failed to save accounts: ${e.message}`);
+      logger.log('error', `ytm-auth: Failed to save accounts: ${this._sanitizeDiagnosticMessage(e.message)}`);
       return false;
     }
   }
@@ -1026,7 +1142,11 @@ class YtmAuthManager {
       } else {
         this.accounts.pop();
       }
-      if (this._lastSaveError && (this._lastSaveError.code === 'SECURE_STORAGE_UNAVAILABLE' || this._lastSaveError.code === 'MASTER_KEY_RECOVERY_REQUIRED')) {
+      if (this._lastSaveError && (
+        this._lastSaveError.code === 'SECURE_STORAGE_UNAVAILABLE' ||
+        this._lastSaveError.code === 'MASTER_KEY_RECOVERY_REQUIRED' ||
+        this._lastSaveError.code === 'CORRUPTED_VAULT'
+      )) {
         throw this._lastSaveError;
       }
       const err = new Error('Failed to persist authenticated YouTube account to disk');

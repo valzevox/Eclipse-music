@@ -447,15 +447,24 @@ test('SessionLoginWindow: ephemeral partition, zero preload, child OAuth popup s
   slowWin.cancel();
   await assert.rejects(slowP, (err) => err.code === 'NETWORK_BLOCKED');
 
+  // YouTube Music embedded login must fail closed with EMBEDDED_GOOGLE_LOGIN_FORBIDDEN.
+  const ytBlockedHarness = createElectronHarness({ execScriptResult: 'empty' });
+  const ytBlockedWin = new SessionLoginWindow({ provider: 'youtube', ...ytBlockedHarness, ...createFakeTimers() });
+  await assert.rejects(
+    () => ytBlockedWin.open(),
+    (err) => err && err.code === 'EMBEDDED_GOOGLE_LOGIN_FORBIDDEN'
+  );
+  assert.equal(ytBlockedHarness.state.view, null);
+
   const emptyTimers = createFakeTimers();
   const emptyHarness = createElectronHarness({ execScriptResult: 'empty' });
-  const emptyWin = new SessionLoginWindow({ provider: 'youtube', ...emptyHarness, ...emptyTimers });
+  const emptyWin = new SessionLoginWindow({ provider: 'spotify', ...emptyHarness, ...emptyTimers });
   const emptyP = emptyWin.open();
   emptyHarness.state.view.webContents.emit('did-finish-load');
   assert.equal(emptyTimers.fireTimeoutByMs(EMPTY_MS), true);
   await new Promise((r) => setImmediate(r));
   assert.equal(emptyWin.isNetworkBlocked(), true);
-  assert.equal(formatNetworkBlockedMessage('YouTube Music'), "YouTube Music can't be reached on this network. Some internet providers block it. Switch to another network or turn on a VPN, then try again.");
+  assert.equal(formatNetworkBlockedMessage('Spotify'), "Spotify can't be reached on this network. Some internet providers block it. Switch to another network or turn on a VPN, then try again.");
   emptyWin.cancel();
   await assert.rejects(emptyP, (err) => err.code === 'NETWORK_BLOCKED');
 });
@@ -558,6 +567,7 @@ test('IPC: sender/frame validation active, sanitizers leak zero secrets, dead lo
     'integration:confirm-candidate',
     'integration:get-status',
     'integration:get-all-statuses',
+    'integration:open-extension-folder',
     'external-session:get-status',
     'external-session:logout',
     'external-session:get-profile',
@@ -647,6 +657,7 @@ test('IPC: sender/frame validation active, sanitizers leak zero secrets, dead lo
     'integrationConfirmCandidate',
     'integrationGetStatus',
     'integrationGetAllStatuses',
+    'integrationOpenExtensionFolder',
     'onIntegrationState'
   ]) {
     assert.ok(preloadSrc.includes(`${method}:`), `preload.js missing ${method}`);
