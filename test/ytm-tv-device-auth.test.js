@@ -183,37 +183,180 @@ test('refreshAccessToken is single-flight and revokeToken uses redirect:error', 
   assert.equal(rev.revoked, true);
 });
 
-test('fetchTvAccount queries TVHTML5 account_menu with redirect:error', async () => {
-  const acc = await fetchTvAccount('tv-acc-token', {
-    fetchImpl: async (url, init) => {
-      assert.equal(init.redirect, 'error');
-      assert.equal(init.headers['X-YouTube-Client-Name'], '7');
-      assert.equal(init.headers.Authorization, 'Bearer tv-acc-token');
-      const body = JSON.parse(init.body);
-      assert.equal(body.context.client.clientName, 'TVHTML5');
-      return makeJsonResponse(200, {
-        actions: [{
-          openPopupAction: {
-            popup: {
-              multiPageMenuRenderer: {
-                header: {
-                  activeAccountHeaderRenderer: {
-                    accountName: { simpleText: 'TV User' },
-                    channelHandle: { simpleText: '@tvuser' },
-                    accountPhoto: { thumbnails: [{ url: 'https://yt3.ggpht.com/avatar.jpg' }] }
-                  }
-                }
-              }
-            }
+test('fetchTvAccount uses youtubei.js ClientType.TV signIn + account.getInfo() and maps identity', async () => {
+  const { ClientType } = require('youtubei.js');
+  let createCfg = null;
+  let signedInCreds = null;
+  let getInfoArgs = null;
+
+  const acc = await fetchTvAccount({
+    accessToken: 'tv-acc-secret-123',
+    refreshToken: 'tv-ref-secret-456',
+    expiresIn: 3600
+  }, {
+    createInnertube: async (cfg) => {
+      createCfg = cfg;
+      return {
+        session: {
+          signIn: async (creds) => {
+            signedInCreds = creds;
           }
-        }]
-      });
+        },
+        account: {
+          getInfo: async (...args) => {
+            getInfoArgs = args;
+            return {
+              contents: {
+                account_name: { text: 'TV User' },
+                channel_handle: { text: '@tvuser' },
+                account_photo: [{ url: 'http://insecure.example/a.jpg' }, { url: 'https://yt3.ggpht.com/avatar.jpg' }]
+              }
+            };
+          }
+        }
+      };
     }
   });
+
+  assert.equal(createCfg.client_type, ClientType.TV);
+  assert.equal(createCfg.retrieve_player, false);
+  assert.equal(signedInCreds.access_token, 'tv-acc-secret-123');
+  assert.equal(signedInCreds.refresh_token, 'tv-ref-secret-456');
+  assert.ok(!Number.isNaN(Date.parse(signedInCreds.expiry_date)));
+  assert.deepEqual(getInfoArgs, []);
   assert.equal(acc.displayName, 'TV User');
   assert.equal(acc.handle, '@tvuser');
   assert.equal(acc.avatarUrl, 'https://yt3.ggpht.com/avatar.jpg');
+  assert.equal(acc.identityType, 'yt_tv_device_oauth');
   assert.ok(acc.id.startsWith('yt_tv_'));
+});
+
+test('fetchTvAccount redacts tokens and extracts safe diagnostics for 400 JSON, HTML, empty, and 401/403', async () => {
+  const cases = [
+    {
+      name: '400 JSON InnertubeError.info',
+      err: Object.assign(new Error('Request failed Bearer tv-acc-secret-999'), {
+        status: 400,
+        info: { error: { status: 'INVALID_ARGUMENT', message: 'Bad request with tv-acc-secret-999' } }
+      }),
+      expectedCode: 'ACCOUNT_VERIFY_FAILED',
+      expectedStatus: 400,
+      expectedErrorCode: 'INVALID_ARGUMENT'
+    },
+    {
+      name: '400 HTML body',
+      err: Object.assign(new Error('Unexpected token < in JSON'), {
+        status: 400,
+        body: '<html><body>400 Bad Request Bearer tv-acc-secret-999</body></html>'
+      }),
+      expectedCode: 'ACCOUNT_VERIFY_FAILED',
+      expectedStatus: 400,
+      expectedErrorCode: null
+    },
+    {
+      name: '400 empty body',
+      err: Object.assign(new Error(''), { status: 400, body: '' }),
+      expectedCode: 'ACCOUNT_VERIFY_FAILED',
+      expectedStatus: 400,
+      expectedErrorCode: null
+    },
+    {
+      name: '401 expired',
+      err: Object.assign(new Error('Unauthorized Bearer tv-acc-secret-999'), { status: 401 }),
+      expectedCode: 'EXPIRED',
+      expectedStatus: 401,
+      expectedErrorCode: null
+    },
+    {
+      name: '403 expired',
+      err: Object.assign(new Error('Forbidden'), { status: 403 }),
+      expectedCode: 'EXPIRED',
+      expectedStatus: 403,
+      expectedErrorCode: null
+    }
+  ];
+
+  for (const c of cases) {
+    await assert.rejects(
+      () => fetchTvAccount({
+        accessToken: 'tv-acc-secret-999',
+        refreshToken: 'tv-ref-secret-888',
+        expiresAt: Date.now() + 3600000
+      }, {
+        createInnertube: async () => ({
+          session: { signIn: async () => {} },
+          account: { getInfo: async () => { throw c.err; } }
+        })
+      }),
+      (err) => {
+        assert.equal(err.code, c.expectedCode, c.name);
+        assert.equal(err.httpStatus, c.expectedStatus, c.name);
+        assert.equal(err.errorCode, c.expectedErrorCode, c.name);
+        assert.equal(err.diagnosticCategory, 'ACCOUNT_VERIFY_FAILED', c.name);
+        assert.equal(err.clientName, 'TVHTML5', c.name);
+        assert.equal(err.youtubeiVersion, '18.3.0', c.name);
+        assert.ok(!err.message.includes('tv-acc-secret-999'), `${c.name}: leaked access token`);
+        assert.ok(!err.message.includes('tv-ref-secret-888'), `${c.name}: leaked refresh token`);
+        assert.ok(!/Bearer\s+tv-/i.test(err.message), `${c.name}: leaked Bearer`);
+        return true;
+      }
+    );
+  }
+});
+
+test('fetchTvAccount + refreshAccessToken + vault restart restore roundtrip', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-tv-restore-'));
+  const tvPath = path.join(tmpDir, 'ytm-tv-oauth.enc');
+  const safeStorage = makeFakeSafeStorage(true);
+
+  const refreshed = await refreshAccessToken({
+    clientId: 'tv-client-id',
+    clientSecret: 'tv-client-secret',
+    refreshToken: 'tv-ref-1',
+    fetchImpl: async () => makeJsonResponse(200, {
+      access_token: 'tv-acc-2',
+      expires_in: 3600,
+      token_type: 'Bearer'
+    })
+  });
+  assert.equal(refreshed.access_token, 'tv-acc-2');
+
+  const account = await fetchTvAccount({
+    accessToken: refreshed.access_token,
+    refreshToken: 'tv-ref-1',
+    expiresIn: refreshed.expires_in
+  }, {
+    createInnertube: async () => ({
+      session: { signIn: async () => {} },
+      account: {
+        getInfo: async () => ({
+          contents: {
+            account_name: 'Restored User',
+            channel_handle: '@restored',
+            account_photo: [{ url: 'https://yt3.ggpht.com/restored.jpg' }]
+          }
+        })
+      }
+    })
+  });
+
+  writeTvOAuthVault({
+    filePath: tvPath,
+    safeStorage,
+    payload: {
+      version: 1,
+      authMode: 'yt_tv_device_oauth',
+      accessToken: refreshed.access_token,
+      refreshToken: 'tv-ref-1',
+      account
+    }
+  });
+
+  const restored = readTvOAuthVault({ filePath: tvPath, safeStorage });
+  assert.ok(restored.data);
+  assert.equal(restored.data.accessToken, 'tv-acc-2');
+  assert.equal(restored.data.account.displayName, 'Restored User');
+  assert.equal(restored.data.account.identityType, 'yt_tv_device_oauth');
 });
 
 test('ytm-tv-oauth.enc vault is atomic, fail-closed, and never touches legacy vaults', () => {

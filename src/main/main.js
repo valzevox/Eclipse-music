@@ -2354,7 +2354,12 @@ ipcMain.on('window-minimize', () => {
             };
             try {
               pushTvPhase('verifying_account', 'Verifying YouTube account...');
-              const identity = await fetchTvAccount(tokens.accessToken.trim(), { fetchImpl: fetch });
+              const identity = await fetchTvAccount({
+                accessToken: tokens.accessToken,
+                refreshToken: tokens.refreshToken,
+                expiresAt: tokens.expiresAt,
+                expiresIn: tokens.expiresIn
+              });
               const safeAccount = sanitizeYouTubeAccountSnapshot({
                 ...identity,
                 name: identity.displayName,

@@ -7,14 +7,15 @@ const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
+const { Innertube, ClientType, Log } = require('youtubei.js');
+
 const YT_TV_DEVICE_CODE_URL = 'https://www.youtube.com/o/oauth2/device/code';
 const YT_TV_TOKEN_URL = 'https://www.youtube.com/o/oauth2/token';
 const YT_TV_REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 const YT_TV_ACTIVATE_BASE_URL = 'https://www.youtube.com/activate';
-const YT_TV_ACCOUNT_MENU_URL = 'https://www.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false';
 const YT_TV_SCOPE = 'http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content';
 const YT_TV_CLIENT_NAME = 'TVHTML5';
-const YT_TV_CLIENT_VERSION = '7.20260101.00.00';
+const YOUTUBEI_JS_VERSION = '18.3.0';
 
 const DEFAULT_TIMEOUT_MS = 300000;
 const DEFAULT_POLL_INTERVAL_SEC = 5;
@@ -370,61 +371,168 @@ function findFirstByKey(node, targetKey, depth = 0) {
   return null;
 }
 
-async function fetchTvAccount(accessToken, { fetchImpl = fetch } = {}) {
-  const cleanToken = typeof accessToken === 'string' ? accessToken.trim() : '';
-  if (!cleanToken) {
+function extractAccountText(value) {
+  if (!value) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'object') {
+    if (typeof value.text === 'string' && value.text.trim()) return value.text.trim();
+    const fromRuns = extractTextFromRuns(value);
+    if (fromRuns) return fromRuns;
+  }
+  return '';
+}
+
+function extractHttpsAvatarUrl(photo) {
+  const thumbs = Array.isArray(photo)
+    ? photo
+    : (photo && Array.isArray(photo.thumbnails) ? photo.thumbnails : []);
+  for (let i = thumbs.length - 1; i >= 0; i -= 1) {
+    const candidate = thumbs[i] && typeof thumbs[i].url === 'string' ? thumbs[i].url.trim() : '';
+    if (candidate.startsWith('https://')) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function normalizeTvOAuthCredentials(tokensOrAccessToken, options = {}) {
+  const raw = typeof tokensOrAccessToken === 'string'
+    ? { accessToken: tokensOrAccessToken }
+    : (tokensOrAccessToken && typeof tokensOrAccessToken === 'object' ? tokensOrAccessToken : {});
+
+  const accessToken = typeof (raw.accessToken ?? raw.access_token) === 'string'
+    ? (raw.accessToken ?? raw.access_token).trim()
+    : '';
+  const refreshToken = typeof (raw.refreshToken ?? raw.refresh_token ?? options.refreshToken) === 'string'
+    ? (raw.refreshToken ?? raw.refresh_token ?? options.refreshToken).trim()
+    : '';
+
+  const rawExpiry = raw.expiry_date ?? raw.expiresAt ?? options.expiresAt;
+  const rawExpiresIn = raw.expires_in ?? raw.expiresIn ?? options.expiresIn;
+  let expiryDate = '';
+  if (typeof rawExpiry === 'string' && rawExpiry.trim() && !Number.isNaN(Date.parse(rawExpiry))) {
+    expiryDate = new Date(rawExpiry).toISOString();
+  } else if (typeof rawExpiry === 'number' && Number.isFinite(rawExpiry) && rawExpiry > 0) {
+    expiryDate = new Date(rawExpiry).toISOString();
+  } else if (typeof rawExpiresIn === 'number' && Number.isFinite(rawExpiresIn) && rawExpiresIn > 0) {
+    expiryDate = new Date(Date.now() + rawExpiresIn * 1000).toISOString();
+  } else {
+    expiryDate = new Date(Date.now() + 3600 * 1000).toISOString();
+  }
+
+  return {
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    expiry_date: expiryDate
+  };
+}
+
+function extractSafeTvVerifyErrorDiagnostics(error, secrets = []) {
+  const info = error && typeof error.info === 'object' && error.info ? error.info : null;
+  const rawStatus = error?.status ?? error?.httpStatus ?? error?.response?.status ?? info?.status ?? info?.code;
+  const httpStatus = typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+    ? rawStatus
+    : (typeof rawStatus === 'string' && /^\d{3}$/.test(rawStatus.trim()) ? Number(rawStatus.trim()) : null);
+
+  let parsedBody = null;
+  const rawBody = typeof error?.info === 'string'
+    ? error.info
+    : (typeof error?.body === 'string' ? error.body : '');
+  if (rawBody && rawBody.trim().startsWith('{')) {
+    try {
+      parsedBody = JSON.parse(rawBody);
+    } catch {
+      parsedBody = null;
+    }
+  }
+
+  const errorCode = error?.errorCode
+    || info?.error?.status
+    || parsedBody?.error?.status
+    || (typeof error?.code === 'string' ? error.code : null)
+    || null;
+  const reason = sanitizeOAuthSecretText(
+    info?.error?.message
+      || parsedBody?.error?.message
+      || error?.reason
+      || error?.message
+      || (rawBody ? rawBody.slice(0, 240) : '')
+      || 'Unknown account verification error',
+    secrets
+  ).slice(0, 240);
+
+  return {
+    httpStatus,
+    errorCode,
+    reason,
+    diagnosticCategory: 'ACCOUNT_VERIFY_FAILED',
+    clientName: YT_TV_CLIENT_NAME,
+    youtubeiVersion: YOUTUBEI_JS_VERSION
+  };
+}
+
+async function fetchTvAccount(tokensOrAccessToken, options = {}) {
+  const credentials = normalizeTvOAuthCredentials(tokensOrAccessToken, options);
+  if (!credentials.access_token) {
     const err = new Error('Missing YouTube TV access token.');
     err.code = 'OAUTH_TOKEN_MISSING';
     throw err;
   }
-  const res = await fetchImpl(YT_TV_ACCOUNT_MENU_URL, {
-    method: 'POST',
-    redirect: 'error',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${cleanToken}`,
-      'X-YouTube-Client-Name': '7',
-      'X-YouTube-Client-Version': YT_TV_CLIENT_VERSION,
-      'Origin': 'https://www.youtube.com'
-    },
-    body: JSON.stringify({
-      context: {
-        client: {
-          clientName: YT_TV_CLIENT_NAME,
-          clientVersion: YT_TV_CLIENT_VERSION,
-          hl: 'en',
-          gl: 'US'
-        }
-      }
-    })
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data || typeof data !== 'object') {
-    const err = new Error(`Failed to verify YouTube TV account (${res.status})`);
-    err.code = res.status === 401 || res.status === 403 ? 'EXPIRED' : 'ACCOUNT_VERIFY_FAILED';
-    err.httpStatus = res.status;
+
+  const secrets = [credentials.access_token, credentials.refresh_token];
+  const createInnertube = typeof options.createInnertube === 'function'
+    ? options.createInnertube
+    : (cfg) => Innertube.create(cfg);
+
+  try {
+    if (Log && typeof Log.setLevel === 'function' && Log.Level) {
+      Log.setLevel(Log.Level.NONE);
+    }
+    const yt = await createInnertube({
+      client_type: ClientType.TV,
+      retrieve_player: false
+    });
+    await yt.session.signIn(credentials);
+    const info = await yt.account.getInfo();
+    const contents = Array.isArray(info?.contents) ? info.contents[0] : info?.contents;
+    const node = contents && typeof contents === 'object' ? contents : {};
+    const nested = node.account_item || node.account_channel || node.header || node;
+
+    const name = extractAccountText(node.account_name)
+      || extractAccountText(nested.account_name)
+      || extractAccountText(nested.title)
+      || extractAccountText(node.title)
+      || 'YouTube Account';
+    const handle = extractAccountText(node.channel_handle)
+      || extractAccountText(nested.channel_handle)
+      || extractAccountText(node.email)
+      || extractAccountText(nested.email)
+      || null;
+    const avatarUrl = extractHttpsAvatarUrl(node.account_photo || nested.account_photo);
+    const idSource = handle || name;
+    const id = `yt_tv_${crypto.createHash('sha256').update(idSource).digest('hex').slice(0, 16)}`;
+
+    return {
+      id,
+      name,
+      displayName: name,
+      handle,
+      avatarUrl,
+      identityType: 'yt_tv_device_oauth'
+    };
+  } catch (error) {
+    const diag = extractSafeTvVerifyErrorDiagnostics(error, secrets);
+    const statusLabel = diag.httpStatus ? ` (${diag.httpStatus})` : '';
+    const err = new Error(`Failed to verify YouTube TV account${statusLabel}: ${diag.reason}`);
+    err.code = diag.httpStatus === 401 || diag.httpStatus === 403 ? 'EXPIRED' : 'ACCOUNT_VERIFY_FAILED';
+    err.httpStatus = diag.httpStatus;
+    err.errorCode = diag.errorCode;
+    err.reason = diag.reason;
+    err.diagnosticCategory = diag.diagnosticCategory;
+    err.clientName = diag.clientName;
+    err.youtubeiVersion = diag.youtubeiVersion;
     throw err;
   }
-
-  const header = findFirstByKey(data, 'activeAccountHeaderRenderer') || findFirstByKey(data, 'accountItemRenderer') || data;
-  const name = extractTextFromRuns(header.accountName) || extractTextFromRuns(header.title) || 'YouTube Account';
-  const handle = extractTextFromRuns(header.channelHandle) || extractTextFromRuns(header.email) || null;
-  const thumbs = header.accountPhoto && Array.isArray(header.accountPhoto.thumbnails) ? header.accountPhoto.thumbnails : [];
-  const lastThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1] : null;
-  const avatarUrl = lastThumb && typeof lastThumb.url === 'string' && lastThumb.url.startsWith('https://')
-    ? lastThumb.url
-    : null;
-  const idSource = handle || name;
-  const id = `yt_tv_${crypto.createHash('sha256').update(idSource).digest('hex').slice(0, 16)}`;
-
-  return {
-    id,
-    name,
-    displayName: name,
-    handle,
-    avatarUrl,
-    identityType: 'yt_tv_device_oauth'
-  };
 }
 
 class YtmTvDeviceAuth {
@@ -1151,7 +1259,6 @@ module.exports = {
   YT_TV_TOKEN_URL,
   YT_TV_REVOKE_URL,
   YT_TV_ACTIVATE_BASE_URL,
-  YT_TV_ACCOUNT_MENU_URL,
   getTvClientIdentity,
   refreshAccessToken,
   revokeToken,
