@@ -8,10 +8,13 @@ const IPC_CHANNELS = Object.freeze({
   CANCEL: 'ytm-oauth:cancel',
   RETRY: 'ytm-oauth:retry',
   CLOSE: 'ytm-oauth:close',
+  COPY_CODE: 'ytm-oauth:copy-code',
+  OPEN_ACTIVATE: 'ytm-oauth:open-activate',
   STATE: 'ytm-oauth:state'
 });
 
 const ALLOWED_PHASES = new Set([
+  'requesting_code',
   'opening_browser',
   'waiting_for_authorization',
   'callback_received',
@@ -43,8 +46,12 @@ function sanitizeCompanionState(raw) {
     : 'opening_browser';
   return {
     ytmPhase: phase,
-    statusText: typeof s.statusText === 'string' ? s.statusText.slice(0, 160) : 'Opening browser...',
+    statusText: typeof s.statusText === 'string' ? s.statusText.slice(0, 160) : 'Requesting code...',
     helperText: typeof s.helperText === 'string' ? s.helperText.slice(0, 400) : '',
+    userCode: typeof s.userCode === 'string' && s.userCode.trim() ? s.userCode.trim().slice(0, 32) : null,
+    verificationUrl: typeof s.verificationUrl === 'string' && s.verificationUrl.startsWith('https://')
+      ? s.verificationUrl.slice(0, 200)
+      : null,
     errorMessage: typeof s.errorMessage === 'string' ? s.errorMessage.slice(0, 400) : '',
     errorCode: typeof s.errorCode === 'string' ? s.errorCode.slice(0, 80) : null,
     diagnosticCategory: typeof s.diagnosticCategory === 'string' ? s.diagnosticCategory.slice(0, 80) : null,
@@ -68,6 +75,14 @@ contextBridge.exposeInMainWorld('ytmOAuthCompanion', Object.freeze({
 
   close() {
     ipcRenderer.send(IPC_CHANNELS.CLOSE);
+  },
+
+  copyCode() {
+    ipcRenderer.send(IPC_CHANNELS.COPY_CODE);
+  },
+
+  openActivate() {
+    ipcRenderer.send(IPC_CHANNELS.OPEN_ACTIVATE);
   },
 
   onState(cb) {

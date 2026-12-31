@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol, screen, shell, Tray, Menu, nativeImage, globalShortcut, powerMonitor, session, safeStorage, utilityProcess } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, screen, shell, Tray, Menu, nativeImage, globalShortcut, powerMonitor, session, safeStorage, utilityProcess } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -43,6 +43,16 @@ const { SoundCloudSessionService } = require('./external-session/soundcloud-sess
 const { ProviderAuthService } = require('./browser-login/provider-auth-service');
 const { SessionLoginWindow } = require('./browser-login/session-login-window');
 const { YtmOAuthDesktop, readGoogleOAuthVault, writeGoogleOAuthVault, removeGoogleOAuthVault } = require('./browser-login/ytm-oauth-desktop');
+const {
+  YtmTvDeviceAuth,
+  YTM_TV_OAUTH_CAPABILITIES,
+  YTM_TV_OAUTH_LIMITATIONS,
+  fetchTvAccount,
+  revokeToken: revokeTvToken,
+  readTvOAuthVault,
+  writeTvOAuthVault,
+  removeTvOAuthVault
+} = require('./browser-login/ytm-tv-device-auth');
 const { BrowserCookieRecord, buildCookieHeader, extractSapisidCredential } = require('./browser-login/browser-cookie-record');
 const mainTempCookieMgr = getTempCookieManager(DATA_DIR);
 try {
@@ -1910,6 +1920,16 @@ ipcMain.on('window-minimize', () => {
 
       const YT_LOGOUT_FLAG = path.join(DATA_DIR, '.yt-logged-out');
       const GOOGLE_OAUTH_FILE = path.join(DATA_DIR, 'google-oauth.enc');
+      const TV_OAUTH_FILE = path.join(DATA_DIR, 'ytm-tv-oauth.enc');
+
+      function getTvOAuthVaultState() {
+        return readTvOAuthVault({ filePath: TV_OAUTH_FILE, safeStorage });
+      }
+
+      function readTvOAuthData() {
+        const state = getTvOAuthVaultState();
+        return state && state.status === 'OK' ? state.data : null;
+      }
 
       function getGoogleOAuthVaultState() {
         return readGoogleOAuthVault({ filePath: GOOGLE_OAUTH_FILE, safeStorage });
@@ -2152,11 +2172,18 @@ ipcMain.on('window-minimize', () => {
           status.operationId &&
           latestYtmOAuthMeta.operationId === status.operationId
         );
-        const isOAuth = status.authMode === 'google_oauth_desktop' || (metaMatches && latestYtmOAuthMeta.authMode === 'google_oauth_desktop');
-        if (!metaMatches && !isOAuth) return status;
+        const resolvedAuthMode = status.authMode || (metaMatches ? latestYtmOAuthMeta.authMode : null);
+        const isTvOAuth = resolvedAuthMode === 'yt_tv_device_oauth';
+        const isDesktopOAuth = resolvedAuthMode === 'google_oauth_desktop';
+        if (!metaMatches && !isTvOAuth && !isDesktopOAuth) return status;
+        const isActiveLogin = status.state === 'OPENING' || status.state === 'WAITING_FOR_USER' || status.state === 'VERIFYING';
         return {
           ...status,
-          ...(isOAuth ? {
+          ...(isTvOAuth ? {
+            authMode: 'yt_tv_device_oauth',
+            capabilities: YTM_TV_OAUTH_CAPABILITIES,
+            limitations: [...YTM_TV_OAUTH_LIMITATIONS]
+          } : isDesktopOAuth ? {
             authMode: 'google_oauth_desktop',
             capabilities: YTM_OAUTH_CAPABILITIES,
             limitations: [...YTM_OAUTH_LIMITATIONS]
@@ -2164,7 +2191,11 @@ ipcMain.on('window-minimize', () => {
           ...(metaMatches ? {
             ytmPhase: latestYtmOAuthMeta.ytmPhase,
             ytmStatusMessage: latestYtmOAuthMeta.message,
-            diagnosticCategory: latestYtmOAuthMeta.diagnosticCategory || status.diagnosticCategory || null
+            diagnosticCategory: latestYtmOAuthMeta.diagnosticCategory || status.diagnosticCategory || null,
+            ...(isActiveLogin && latestYtmOAuthMeta.userCode ? {
+              userCode: latestYtmOAuthMeta.userCode,
+              verificationUrl: latestYtmOAuthMeta.verificationUrl || 'https://www.youtube.com/activate'
+            } : {})
           } : {})
         };
       }
@@ -2214,6 +2245,10 @@ ipcMain.on('window-minimize', () => {
       }
 
       async function executeYouTubeLogout() {
+        const tvData = readTvOAuthData();
+        if (tvData && (tvData.refreshToken || tvData.accessToken)) {
+          await revokeTvToken({ token: tvData.refreshToken || tvData.accessToken, fetchImpl: fetch }).catch(() => {});
+        }
         return await executeGoogleLogout({
           serverPort,
           fetchImpl: fetch,
@@ -2221,6 +2256,7 @@ ipcMain.on('window-minimize', () => {
           cleanLocalSession: async () => {
             fs.mkdirSync(DATA_DIR, { recursive: true });
             fs.writeFileSync(YT_LOGOUT_FLAG, '1', 'utf8');
+            removeTvOAuthVault(TV_OAUTH_FILE);
             removeGoogleOAuthVault(GOOGLE_OAUTH_FILE);
             latestYtmOAuthMeta = null;
             const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt');
@@ -2280,6 +2316,96 @@ ipcMain.on('window-minimize', () => {
 
       const youtubeAdapter = {
         verifyAndPersist: async (creds, ctx) => {
+          if (creds && creds.authMode === 'yt_tv_device_oauth') {
+            const opId = ctx && typeof ctx.operationId === 'string' ? ctx.operationId : null;
+            const tokens = creds.tokens;
+            if (!tokens || typeof tokens.accessToken !== 'string' || !tokens.accessToken.trim()) {
+              const err = new Error('YouTube TV authorization did not return a valid OAuth token.');
+              err.code = 'OAUTH_TOKEN_MISSING';
+              throw err;
+            }
+            const pushTvPhase = (ytmPhase, message, diagnosticCategory = null) => {
+              if (opId) {
+                latestYtmOAuthMeta = {
+                  operationId: opId,
+                  authMode: 'yt_tv_device_oauth',
+                  ytmPhase,
+                  message,
+                  diagnosticCategory
+                };
+              }
+              if (activeYtmOAuth && (!opId || activeYtmOAuth.operationId === opId) && typeof activeYtmOAuth.setPhase === 'function') {
+                activeYtmOAuth.setPhase(ytmPhase, {
+                  providerPhase: ytmPhase === 'FAILED' ? 'FAILED' : 'VERIFYING',
+                  busy: ytmPhase !== 'FAILED',
+                  failed: ytmPhase === 'FAILED',
+                  userCode: null,
+                  verificationUrl: null,
+                  errorMessage: ytmPhase === 'FAILED' ? message : '',
+                  diagnosticCategory
+                });
+              }
+              if (providerAuthService) {
+                const current = providerAuthService.getStatus('youtube');
+                if (current && (!opId || current.operationId === opId)) {
+                  emitIntegrationState(current);
+                }
+              }
+            };
+            try {
+              pushTvPhase('verifying_account', 'Verifying YouTube account...');
+              const identity = await fetchTvAccount(tokens.accessToken.trim(), { fetchImpl: fetch });
+              const safeAccount = sanitizeYouTubeAccountSnapshot({
+                ...identity,
+                name: identity.displayName,
+                identityType: 'yt_tv_device_oauth'
+              });
+              if (!safeAccount || !safeAccount.id) {
+                const err = new Error('Could not verify your YouTube TV account identity.');
+                err.code = 'NO_CHANNEL';
+                throw err;
+              }
+              pushTvPhase('persisting', 'Saving encrypted session...');
+              writeTvOAuthVault({
+                filePath: TV_OAUTH_FILE,
+                safeStorage,
+                payload: {
+                  version: 1,
+                  authMode: 'yt_tv_device_oauth',
+                  accessToken: tokens.accessToken.trim(),
+                  refreshToken: tokens.refreshToken || null,
+                  expiresAt: Number.isFinite(tokens.expiresAt) ? tokens.expiresAt : null,
+                  scope: tokens.scope || null,
+                  tokenType: tokens.tokenType || 'Bearer',
+                  account: safeAccount,
+                  capabilities: YTM_TV_OAUTH_CAPABILITIES,
+                  limitations: [...YTM_TV_OAUTH_LIMITATIONS],
+                  updatedAt: Date.now()
+                }
+              });
+              try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
+              return {
+                success: true,
+                authMode: 'yt_tv_device_oauth',
+                account: safeAccount,
+                persisted: true,
+                capabilities: YTM_TV_OAUTH_CAPABILITIES,
+                limitations: [...YTM_TV_OAUTH_LIMITATIONS]
+              };
+            } catch (err) {
+              const diag = err && err.code === 'SECURE_STORAGE_UNAVAILABLE' ? 'VAULT_RECOVERY' : 'AUTH_FAILED';
+              if (opId) {
+                latestYtmOAuthMeta = {
+                  operationId: opId,
+                  authMode: 'yt_tv_device_oauth',
+                  ytmPhase: 'FAILED',
+                  message: sanitizeIntegrationErrorMessage(err),
+                  diagnosticCategory: diag
+                };
+              }
+              throw err;
+            }
+          }
           if (creds && creds.authMode === 'google_oauth_desktop') {
             const opId = ctx && typeof ctx.operationId === 'string' ? ctx.operationId : null;
             const tokens = creds.tokens;
@@ -2504,16 +2630,17 @@ ipcMain.on('window-minimize', () => {
             latestYtmOAuthMeta = opId
               ? {
                   operationId: opId,
-                  authMode: 'google_oauth_desktop',
-                  ytmPhase: 'opening_browser',
-                  message: 'Opening browser...',
+                  authMode: 'yt_tv_device_oauth',
+                  ytmPhase: 'requesting_code',
+                  message: 'Requesting code...',
                   diagnosticCategory: null
                 }
               : null;
-            const handle = new YtmOAuthDesktop({
+            const handle = new YtmTvDeviceAuth({
               operationId: opId || undefined,
               parentWindow: mainWindow,
               shell,
+              clipboard,
               ipcMain,
               BrowserWindow,
               fetchImpl: fetch,
@@ -2525,8 +2652,10 @@ ipcMain.on('window-minimize', () => {
                   if (infoOpId) {
                     latestYtmOAuthMeta = {
                       operationId: infoOpId,
-                      authMode: 'google_oauth_desktop',
+                      authMode: 'yt_tv_device_oauth',
                       ytmPhase: typeof info.ytmPhase === 'string' ? info.ytmPhase : null,
+                      userCode: typeof info.userCode === 'string' ? info.userCode : null,
+                      verificationUrl: typeof info.verificationUrl === 'string' ? info.verificationUrl : null,
                       message: typeof info.message === 'string' ? info.message : '',
                       diagnosticCategory: typeof info.diagnosticCategory === 'string' ? info.diagnosticCategory : null
                     };
@@ -3154,7 +3283,26 @@ ipcMain.on('window-minimize', () => {
             status === 'CORRUPTED_OR_RECOVERY_REQUIRED' ||
             status === 'CORRUPTED_VAULT';
           if (!ytmConnected && !hasLegacyVaultErr && !fs.existsSync(YT_LOGOUT_FLAG)) {
-            if (auth && auth.authMode === 'google_oauth_desktop' && auth.account && auth.account.id && auth.account.id !== 'unknown') {
+            const tvVault = getTvOAuthVaultState();
+            const tvAuth = tvVault && tvVault.status === 'OK' ? tvVault.data : null;
+            if (tvAuth && tvAuth.authMode === 'yt_tv_device_oauth' && tvAuth.account && tvAuth.account.id && tvAuth.account.id !== 'unknown') {
+              ytmConnected = true;
+              ytmAccount = sanitizeYouTubeAccountSnapshot(tvAuth.account);
+              status = 'READY_CONNECTED';
+              code = null;
+              error = null;
+              diagnosticCategory = null;
+              recoveryRequired = false;
+              authMode = 'yt_tv_device_oauth';
+              capabilities = YTM_TV_OAUTH_CAPABILITIES;
+              limitations = [...YTM_TV_OAUTH_LIMITATIONS];
+            } else if (tvVault && (tvVault.status === 'CORRUPTED_VAULT' || tvVault.status === 'SECURE_STORAGE_UNAVAILABLE')) {
+              status = tvVault.status;
+              code = tvVault.status;
+              error = tvVault.error || 'Unable to unlock ytm-tv-oauth.enc.';
+              diagnosticCategory = 'VAULT_RECOVERY';
+              recoveryRequired = tvVault.status === 'CORRUPTED_VAULT';
+            } else if (auth && auth.authMode === 'google_oauth_desktop' && auth.account && auth.account.id && auth.account.id !== 'unknown') {
               ytmConnected = true;
               ytmAccount = sanitizeYouTubeAccountSnapshot(auth.account);
               status = 'READY_CONNECTED';

@@ -1,0 +1,1163 @@
+// src/main/browser-login/ytm-tv-device-auth.js
+// language: JavaScript (CommonJS) / file: src/main/browser-login/ytm-tv-device-auth.js / runtime: Node.js / Electron Main / target: Eclipse PC
+'use strict';
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
+
+const YT_TV_DEVICE_CODE_URL = 'https://www.youtube.com/o/oauth2/device/code';
+const YT_TV_TOKEN_URL = 'https://www.youtube.com/o/oauth2/token';
+const YT_TV_REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
+const YT_TV_ACTIVATE_BASE_URL = 'https://www.youtube.com/activate';
+const YT_TV_ACCOUNT_MENU_URL = 'https://www.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false';
+const YT_TV_SCOPE = 'http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content';
+const YT_TV_CLIENT_NAME = 'TVHTML5';
+const YT_TV_CLIENT_VERSION = '7.20260101.00.00';
+
+const DEFAULT_TIMEOUT_MS = 300000;
+const DEFAULT_POLL_INTERVAL_SEC = 5;
+const SLOW_DOWN_INCREMENT_SEC = 5;
+const DEFAULT_RETRY_COOLDOWN_MS = 1000;
+
+const PROTECTED_VAULT_BASENAMES = new Set([
+  'ytm-accounts.enc',
+  '.ytm-master-key.bin',
+  'google-oauth.enc'
+]);
+
+const OAUTH_IPC_CHANNELS = Object.freeze({
+  CANCEL: 'ytm-oauth:cancel',
+  RETRY: 'ytm-oauth:retry',
+  CLOSE: 'ytm-oauth:close',
+  COPY_CODE: 'ytm-oauth:copy-code',
+  OPEN_ACTIVATE: 'ytm-oauth:open-activate',
+  STATE: 'ytm-oauth:state'
+});
+
+const YTM_TV_OAUTH_CAPABILITIES = Object.freeze({
+  identity: true,
+  home: true,
+  likes: true,
+  playlists: true,
+  savedAlbums: false,
+  lyrics: false,
+  uploads: false,
+  webRemixCookies: false
+});
+
+const YTM_TV_OAUTH_LIMITATIONS = Object.freeze([
+  'TVHTML5 OAuth supports account identity, home, liked songs, and playlists.',
+  'Full WEB_REMIX cookies, saved albums parity, lyrics, and uploads require browser cookies.'
+]);
+
+const YTM_TV_PHASE_COPY = Object.freeze({
+  requesting_code: Object.freeze({
+    statusText: 'Requesting code...',
+    helperText: 'Requesting a YouTube TV device activation code.'
+  }),
+  opening_browser: Object.freeze({
+    statusText: 'Requesting code...',
+    helperText: 'Preparing YouTube TV device activation.'
+  }),
+  waiting_for_authorization: Object.freeze({
+    statusText: 'Waiting for approval...',
+    helperText: 'Enter the code in your browser at youtube.com/activate to connect.'
+  }),
+  verifying_account: Object.freeze({
+    statusText: 'Verifying YouTube account...',
+    helperText: 'Checking your YouTube TV account identity.'
+  }),
+  persisting: Object.freeze({
+    statusText: 'Saving encrypted session...',
+    helperText: 'Encrypting session credentials locally.'
+  }),
+  CONNECTED: Object.freeze({
+    statusText: 'Connected',
+    helperText: 'Your YouTube Music TV OAuth session is connected.'
+  }),
+  CANCELLED: Object.freeze({
+    statusText: 'Sign-in cancelled',
+    helperText: 'You can start YouTube TV sign-in again anytime.'
+  }),
+  FAILED: Object.freeze({
+    statusText: 'Sign-in failed',
+    helperText: 'Please review the message below and try again.'
+  }),
+  NETWORK_BLOCKED: Object.freeze({
+    statusText: 'Unable to reach YouTube',
+    helperText: 'Check your network connection or proxy settings and try again.'
+  })
+});
+
+function sanitizeOAuthSecretText(text, secrets = []) {
+  let out = typeof text === 'string' ? text : String(text || '');
+  for (const s of secrets) {
+    if (typeof s === 'string' && s.trim().length >= 4) {
+      out = out.split(s.trim()).join('[REDACTED]');
+    }
+  }
+  return out
+    .replace(/(?:OAuth|Bearer)\s+\S+/gi, '[REDACTED]')
+    .replace(/(?:access_token|refresh_token|client_secret|device_code)=[^&\s]+/gi, '[REDACTED]');
+}
+
+function assertNotProtectedVaultPath(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    const err = new Error('Invalid TV OAuth vault path');
+    err.code = 'INVALID_VAULT_PATH';
+    throw err;
+  }
+  const base = path.basename(filePath).toLowerCase();
+  if (PROTECTED_VAULT_BASENAMES.has(base)) {
+    const err = new Error(`Refusing to modify protected file: ${base}`);
+    err.code = 'PROTECTED_VAULT_FILE';
+    throw err;
+  }
+}
+
+function readTvOAuthVault({ filePath, safeStorage } = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    return { status: 'MISSING', data: null };
+  }
+  try {
+    if (!fs.existsSync(filePath)) {
+      return { status: 'MISSING', data: null };
+    }
+  } catch (_) {
+    return { status: 'MISSING', data: null };
+  }
+  if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function' || !safeStorage.isEncryptionAvailable()) {
+    return {
+      status: 'SECURE_STORAGE_UNAVAILABLE',
+      data: null,
+      error: 'OS secure storage is unavailable to decrypt ytm-tv-oauth.enc.'
+    };
+  }
+  try {
+    const raw = fs.readFileSync(filePath);
+    if (!raw || raw.length === 0) {
+      return {
+        status: 'CORRUPTED_VAULT',
+        data: null,
+        error: 'ytm-tv-oauth.enc is empty or corrupted.'
+      };
+    }
+    const decrypted = safeStorage.decryptString(raw);
+    const parsed = JSON.parse(decrypted);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        status: 'CORRUPTED_VAULT',
+        data: null,
+        error: 'ytm-tv-oauth.enc contains an invalid payload.'
+      };
+    }
+    return { status: 'OK', data: parsed };
+  } catch (_) {
+    return {
+      status: 'CORRUPTED_VAULT',
+      data: null,
+      error: 'Failed to decrypt ytm-tv-oauth.enc.'
+    };
+  }
+}
+
+function writeTvOAuthVault({ filePath, safeStorage, payload } = {}) {
+  assertNotProtectedVaultPath(filePath);
+  if (
+    !safeStorage ||
+    typeof safeStorage.isEncryptionAvailable !== 'function' ||
+    !safeStorage.isEncryptionAvailable() ||
+    typeof safeStorage.encryptString !== 'function'
+  ) {
+    const err = new Error('OS secure storage is unavailable. Refusing to store YouTube TV OAuth tokens unencrypted.');
+    err.code = 'SECURE_STORAGE_UNAVAILABLE';
+    throw err;
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    const err = new Error('Invalid YouTube TV OAuth session payload');
+    err.code = 'INVALID_PAYLOAD';
+    throw err;
+  }
+
+  const serialized = JSON.stringify(payload);
+  const encrypted = safeStorage.encryptString(serialized);
+  if (!Buffer.isBuffer(encrypted) || encrypted.length === 0) {
+    const err = new Error('Failed to encrypt YouTube TV OAuth session payload');
+    err.code = 'SECURE_STORAGE_UNAVAILABLE';
+    throw err;
+  }
+
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let fd = null;
+  try {
+    fd = fs.openSync(tmpPath, 'w', 0o600);
+    fs.writeFileSync(fd, encrypted);
+    try { fs.fsyncSync(fd); } catch (_) {}
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, filePath);
+    try { fs.chmodSync(filePath, 0o600); } catch (_) {}
+    return { persisted: true };
+  } catch (err) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+    const wrap = new Error('Failed to persist encrypted YouTube TV OAuth session');
+    wrap.code = err && err.code ? err.code : 'ACCOUNT_PERSISTENCE_FAILED';
+    throw wrap;
+  }
+}
+
+function removeTvOAuthVault(filePath) {
+  assertNotProtectedVaultPath(filePath);
+  if (fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+    return true;
+  }
+  return false;
+}
+
+async function getTvClientIdentity({ env = process.env } = {}) {
+  const envId = env && typeof env.ECLIPSE_YT_TV_CLIENT_ID === 'string' ? env.ECLIPSE_YT_TV_CLIENT_ID.trim() : '';
+  const envSecret = env && typeof env.ECLIPSE_YT_TV_CLIENT_SECRET === 'string' ? env.ECLIPSE_YT_TV_CLIENT_SECRET.trim() : '';
+  if (envId && envSecret) {
+    return { client_id: envId, client_secret: envSecret };
+  }
+
+  const yt = await import('youtubei.js');
+  if (yt.Log && typeof yt.Log.setLevel === 'function' && yt.Log.Level) {
+    yt.Log.setLevel(yt.Log.Level.NONE);
+  }
+  const session = await yt.Session.create({
+    retrieve_innertube_config: false,
+    generate_session_locally: true
+  });
+  const oauth2 = new yt.OAuth2(session);
+  const identity = await oauth2.getClientID();
+  if (!identity || typeof identity.client_id !== 'string' || !identity.client_id.trim()) {
+    const err = new Error('Unable to obtain YouTube TV client identity.');
+    err.code = 'TV_CLIENT_ID_UNAVAILABLE';
+    throw err;
+  }
+  return {
+    client_id: identity.client_id.trim(),
+    client_secret: typeof identity.client_secret === 'string' ? identity.client_secret.trim() : ''
+  };
+}
+
+function buildActivateUrl(verificationUrl, userCode) {
+  const base = typeof verificationUrl === 'string' && verificationUrl.startsWith('https://')
+    ? verificationUrl
+    : YT_TV_ACTIVATE_BASE_URL;
+  const url = new URL(base);
+  if (typeof userCode === 'string' && userCode.trim()) {
+    url.searchParams.set('user_code', userCode.trim());
+  }
+  return url.toString();
+}
+
+function isNetworkFailureError(err) {
+  const code = err && typeof err.code === 'string' ? err.code : '';
+  return (
+    code === 'ENOTFOUND' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ENETUNREACH' ||
+    code === 'NETWORK_BLOCKED'
+  );
+}
+
+const _inFlightRefreshes = new Map();
+
+async function refreshAccessToken({ refreshToken, fetchImpl = fetch, env = process.env, getClientIdentity = getTvClientIdentity } = {}) {
+  const cleanRefresh = typeof refreshToken === 'string' ? refreshToken.trim() : '';
+  if (!cleanRefresh) {
+    const err = new Error('Missing YouTube TV refresh token.');
+    err.code = 'TOKEN_EXPIRED';
+    throw err;
+  }
+
+  if (_inFlightRefreshes.has(cleanRefresh)) {
+    return _inFlightRefreshes.get(cleanRefresh);
+  }
+
+  const promise = (async () => {
+    const { client_id, client_secret } = await getClientIdentity({ env });
+    const res = await fetchImpl(YT_TV_TOKEN_URL, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id,
+        client_secret,
+        refresh_token: cleanRefresh,
+        grant_type: 'refresh_token'
+      })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || typeof data.access_token !== 'string' || !data.access_token.trim()) {
+      const code = (data && data.error === 'invalid_grant') ? 'EXPIRED' : 'TOKEN_REFRESH_FAILED';
+      const err = new Error(sanitizeOAuthSecretText(
+        (data && (data.error_description || data.error)) || `Token refresh failed (${res.status})`,
+        [client_secret, cleanRefresh]
+      ));
+      err.code = code;
+      err.httpStatus = res.status;
+      throw err;
+    }
+    return data;
+  })();
+
+  _inFlightRefreshes.set(cleanRefresh, promise);
+  try {
+    return await promise;
+  } finally {
+    if (_inFlightRefreshes.get(cleanRefresh) === promise) {
+      _inFlightRefreshes.delete(cleanRefresh);
+    }
+  }
+}
+
+async function revokeToken({ token, fetchImpl = fetch } = {}) {
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
+  if (!cleanToken) return { revoked: false };
+  try {
+    const res = await fetchImpl(YT_TV_REVOKE_URL, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: cleanToken }).toString()
+    });
+    return { revoked: res.ok };
+  } catch (_) {
+    return { revoked: false };
+  }
+}
+
+function extractTextFromRuns(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val.simpleText === 'string') return val.simpleText.trim();
+  if (Array.isArray(val.runs)) {
+    return val.runs.map((r) => (r && typeof r.text === 'string' ? r.text : '')).join('').trim();
+  }
+  return '';
+}
+
+function findFirstByKey(node, targetKey, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 14) return null;
+  if (Object.prototype.hasOwnProperty.call(node, targetKey) && node[targetKey] && typeof node[targetKey] === 'object') {
+    return node[targetKey];
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findFirstByKey(item, targetKey, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const key of Object.keys(node)) {
+    const found = findFirstByKey(node[key], targetKey, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function fetchTvAccount(accessToken, { fetchImpl = fetch } = {}) {
+  const cleanToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+  if (!cleanToken) {
+    const err = new Error('Missing YouTube TV access token.');
+    err.code = 'OAUTH_TOKEN_MISSING';
+    throw err;
+  }
+  const res = await fetchImpl(YT_TV_ACCOUNT_MENU_URL, {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${cleanToken}`,
+      'X-YouTube-Client-Name': '7',
+      'X-YouTube-Client-Version': YT_TV_CLIENT_VERSION,
+      'Origin': 'https://www.youtube.com'
+    },
+    body: JSON.stringify({
+      context: {
+        client: {
+          clientName: YT_TV_CLIENT_NAME,
+          clientVersion: YT_TV_CLIENT_VERSION,
+          hl: 'en',
+          gl: 'US'
+        }
+      }
+    })
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || typeof data !== 'object') {
+    const err = new Error(`Failed to verify YouTube TV account (${res.status})`);
+    err.code = res.status === 401 || res.status === 403 ? 'EXPIRED' : 'ACCOUNT_VERIFY_FAILED';
+    err.httpStatus = res.status;
+    throw err;
+  }
+
+  const header = findFirstByKey(data, 'activeAccountHeaderRenderer') || findFirstByKey(data, 'accountItemRenderer') || data;
+  const name = extractTextFromRuns(header.accountName) || extractTextFromRuns(header.title) || 'YouTube Account';
+  const handle = extractTextFromRuns(header.channelHandle) || extractTextFromRuns(header.email) || null;
+  const thumbs = header.accountPhoto && Array.isArray(header.accountPhoto.thumbnails) ? header.accountPhoto.thumbnails : [];
+  const lastThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1] : null;
+  const avatarUrl = lastThumb && typeof lastThumb.url === 'string' && lastThumb.url.startsWith('https://')
+    ? lastThumb.url
+    : null;
+  const idSource = handle || name;
+  const id = `yt_tv_${crypto.createHash('sha256').update(idSource).digest('hex').slice(0, 16)}`;
+
+  return {
+    id,
+    name,
+    displayName: name,
+    handle,
+    avatarUrl,
+    identityType: 'yt_tv_device_oauth'
+  };
+}
+
+class YtmTvDeviceAuth {
+  constructor(options = {}) {
+    this.operationId = typeof options.operationId === 'string' && options.operationId.trim()
+      ? options.operationId.trim()
+      : `youtube_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    this.parentWindow = options.parentWindow || null;
+    this.timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_TIMEOUT_MS;
+    this.fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : fetch;
+    this.getClientIdentity = typeof options.getClientIdentity === 'function'
+      ? options.getClientIdentity
+      : getTvClientIdentity;
+    this.sleepImpl = typeof options.sleepImpl === 'function'
+      ? options.sleepImpl
+      : (ms, signal) => new Promise((resolve, reject) => {
+          if (signal && signal.aborted) {
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            return reject(abortErr);
+          }
+          const timer = setTimeout(() => {
+            if (signal) signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, ms);
+          if (typeof timer.unref === 'function') timer.unref();
+          function onAbort() {
+            clearTimeout(timer);
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          }
+          if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        });
+    this.onPhase = typeof options.onPhase === 'function' ? options.onPhase : null;
+    this.onDispose = typeof options.onDispose === 'function' ? options.onDispose : null;
+    this.onRetry = typeof options.onRetry === 'function' ? options.onRetry : null;
+    this.companionHtmlPath = typeof options.companionHtmlPath === 'string'
+      ? options.companionHtmlPath
+      : path.join(__dirname, '..', '..', 'renderer', 'ytm-oauth-companion.html');
+    this.preloadPath = path.join(__dirname, 'ytm-oauth-preload.js');
+
+    this._shell = options.shell !== undefined ? options.shell : null;
+    this._clipboard = options.clipboard !== undefined ? options.clipboard : null;
+    this._ipcMain = options.ipcMain !== undefined ? options.ipcMain : null;
+    this._BrowserWindowClass = options.BrowserWindow !== undefined ? options.BrowserWindow : undefined;
+    this._disableCompanionWindow = Boolean(options.disableCompanionWindow);
+
+    this._window = null;
+    this._abortController = null;
+    this._timeoutTimer = null;
+    this._closeDelayTimer = null;
+    this._ipcBound = false;
+    this._settled = false;
+    this._closed = false;
+    this._disposed = false;
+    this._phase = 'requesting_code';
+    this._userCode = null;
+    this._verificationUrl = null;
+    this._clientSecret = null;
+    this._lastRetryAt = 0;
+
+    this._resolve = null;
+    this._reject = null;
+
+    this._onIpcCancel = (event) => {
+      if (!this._isValidCompanionSender(event)) return;
+      this.cancel('LOGIN_WINDOW_CANCELLED');
+    };
+    this._onIpcClose = (event) => {
+      if (!this._isValidCompanionSender(event)) return;
+      if (!this._settled) {
+        this.cancel('LOGIN_WINDOW_CANCELLED');
+      } else {
+        this.close();
+      }
+    };
+    this._onIpcRetry = (event) => {
+      if (!this._isValidCompanionSender(event)) return;
+      this._handleRetry();
+    };
+    this._onIpcCopyCode = (event) => {
+      if (!this._isValidCompanionSender(event)) return;
+      if (this._userCode) {
+        const cb = this._resolveClipboard();
+        if (cb && typeof cb.writeText === 'function') {
+          try { cb.writeText(this._userCode); } catch (_) {}
+        }
+      }
+    };
+    this._onIpcOpenActivate = (event) => {
+      if (!this._isValidCompanionSender(event)) return;
+      if (this._verificationUrl) {
+        const shellApi = this._resolveShell();
+        if (shellApi && typeof shellApi.openExternal === 'function') {
+          Promise.resolve(shellApi.openExternal(this._verificationUrl)).catch(() => {});
+        }
+      }
+    };
+  }
+
+  getPhase() {
+    return this._phase;
+  }
+
+  isActive() {
+    return !this._settled && !this._closed && !this._disposed;
+  }
+
+  open() {
+    return this.startLogin();
+  }
+
+  startLogin() {
+    if (this._settled || this._closed || this._abortController) {
+      return Promise.reject(new Error('YtmTvDeviceAuth cannot be started more than once'));
+    }
+
+    const shellApi = this._resolveShell();
+    if (!shellApi || typeof shellApi.openExternal !== 'function') {
+      const err = new Error('System browser launcher (shell.openExternal) is unavailable.');
+      err.code = 'SHELL_UNAVAILABLE';
+      return Promise.reject(err);
+    }
+
+    this._abortController = new AbortController();
+
+    return new Promise((resolve, reject) => {
+      this._resolve = resolve;
+      this._reject = reject;
+
+      this._runDeviceFlow(shellApi).catch((err) => {
+        this._failFlow(err, Boolean(err && err.cancelled));
+      });
+    });
+  }
+
+  setVerifying(message) {
+    if (this._disposed || this._closed) return;
+    const text = typeof message === 'string' && message.trim()
+      ? message.trim()
+      : YTM_TV_PHASE_COPY.verifying_account.statusText;
+    this._emitPhase('verifying_account', {
+      providerPhase: 'VERIFYING',
+      statusText: text,
+      helperText: YTM_TV_PHASE_COPY.verifying_account.helperText,
+      busy: true
+    });
+  }
+
+  setPhase(phase, extra = {}) {
+    if (this._disposed || this._closed) return;
+    this._emitPhase(phase, extra);
+  }
+
+  setConnected(account, closeDelayMs = 700) {
+    if (this._disposed || this._closed) return Promise.resolve();
+    const safeBadge = account && typeof account === 'object'
+      ? {
+          displayName: typeof account.displayName === 'string' ? account.displayName : (typeof account.name === 'string' ? account.name : null),
+          handle: typeof account.handle === 'string' ? account.handle : null
+        }
+      : null;
+    this._emitPhase('CONNECTED', {
+      providerPhase: 'CONNECTED',
+      connected: true,
+      busy: false,
+      failed: false,
+      cancelled: false,
+      canRetry: false,
+      userCode: null,
+      verificationUrl: null,
+      account: safeBadge
+    });
+    const delay = Number.isFinite(closeDelayMs) && closeDelayMs >= 0 ? closeDelayMs : 0;
+    if (delay === 0) {
+      this.close();
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      if (this._closeDelayTimer) clearTimeout(this._closeDelayTimer);
+      this._closeDelayTimer = setTimeout(() => {
+        this._closeDelayTimer = null;
+        this.close();
+        resolve();
+      }, delay);
+      if (typeof this._closeDelayTimer.unref === 'function') {
+        this._closeDelayTimer.unref();
+      }
+    });
+  }
+
+  setFailed(message, meta = {}) {
+    if (this._disposed || this._closed) return;
+    const safeMessage = sanitizeOAuthSecretText(
+      typeof message === 'string' && message.trim()
+        ? message.trim()
+        : 'YouTube TV sign-in failed. Please try again.',
+      [this._clientSecret]
+    );
+    const errorCode = meta && typeof meta.errorCode === 'string' ? meta.errorCode : 'AUTH_FAILED';
+    const diagnosticCategory = meta && typeof meta.diagnosticCategory === 'string'
+      ? meta.diagnosticCategory
+      : 'AUTH_FAILED';
+    this._emitPhase('FAILED', {
+      providerPhase: 'FAILED',
+      failed: true,
+      busy: false,
+      connected: false,
+      cancelled: false,
+      canRetry: true,
+      errorMessage: safeMessage,
+      errorCode,
+      diagnosticCategory
+    });
+  }
+
+  cancel(reason = 'LOGIN_WINDOW_CANCELLED') {
+    if (this._disposed) return;
+    const alreadySettled = this._settled;
+    if (this._abortController && !this._abortController.signal.aborted) {
+      try { this._abortController.abort(); } catch (_) {}
+    }
+    this._emitPhase('CANCELLED', {
+      providerPhase: 'CANCELLED',
+      cancelled: true,
+      busy: false,
+      connected: false,
+      failed: false,
+      canRetry: true,
+      userCode: null,
+      verificationUrl: null,
+      errorCode: typeof reason === 'string' ? reason : 'LOGIN_WINDOW_CANCELLED'
+    });
+    if (!alreadySettled) {
+      const err = new Error('Sign-in cancelled');
+      err.code = typeof reason === 'string' ? reason : 'LOGIN_WINDOW_CANCELLED';
+      err.cancelled = true;
+      this._settleReject(err);
+    }
+    this.close();
+  }
+
+  close() {
+    if (this._closed) return;
+    this._closed = true;
+    this._clearTimers();
+    if (this._abortController && !this._abortController.signal.aborted) {
+      try { this._abortController.abort(); } catch (_) {}
+    }
+    this._unbindIpc();
+    this._destroyWindow();
+    this._userCode = null;
+    this._verificationUrl = null;
+    this._clientSecret = null;
+    if (!this._settled) {
+      const err = new Error('Sign-in window closed');
+      err.code = 'LOGIN_WINDOW_CLOSED';
+      err.cancelled = true;
+      this._settleReject(err);
+    }
+    if (!this._disposed) {
+      this._disposed = true;
+      if (this.onDispose) {
+        try { this.onDispose(); } catch (_) {}
+      }
+    }
+  }
+
+  dispose() {
+    this.close();
+  }
+
+  async _runDeviceFlow(shellApi) {
+    this._createCompanionWindow();
+    this._emitPhase('requesting_code', {
+      providerPhase: 'OPENING',
+      busy: true
+    });
+
+    const signal = this._abortController.signal;
+    const { client_id, client_secret } = await this.getClientIdentity();
+    this._clientSecret = client_secret;
+    if (signal.aborted || this._settled || this._closed || this._disposed) return;
+
+    const deviceRes = await this.fetchImpl(YT_TV_DEVICE_CODE_URL, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id,
+        scope: YT_TV_SCOPE,
+        device_id: crypto.randomUUID(),
+        device_model: 'ytlr::'
+      })
+    });
+    const deviceData = await deviceRes.json().catch(() => null);
+    if (!deviceRes.ok || !deviceData || typeof deviceData.device_code !== 'string' || typeof deviceData.user_code !== 'string') {
+      const err = new Error(sanitizeOAuthSecretText(
+        (deviceData && (deviceData.error_description || deviceData.error)) || `Failed to get YouTube TV device code (${deviceRes.status})`,
+        [client_secret]
+      ));
+      err.code = 'DEVICE_CODE_REQUEST_FAILED';
+      throw err;
+    }
+
+    const deviceCode = deviceData.device_code;
+    const userCode = deviceData.user_code.trim();
+    const verificationUrl = buildActivateUrl(deviceData.verification_url, userCode);
+    const expiresInSec = Number(deviceData.expires_in) > 0 ? Number(deviceData.expires_in) : 1800;
+    let intervalSec = Number(deviceData.interval) > 0 ? Number(deviceData.interval) : DEFAULT_POLL_INTERVAL_SEC;
+
+    this._userCode = userCode;
+    this._verificationUrl = verificationUrl;
+    this._armTimeout(Math.min(this.timeoutMs, expiresInSec * 1000));
+
+    this._emitPhase('waiting_for_authorization', {
+      providerPhase: 'WAITING_FOR_USER',
+      busy: true,
+      userCode,
+      verificationUrl
+    });
+
+    try {
+      await Promise.resolve(shellApi.openExternal(verificationUrl));
+    } catch (_) {
+      // Companion window still shows the code and Open youtube.com/activate button.
+    }
+
+    while (!signal.aborted && !this._settled && !this._closed && !this._disposed) {
+      await this.sleepImpl(intervalSec * 1000, signal);
+      if (signal.aborted || this._settled || this._closed || this._disposed) return;
+
+      const tokenRes = await this.fetchImpl(YT_TV_TOKEN_URL, {
+        method: 'POST',
+        redirect: 'error',
+        signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id,
+          client_secret,
+          code: deviceCode,
+          grant_type: 'http://oauth.net/grant_type/device/1.0'
+        })
+      });
+      const tokenData = await tokenRes.json().catch(() => null);
+
+      if (tokenRes.ok && tokenData && typeof tokenData.access_token === 'string' && tokenData.access_token.trim()) {
+        this._clearTimers();
+        const expiresIn = Number(tokenData.expires_in);
+        const tokens = {
+          accessToken: tokenData.access_token.trim(),
+          refreshToken: typeof tokenData.refresh_token === 'string' && tokenData.refresh_token.trim()
+            ? tokenData.refresh_token.trim()
+            : null,
+          expiresAt: Date.now() + ((Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600) * 1000),
+          scope: typeof tokenData.scope === 'string' && tokenData.scope.trim() ? tokenData.scope.trim() : YT_TV_SCOPE,
+          tokenType: typeof tokenData.token_type === 'string' && tokenData.token_type.trim() ? tokenData.token_type.trim() : 'Bearer'
+        };
+        this._settleResolve({
+          provider: 'youtube',
+          authMode: 'yt_tv_device_oauth',
+          tokens,
+          capabilities: YTM_TV_OAUTH_CAPABILITIES,
+          limitations: [...YTM_TV_OAUTH_LIMITATIONS]
+        });
+        return;
+      }
+
+      const errCode = tokenData && typeof tokenData.error === 'string' ? tokenData.error : '';
+      if (errCode === 'authorization_pending') {
+        continue;
+      }
+      if (errCode === 'slow_down') {
+        intervalSec += SLOW_DOWN_INCREMENT_SEC;
+        continue;
+      }
+      if (errCode === 'access_denied') {
+        const cancelErr = new Error('YouTube TV authorization was cancelled.');
+        cancelErr.code = 'LOGIN_WINDOW_CANCELLED';
+        cancelErr.cancelled = true;
+        throw cancelErr;
+      }
+      if (errCode === 'expired_token') {
+        const expErr = new Error('The YouTube TV activation code expired. Please try again.');
+        expErr.code = 'OAUTH_DEVICE_CODE_EXPIRED';
+        throw expErr;
+      }
+      const err = new Error(sanitizeOAuthSecretText(
+        (tokenData && (tokenData.error_description || tokenData.error)) || `YouTube TV token polling failed (${tokenRes.status})`,
+        [client_secret, deviceCode]
+      ));
+      err.code = 'OAUTH_TOKEN_POLL_FAILED';
+      throw err;
+    }
+  }
+
+  _failFlow(err, isCancel = false) {
+    if (this._settled) return;
+    if (err && err.name === 'AbortError') {
+      isCancel = true;
+    }
+    this._clearTimers();
+    const safeMessage = sanitizeOAuthSecretText(
+      err && err.message ? err.message : 'YouTube TV sign-in failed.',
+      [this._clientSecret]
+    );
+    const errorCode = err && typeof err.code === 'string'
+      ? err.code
+      : (isCancel ? 'LOGIN_WINDOW_CANCELLED' : 'AUTH_FAILED');
+    const isNetworkBlocked = isNetworkFailureError(err);
+    const diagnosticCategory = isCancel ? 'CANCELLED' : (isNetworkBlocked ? 'NETWORK_BLOCKED' : 'AUTH_FAILED');
+
+    const outErr = err instanceof Error ? err : new Error(safeMessage);
+    outErr.message = safeMessage;
+    outErr.code = errorCode;
+    if (isCancel || err?.cancelled) outErr.cancelled = true;
+    if (isNetworkBlocked) outErr.unreachable = true;
+
+    const terminalPhase = isCancel || outErr.cancelled
+      ? 'CANCELLED'
+      : (isNetworkBlocked ? 'NETWORK_BLOCKED' : 'FAILED');
+
+    this._emitPhase(terminalPhase, {
+      providerPhase: terminalPhase,
+      busy: false,
+      connected: false,
+      cancelled: terminalPhase === 'CANCELLED',
+      failed: terminalPhase === 'FAILED' || terminalPhase === 'NETWORK_BLOCKED',
+      canRetry: true,
+      userCode: null,
+      verificationUrl: null,
+      errorMessage: safeMessage,
+      errorCode,
+      diagnosticCategory
+    });
+
+    this._settleReject(outErr);
+  }
+
+  _handleRetry() {
+    if (this._disposed || this._closed) return;
+    const now = Date.now();
+    if (now - this._lastRetryAt < DEFAULT_RETRY_COOLDOWN_MS) return;
+    this._lastRetryAt = now;
+
+    if (this._phase === 'waiting_for_authorization' && this._verificationUrl) {
+      const shellApi = this._resolveShell();
+      if (shellApi && typeof shellApi.openExternal === 'function') {
+        Promise.resolve(shellApi.openExternal(this._verificationUrl)).catch(() => {});
+      }
+      return;
+    }
+
+    if (this.onRetry) {
+      try { this.onRetry(); } catch (_) {}
+    }
+  }
+
+  _armTimeout(ms) {
+    this._clearTimers();
+    this._timeoutTimer = setTimeout(() => {
+      this._timeoutTimer = null;
+      if (this._settled || this._closed || this._disposed) return;
+      if (this._abortController && !this._abortController.signal.aborted) {
+        try { this._abortController.abort(); } catch (_) {}
+      }
+      const err = new Error('YouTube TV authorization timed out. Please try again.');
+      err.code = 'OAUTH_TIMEOUT';
+      this._failFlow(err);
+    }, ms);
+    if (typeof this._timeoutTimer.unref === 'function') {
+      this._timeoutTimer.unref();
+    }
+  }
+
+  _clearTimers() {
+    if (this._timeoutTimer) {
+      clearTimeout(this._timeoutTimer);
+      this._timeoutTimer = null;
+    }
+    if (this._closeDelayTimer) {
+      clearTimeout(this._closeDelayTimer);
+      this._closeDelayTimer = null;
+    }
+  }
+
+  _settleResolve(value) {
+    if (this._settled) return;
+    this._settled = true;
+    const resolve = this._resolve;
+    this._resolve = null;
+    this._reject = null;
+    if (resolve) resolve(value);
+  }
+
+  _settleReject(err) {
+    if (this._settled) return;
+    this._settled = true;
+    const reject = this._reject;
+    this._resolve = null;
+    this._reject = null;
+    if (reject) reject(err);
+  }
+
+  _emitPhase(phase, extra = {}) {
+    this._phase = phase;
+    const copy = YTM_TV_PHASE_COPY[phase] || YTM_TV_PHASE_COPY.requesting_code;
+    const userCode = extra.userCode !== undefined ? extra.userCode : this._userCode;
+    const verificationUrl = extra.verificationUrl !== undefined ? extra.verificationUrl : this._verificationUrl;
+    const safeState = {
+      ytmPhase: phase,
+      statusText: typeof extra.statusText === 'string' && extra.statusText ? extra.statusText : copy.statusText,
+      helperText: typeof extra.helperText === 'string' ? extra.helperText : copy.helperText,
+      userCode: typeof userCode === 'string' && userCode.trim() ? userCode.trim() : null,
+      verificationUrl: typeof verificationUrl === 'string' && verificationUrl.startsWith('https://') ? verificationUrl : null,
+      errorMessage: typeof extra.errorMessage === 'string' ? extra.errorMessage : '',
+      errorCode: typeof extra.errorCode === 'string' ? extra.errorCode : null,
+      diagnosticCategory: typeof extra.diagnosticCategory === 'string' ? extra.diagnosticCategory : null,
+      canRetry: Boolean(extra.canRetry),
+      busy: extra.busy !== undefined ? Boolean(extra.busy) : (!extra.connected && !extra.failed && !extra.cancelled),
+      connected: Boolean(extra.connected),
+      failed: Boolean(extra.failed),
+      cancelled: Boolean(extra.cancelled),
+      account: extra.account || null
+    };
+
+    this._sendToWindow(safeState);
+
+    if (this.onPhase) {
+      const providerPhase = extra.providerPhase || (
+        phase === 'waiting_for_authorization' ? 'WAITING_FOR_USER'
+          : phase === 'NETWORK_BLOCKED' ? 'NETWORK_BLOCKED'
+            : phase === 'CONNECTED' ? 'CONNECTED'
+              : phase === 'CANCELLED' ? 'CANCELLED'
+                : phase === 'FAILED' ? 'FAILED'
+                  : (phase === 'requesting_code' || phase === 'opening_browser') ? 'OPENING'
+                    : 'VERIFYING'
+      );
+      try {
+        this.onPhase(providerPhase, {
+          operationId: this.operationId,
+          authMode: 'yt_tv_device_oauth',
+          ytmPhase: phase,
+          userCode: safeState.userCode,
+          verificationUrl: safeState.verificationUrl,
+          message: safeState.errorMessage || safeState.statusText,
+          errorCode: safeState.errorCode,
+          diagnosticCategory: safeState.diagnosticCategory
+        });
+      } catch (_) {}
+    }
+  }
+
+  _createCompanionWindow() {
+    if (this._disableCompanionWindow || this._window) return;
+    const BrowserWindowClass = this._resolveBrowserWindowClass();
+    if (!BrowserWindowClass) return;
+
+    const ipcMainApi = this._resolveIpcMain();
+    if (ipcMainApi && !this._ipcBound && typeof ipcMainApi.on === 'function') {
+      ipcMainApi.on(OAUTH_IPC_CHANNELS.CANCEL, this._onIpcCancel);
+      ipcMainApi.on(OAUTH_IPC_CHANNELS.CLOSE, this._onIpcClose);
+      ipcMainApi.on(OAUTH_IPC_CHANNELS.RETRY, this._onIpcRetry);
+      ipcMainApi.on(OAUTH_IPC_CHANNELS.COPY_CODE, this._onIpcCopyCode);
+      ipcMainApi.on(OAUTH_IPC_CHANNELS.OPEN_ACTIVATE, this._onIpcOpenActivate);
+      this._ipcBound = true;
+    }
+
+    const parentValid = Boolean(this.parentWindow && !this._isWinDestroyed(this.parentWindow));
+    const win = new BrowserWindowClass({
+      width: 480,
+      height: 430,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      frame: false,
+      transparent: true,
+      show: false,
+      parent: parentValid ? this.parentWindow : undefined,
+      modal: false,
+      title: 'Connect YouTube Music',
+      webPreferences: {
+        preload: this.preloadPath,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        devTools: false,
+        allowRunningInsecureContent: false,
+        webviewTag: false,
+        spellcheck: false
+      }
+    });
+    this._window = win;
+
+    const wc = win.webContents;
+    if (wc && typeof wc.setWindowOpenHandler === 'function') {
+      wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    }
+    const allowedFileUrl = pathToFileURL(path.resolve(this.companionHtmlPath)).toString();
+    if (wc && typeof wc.on === 'function') {
+      wc.on('will-navigate', (event, navUrl) => {
+        if (navUrl !== allowedFileUrl && event && typeof event.preventDefault === 'function') {
+          event.preventDefault();
+        }
+      });
+    }
+    if (typeof win.on === 'function') {
+      win.on('closed', () => {
+        this._window = null;
+        if (!this._closed) {
+          this.close();
+        }
+      });
+      win.on('ready-to-show', () => {
+        if (this._window && !this._isWinDestroyed(this._window) && typeof this._window.show === 'function') {
+          this._window.show();
+        }
+      });
+    }
+
+    if (typeof win.loadFile === 'function') {
+      Promise.resolve(win.loadFile(this.companionHtmlPath)).then(() => {
+        this._emitPhase(this._phase, {
+          busy: this._phase !== 'CONNECTED' && this._phase !== 'FAILED' && this._phase !== 'CANCELLED'
+        });
+      }).catch(() => {});
+    }
+  }
+
+  _sendToWindow(state) {
+    if (!this._window || this._isWinDestroyed(this._window)) return;
+    const wc = this._window.webContents;
+    if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) return;
+    if (typeof wc.send === 'function') {
+      try { wc.send(OAUTH_IPC_CHANNELS.STATE, state); } catch (_) {}
+    }
+  }
+
+  _isValidCompanionSender(event) {
+    if (!event || !this._window || this._isWinDestroyed(this._window)) return false;
+    const wc = this._window.webContents;
+    if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) return false;
+    if (event.sender !== wc) return false;
+    if (wc.mainFrame && event.senderFrame !== wc.mainFrame) return false;
+    return true;
+  }
+
+  _unbindIpc() {
+    if (!this._ipcBound) return;
+    this._ipcBound = false;
+    const ipcMainApi = this._resolveIpcMain();
+    if (ipcMainApi && typeof ipcMainApi.removeListener === 'function') {
+      try { ipcMainApi.removeListener(OAUTH_IPC_CHANNELS.CANCEL, this._onIpcCancel); } catch (_) {}
+      try { ipcMainApi.removeListener(OAUTH_IPC_CHANNELS.CLOSE, this._onIpcClose); } catch (_) {}
+      try { ipcMainApi.removeListener(OAUTH_IPC_CHANNELS.RETRY, this._onIpcRetry); } catch (_) {}
+      try { ipcMainApi.removeListener(OAUTH_IPC_CHANNELS.COPY_CODE, this._onIpcCopyCode); } catch (_) {}
+      try { ipcMainApi.removeListener(OAUTH_IPC_CHANNELS.OPEN_ACTIVATE, this._onIpcOpenActivate); } catch (_) {}
+    }
+  }
+
+  _destroyWindow() {
+    const win = this._window;
+    this._window = null;
+    if (!win || this._isWinDestroyed(win)) return;
+    try {
+      if (typeof win.destroy === 'function') {
+        win.destroy();
+      } else if (typeof win.close === 'function') {
+        win.close();
+      }
+    } catch (_) {}
+  }
+
+  _isWinDestroyed(win) {
+    return Boolean(!win || (typeof win.isDestroyed === 'function' && win.isDestroyed()));
+  }
+
+  _resolveElectron() {
+    try {
+      return require('electron');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _resolveShell() {
+    if (this._shell !== null) return this._shell;
+    const electron = this._resolveElectron();
+    return electron && electron.shell ? electron.shell : null;
+  }
+
+  _resolveClipboard() {
+    if (this._clipboard !== null) return this._clipboard;
+    const electron = this._resolveElectron();
+    return electron && electron.clipboard ? electron.clipboard : null;
+  }
+
+  _resolveIpcMain() {
+    if (this._ipcMain !== null) return this._ipcMain;
+    const electron = this._resolveElectron();
+    return electron && electron.ipcMain ? electron.ipcMain : null;
+  }
+
+  _resolveBrowserWindowClass() {
+    if (this._BrowserWindowClass !== undefined) return this._BrowserWindowClass;
+    const electron = this._resolveElectron();
+    return electron && electron.BrowserWindow ? electron.BrowserWindow : null;
+  }
+}
+
+module.exports = {
+  YtmTvDeviceAuth,
+  OAUTH_IPC_CHANNELS,
+  YTM_TV_PHASE_COPY,
+  YTM_TV_OAUTH_CAPABILITIES,
+  YTM_TV_OAUTH_LIMITATIONS,
+  YT_TV_DEVICE_CODE_URL,
+  YT_TV_TOKEN_URL,
+  YT_TV_REVOKE_URL,
+  YT_TV_ACTIVATE_BASE_URL,
+  YT_TV_ACCOUNT_MENU_URL,
+  getTvClientIdentity,
+  refreshAccessToken,
+  revokeToken,
+  fetchTvAccount,
+  readTvOAuthVault,
+  writeTvOAuthVault,
+  removeTvOAuthVault,
+  sanitizeOAuthSecretText
+};

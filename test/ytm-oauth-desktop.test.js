@@ -710,7 +710,7 @@ test('Security invariants: CSP hash, EMBEDDED_GOOGLE_LOGIN_FORBIDDEN, zero spoof
   ]) {
     assert.equal(mainSrc.includes(removed), false, `Removed symbol still in main.js: ${removed}`);
   }
-  assert.ok(mainSrc.includes('new YtmOAuthDesktop'));
+  assert.ok(mainSrc.includes('new YtmTvDeviceAuth'));
   assert.ok(mainSrc.includes('fetchChannelIdentity'));
   assert.ok(mainSrc.includes('fetchYouTubeLibrary'));
   assert.ok(mainSrc.includes('MASTER_KEY_RECOVERY_REQUIRED'));

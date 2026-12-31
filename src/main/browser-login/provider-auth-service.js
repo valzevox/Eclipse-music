@@ -825,14 +825,14 @@ class ProviderAuthService {
 
   _validateCapturePayload(provider, rawCapture) {
     if (!rawCapture || typeof rawCapture !== 'object') return null;
-    if (provider === 'youtube' && rawCapture.authMode === 'google_oauth_desktop') {
+    if (provider === 'youtube' && (rawCapture.authMode === 'google_oauth_desktop' || rawCapture.authMode === 'yt_tv_device_oauth')) {
       const tokens = rawCapture.tokens;
       if (!tokens || typeof tokens !== 'object' || typeof tokens.accessToken !== 'string' || !tokens.accessToken.trim()) {
         return null;
       }
       return {
         provider: 'youtube',
-        authMode: 'google_oauth_desktop',
+        authMode: rawCapture.authMode,
         tokens: {
           accessToken: tokens.accessToken.trim(),
           refreshToken: typeof tokens.refreshToken === 'string' && tokens.refreshToken.trim() ? tokens.refreshToken.trim() : null,

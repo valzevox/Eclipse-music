@@ -51,6 +51,7 @@
   });
 
   const YTM_PHASE_MESSAGES = Object.freeze({
+    requesting_code: 'Requesting code...',
     opening_browser: 'Opening browser...',
     waiting_for_authorization: 'Waiting for Google authorization...',
     callback_received: 'Authorization received...',
@@ -132,6 +133,7 @@
       storageWarning: '',
       ytmPhase: '',
       authMode: '',
+      userCode: '',
       limitations: [],
       busy: false
     };
@@ -631,7 +633,9 @@
 
   function renderYoutubeCapabilitiesNote(pd, m) {
     const hasLimitations = Array.isArray(m.limitations) && m.limitations.length > 0;
-    const shouldShow = m.authMode === 'google_oauth_desktop' || hasLimitations;
+    const isTvOAuth = m.authMode === 'yt_tv_device_oauth';
+    const isDesktopOAuth = m.authMode === 'google_oauth_desktop';
+    const shouldShow = isTvOAuth || isDesktopOAuth || hasLimitations;
     let note = getEl('ic-ytm-capabilities-note');
     if (!shouldShow) {
       if (note) {
@@ -654,12 +658,16 @@
 
     const supportedLine = document.createElement('div');
     supportedLine.className = 'ic-footnote';
-    supportedLine.textContent = YTM_OAUTH_SUPPORTED_SUMMARY;
+    supportedLine.textContent = isTvOAuth
+      ? 'Supported via YouTube TV OAuth: Account identity, Home, Liked songs, Playlists.'
+      : YTM_OAUTH_SUPPORTED_SUMMARY;
     note.appendChild(supportedLine);
 
     const unavailableLine = document.createElement('div');
     unavailableLine.className = 'ic-footnote';
-    unavailableLine.textContent = YTM_OAUTH_UNAVAILABLE_FALLBACK;
+    unavailableLine.textContent = isTvOAuth
+      ? 'Unavailable without browser cookies: Full WEB_REMIX cookies, Saved albums parity, Lyrics, Uploads.'
+      : YTM_OAUTH_UNAVAILABLE_FALLBACK;
     note.appendChild(unavailableLine);
 
     if (hasLimitations) {
@@ -825,9 +833,14 @@
       if (typeof payload.authMode === 'string') {
         hasYtmAuthMode = true;
         m.authMode = payload.authMode.trim().toLowerCase();
-        if (m.authMode !== 'google_oauth_desktop' && !Array.isArray(payload.limitations)) {
+        if (m.authMode !== 'google_oauth_desktop' && m.authMode !== 'yt_tv_device_oauth' && !Array.isArray(payload.limitations)) {
           m.limitations = [];
         }
+      }
+      if (typeof payload.userCode === 'string' && payload.userCode.trim()) {
+        m.userCode = payload.userCode.trim().slice(0, 32);
+      } else if (payload.userCode === null || payload.connected === true) {
+        m.userCode = '';
       } else if (payload.authMode === null) {
         hasYtmAuthMode = true;
         m.authMode = '';
@@ -1021,7 +1034,9 @@
         m.ytmPhase = (rawYtmPhase && ytmPhaseMsg) ? rawYtmPhase : '';
       }
       if (provider === 'youtube' && ytmPhaseMsg) {
-        m.message = ytmPhaseMsg;
+        m.message = (rawYtmPhase === 'waiting_for_authorization' && m.userCode)
+          ? `Enter code ${m.userCode} at youtube.com/activate`
+          : ytmPhaseMsg;
       } else if (normalized === STATES.OPENING) {
         m.message = rawMessage || `Opening ${meta.name} sign-in...`;
       } else if (normalized === STATES.WAITING_FOR_USER) {
