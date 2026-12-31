@@ -207,9 +207,15 @@ test('fetchTvAccount uses youtubei.js ClientType.TV signIn + account.getInfo() a
             getInfoArgs = args;
             return {
               contents: {
-                account_name: { text: 'TV User' },
-                channel_handle: { text: '@tvuser' },
-                account_photo: [{ url: 'http://insecure.example/a.jpg' }, { url: 'https://yt3.ggpht.com/avatar.jpg' }]
+                header: { title: { text: 'Accounts' } },
+                contents: [
+                  {
+                    account_name: { text: 'TV User' },
+                    channel_handle: { text: '@tvuser' },
+                    is_selected: true,
+                    account_photo: [{ url: 'http://insecure.example/a.jpg' }, { url: 'https://yt3.ggpht.com/avatar.jpg' }]
+                  }
+                ]
               }
             };
           }
@@ -331,9 +337,13 @@ test('fetchTvAccount + refreshAccessToken + vault restart restore roundtrip', as
       account: {
         getInfo: async () => ({
           contents: {
-            account_name: 'Restored User',
-            channel_handle: '@restored',
-            account_photo: [{ url: 'https://yt3.ggpht.com/restored.jpg' }]
+            header: { title: { text: 'Accounts' } },
+            contents: [{
+              account_name: 'Restored User',
+              channel_handle: '@restored',
+              is_selected: true,
+              account_photo: [{ url: 'https://yt3.ggpht.com/restored.jpg' }]
+            }]
           }
         })
       }
@@ -429,4 +439,214 @@ test('Security invariants: CSP SHA-256 matches companion inline script and zero 
   assert.equal(/\.apps\.googleusercontent\.com/.test(tvSrc), false);
   assert.ok(OAUTH_IPC_CHANNELS.COPY_CODE);
   assert.ok(OAUTH_IPC_CHANNELS.OPEN_ACTIVATE);
+});
+
+test('extractTvAccountFromInfo handles AccountItemSection, selection, header exclusion, and ambiguous/empty errors', () => {
+  const { extractTvAccountFromInfo } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  // 1. Selected item among multiple + CompactLink ignored + header.title ignored
+  const multi = extractTvAccountFromInfo({
+    contents: {
+      header: { title: { text: 'Accounts' } },
+      contents: [
+        { title: { text: 'Add account' } }, // CompactLink (no account_name)
+        { account_name: { text: 'First User' }, channel_handle: { text: '@first' }, is_selected: false, account_photo: [] },
+        { account_name: { text: 'Second User' }, channel_handle: { text: '@second' }, is_selected: true, account_photo: [{ url: 'https://yt3.ggpht.com/second.jpg' }] }
+      ]
+    }
+  });
+  assert.equal(multi.displayName, 'Second User');
+  assert.equal(multi.handle, '@second');
+  assert.equal(multi.avatarUrl, 'https://yt3.ggpht.com/second.jpg');
+
+  // 2. Single non-selected item allowed, missing avatar/handle handled
+  const single = extractTvAccountFromInfo({
+    contents: {
+      header: { title: { text: 'Accounts' } },
+      contents: [
+        { account_name: { toString: () => 'Solo User' }, is_selected: false, account_photo: [{ url: 'http://insecure.example/x.jpg' }] }
+      ]
+    }
+  });
+  assert.equal(single.displayName, 'Solo User');
+  assert.equal(single.handle, null);
+  assert.equal(single.avatarUrl, null);
+  assert.ok(single.id.startsWith('yt_tv_'));
+
+  // 3. Empty section -> ACCOUNT_PROFILE_UNAVAILABLE
+  assert.throws(
+    () => extractTvAccountFromInfo({ contents: { header: { title: { text: 'Accounts' } }, contents: [] } }),
+    (err) => err && err.code === 'ACCOUNT_PROFILE_UNAVAILABLE'
+  );
+
+  // 4. Ambiguous multi-account without is_selected -> ACCOUNT_PROFILE_UNAVAILABLE
+  assert.throws(
+    () => extractTvAccountFromInfo({
+      contents: {
+        header: { title: { text: 'Accounts' } },
+        contents: [
+          { account_name: { text: 'A' }, is_selected: false },
+          { account_name: { text: 'B' }, is_selected: false }
+        ]
+      }
+    }),
+    (err) => err && err.code === 'ACCOUNT_PROFILE_UNAVAILABLE'
+  );
+});
+
+test('YtmTvSessionManager lifecycle: signIn, update-credentials atomic persist, network/401 handling, auth-error, disconnect', async () => {
+  const { EventEmitter } = require('events');
+  const { YtmTvSessionManager } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-tv-mgr-'));
+  const vaultPath = path.join(tmpDir, 'ytm-tv-oauth.enc');
+  const mockSafeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s) => Buffer.from(`enc:${s}`, 'utf8'),
+    decryptString: (b) => b.toString('utf8').replace(/^enc:/, '')
+  };
+
+  let sessionEmitter = null;
+  let signedInCreds = null;
+  let getInfoMode = 'ok';
+  let revokedTokens = [];
+
+  const createMockInnertube = async () => {
+    sessionEmitter = new EventEmitter();
+    sessionEmitter.signIn = async (creds) => {
+      signedInCreds = creds;
+    };
+    return {
+      session: sessionEmitter,
+      account: {
+        getInfo: async () => {
+          if (getInfoMode === '401') {
+            const err = new Error('Request failed with status code 401');
+            err.response = { status: 401 };
+            throw err;
+          }
+          if (getInfoMode === 'network') {
+            throw new Error('fetch failed: ECONNRESET');
+          }
+          return {
+            contents: {
+              header: { title: { text: 'Accounts' } },
+              contents: [{ account_name: { text: 'TV Session User' }, channel_handle: { text: '@tvsession' }, is_selected: true }]
+            }
+          };
+        }
+      }
+    };
+  };
+
+  const mgr = new YtmTvSessionManager({
+    filePath: vaultPath,
+    safeStorage: mockSafeStorage,
+    createInnertube: createMockInnertube,
+    revokeToken: async (tok) => { revokedTokens.push(tok); return { revoked: true }; }
+  });
+
+  // 1. Initialize & persist
+  const initRes = await mgr.initializeWithCredentials({
+    accessToken: 'tv-access-1',
+    refreshToken: 'tv-refresh-1',
+    expiresAt: Date.now() + 3600_000
+  });
+  assert.equal(initRes.account.displayName, 'TV Session User');
+  assert.equal(fs.existsSync(vaultPath), true);
+
+  // 2. update-credentials persists atomically and preserves account
+  await sessionEmitter.emit('update-credentials', {
+    credentials: {
+      access_token: 'tv-access-refreshed-2',
+      refresh_token: 'tv-refresh-1',
+      expiry_date: new Date(Date.now() + 7200_000).toISOString()
+    }
+  });
+  const vaultAfterUpdate = readTvOAuthVault({ filePath: vaultPath, safeStorage: mockSafeStorage });
+  assert.equal(vaultAfterUpdate.status, 'OK');
+  assert.equal(vaultAfterUpdate.data.accessToken, 'tv-access-refreshed-2');
+  assert.equal(vaultAfterUpdate.data.account.displayName, 'TV Session User');
+
+  // 3. Restart restore
+  const mgr2 = new YtmTvSessionManager({
+    filePath: vaultPath,
+    safeStorage: mockSafeStorage,
+    createInnertube: createMockInnertube,
+    revokeToken: async (tok) => { revokedTokens.push(tok); return { revoked: true }; }
+  });
+  const restored = await mgr2.restoreAndVerifySession();
+  assert.equal(restored.connected, true);
+  assert.equal(restored.status, 'READY_CONNECTED');
+  assert.equal(signedInCreds.access_token, 'tv-access-refreshed-2');
+
+  // 4. Network error preserves stored credentials and returns TRANSIENT_ERROR
+  getInfoMode = 'network';
+  mgr2.dispose();
+  const transient = await mgr2.restoreAndVerifySession();
+  assert.equal(transient.connected, false);
+  assert.equal(transient.status, 'TRANSIENT_ERROR');
+  assert.equal(fs.existsSync(vaultPath), true);
+
+  // 5. 401 -> EXPIRED
+  getInfoMode = '401';
+  const expired = await mgr2.restoreAndVerifySession();
+  assert.equal(expired.connected, false);
+  assert.equal(expired.status, 'EXPIRED');
+
+  // 6. disconnect revokes and removes vault
+  getInfoMode = 'ok';
+  await mgr2.restoreAndVerifySession();
+  await mgr2.disconnect();
+  assert.equal(fs.existsSync(vaultPath), false);
+  assert.ok(revokedTokens.length >= 1);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('fetchTvLibrary fetches liked tracks + playlists with getContinuation() and handles partial failures', async () => {
+  const { fetchTvLibrary } = require('../src/main/browser-login/ytm-tv-device-auth');
+
+  const mockYt = {
+    getPlaylist: async (id) => {
+      if (id === 'LL') {
+        return {
+          items: [{ id: 'vid-1', title: { text: 'Liked Song 1' }, author: { name: 'Artist 1' }, duration: { seconds: 180 } }],
+          has_continuation: true,
+          getContinuation: async () => ({
+            items: [{ id: 'vid-2', title: { text: 'Liked Song 2' }, author: { name: 'Artist 2' }, duration: { seconds: 200 } }],
+            has_continuation: false
+          })
+        };
+      }
+      return {
+        items: [{ id: 'vid-3', title: { text: 'Playlist Song 1' }, author: { name: 'Artist 3' } }],
+        has_continuation: false
+      };
+    },
+    getPlaylists: async () => ({
+      playlists: [{ id: 'PL123', title: { text: 'My TV Playlist' }, video_count: 1 }]
+    })
+  };
+
+  const res = await fetchTvLibrary({ getSession: async () => mockYt }, { includePlaylistTracks: true });
+  assert.equal(res.success, true);
+  assert.equal(res.authMode, 'yt_tv_device_oauth');
+  assert.equal(res.likedTracks.length, 2);
+  assert.equal(res.playlists.length, 1);
+  assert.equal(res.playlists[0].tracks.length, 1);
+  assert.deepEqual(res.albums, []);
+  assert.equal(res.partial, false);
+
+  // Partial failure: playlists throws, likes succeeds
+  const partialRes = await fetchTvLibrary({
+    getSession: async () => ({
+      getPlaylist: mockYt.getPlaylist,
+      getPlaylists: async () => { throw new Error('Playlists endpoint 503'); }
+    })
+  });
+  assert.equal(partialRes.success, true);
+  assert.equal(partialRes.partial, true);
+  assert.equal(partialRes.likedTracks.length, 2);
+  assert.equal(partialRes.warnings.length, 1);
 });
