@@ -8,19 +8,8 @@ const { pathToFileURL } = url;
 const { spawn, execFile, execSync, execFileSync } = require('child_process');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const {
-  createCodeVerifier,
-  createCodeChallenge,
-  createOAuthState,
-  createAuthorizationUrl,
-  exchangeAuthorizationCode,
-  refreshAccessToken,
-  executeGoogleLogout
-} = require('./google-oauth');
-const { fetchYouTubeLibrary } = require('./youtube-data');
+const { executeGoogleLogout } = require('./google-oauth');
 const { LibraryDatabase } = require('./db/library-database');
-const googleOAuthCfg = require('./google-oauth');
-const GOOGLE_CLIENT_ID = String(googleOAuthCfg.GOOGLE_CLIENT_ID || process.env.ECLIPSE_GOOGLE_CLIENT_ID || '').trim();
 const RFACC_KEY = crypto.createHash('sha256').update('riff-account-key-v1').digest();
 
 function encryptAccount(dataObj) {
@@ -48,21 +37,11 @@ function decryptAccount(buffer) {
 }
 const { LIBRARY_DIR, DATA_DIR, resolveBinary, tutorialDone, markTutorialDone, readStartupConfig, writeStartupConfig } = require('../shared/platform');
 const { getTempCookieManager } = require('../shared/temp-cookie-manager');
-const { BrowserLoginService } = require('./browser-login/browser-login-service');
-const { createBrowserExtensionManager } = require('./browser-login/browser-extension-manager');
-const { BrowserLoginTarget, DEFAULT_TRUSTED_CHROME_EXTENSION_ID } = require('./browser-login/browser-login-targets');
-const { IntegrationConfig } = require('./browser-login/integration-config');
-const { ExternalSessionService } = require('./browser-login/external-session-service');
-const { SoundCloudAuthService } = require('./external-session/soundcloud-auth-service');
-const {
-  getGoogleAuthUserAgent,
-  isGoogleAuthUrl,
-  installGoogleAuthSessionHooks,
-  attachGoogleAuthCompatibility,
-  buildExternalCdpCompatCommands,
-  buildCdpBrowserLaunchArgs,
-  createCdpSessionCleanup
-} = require('./google-auth-compat');
+const { ExternalSessionService, sanitizeExternalSessionStatus } = require('./browser-login/external-session-service');
+const { SoundCloudSessionService } = require('./external-session/soundcloud-session-service');
+const { ProviderAuthService } = require('./browser-login/provider-auth-service');
+const { SessionLoginWindow } = require('./browser-login/session-login-window');
+const { BrowserCookieRecord, buildCookieHeader, extractSapisidCredential } = require('./browser-login/browser-cookie-record');
 const mainTempCookieMgr = getTempCookieManager(DATA_DIR);
 try {
   mainTempCookieMgr.sweepStaleCookieJars();
@@ -1763,11 +1742,18 @@ ipcMain.on('window-minimize', () => {
         ]);
         return stemShutdownPromise;
       }
-      let soundCloudAuthService = null;
+      let externalSessionService = null;
+      let soundCloudSessionService = null;
+      let providerAuthService = null;
       app.on('will-quit', (event) => {
         try {
-          if (soundCloudAuthService && typeof soundCloudAuthService.dispose === 'function') {
-            soundCloudAuthService.dispose();
+          if (providerAuthService && typeof providerAuthService.dispose === 'function') {
+            providerAuthService.dispose();
+          }
+        } catch (_) {}
+        try {
+          if (soundCloudSessionService && typeof soundCloudSessionService.dispose === 'function') {
+            soundCloudSessionService.dispose();
           }
         } catch (_) {}
         try {
@@ -1914,7 +1900,6 @@ ipcMain.on('window-minimize', () => {
 
       const YT_LOGOUT_FLAG = path.join(DATA_DIR, '.yt-logged-out');
       const GOOGLE_OAUTH_FILE = path.join(DATA_DIR, 'google-oauth.enc');
-      let youtubeCookieImportPromise = null;
 
       function readGoogleOAuthData() {
         if (!fs.existsSync(GOOGLE_OAUTH_FILE)) return null;
@@ -1922,167 +1907,25 @@ ipcMain.on('window-minimize', () => {
         return JSON.parse(safeStorage.decryptString(fs.readFileSync(GOOGLE_OAUTH_FILE)));
       }
 
-      function writeGoogleOAuthData(data) {
-        if (!safeStorage.isEncryptionAvailable()) {
-          throw new Error('Secure storage is unavailable on this system');
-        }
-        fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-        const tmpPath = `${GOOGLE_OAUTH_FILE}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-        try {
-          fs.writeFileSync(tmpPath, safeStorage.encryptString(JSON.stringify(data)), { mode: 0o600 });
-          fs.renameSync(tmpPath, GOOGLE_OAUTH_FILE);
-        } finally {
-          try {
-            if (fs.existsSync(tmpPath)) {
-              fs.unlinkSync(tmpPath);
-            }
-          } catch (_) {}
-        }
-      }
-
-      async function getGoogleAccessToken() {
-        const auth = readGoogleOAuthData();
-        if (!auth || !auth.refreshToken) {
-          throw new Error('Sign in to Google before importing your YouTube library');
-        }
-        if (auth.accessToken && auth.expiresAt > Date.now() + 60000) {
-          return auth.accessToken;
-        }
-        const refreshed = await refreshAccessToken(auth.refreshToken);
-        auth.accessToken = refreshed.access_token;
-        auth.expiresAt = Date.now() + (Number(refreshed.expires_in) || 3600) * 1000;
-        if (refreshed.refresh_token) auth.refreshToken = refreshed.refresh_token;
-        writeGoogleOAuthData(auth);
-        return auth.accessToken;
-      }
-
-      async function startGoogleOAuthLogin() {
-        if (!safeStorage.isEncryptionAvailable()) {
-          throw new Error('Secure storage is unavailable on this system');
-        }
-        const codeVerifier = createCodeVerifier();
-        const state = createOAuthState();
-        const server = http.createServer();
-        await new Promise((resolve, reject) => {
-          server.once('error', reject);
-          server.listen(0, '127.0.0.1', resolve);
-        });
-        const address = server.address();
-        const redirectUri = `http://127.0.0.1:${address.port}`;
-        const authUrl = createAuthorizationUrl({
-          redirectUri,
-          state,
-          codeChallenge: createCodeChallenge(codeVerifier)
-        });
-        let cancelCallback;
-        try {
-          const callback = new Promise((resolve, reject) => {
-            let settled = false;
-            const timeout = setTimeout(() => {
-              finish(new Error('Google sign-in timed out. Complete the authorization in your browser and try again.'));
-            }, 180000);
-            const finish = (error, value) => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timeout);
-              server.removeListener('request', onRequest);
-              if (error) reject(error);
-              else resolve(value);
-            };
-            cancelCallback = () => finish(new Error('Google sign-in could not be completed'));
-            const onRequest = (req, res) => {
-              const isLoopback = req.socket.remoteAddress === '127.0.0.1' ||
-                req.socket.remoteAddress === '::ffff:127.0.0.1';
-              if (!isLoopback) {
-                res.writeHead(403);
-                res.end();
-                return;
-              }
-              const requestUrl = new URL(req.url || '/', redirectUri);
-              if (req.method !== 'GET' || requestUrl.pathname !== '/') {
-                res.writeHead(404);
-                res.end();
-                return;
-              }
-              const returnedState = requestUrl.searchParams.get('state') || '';
-              const expected = Buffer.from(state);
-              const actual = Buffer.from(returnedState);
-              if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
-                res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-                res.end('Authorization could not be verified. Return to Eclipse and try again.');
-                finish(new Error('Google authorization state did not match'));
-                return;
-              }
-              const providerError = requestUrl.searchParams.get('error');
-              if (providerError) {
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-                res.end('<!doctype html><title>Eclipse</title><p>Google sign-in was cancelled. You can close this tab and return to Eclipse.</p>');
-                finish(new Error(providerError === 'access_denied'
-                  ? 'Google sign-in was cancelled'
-                  : `Google authorization failed: ${providerError}`));
-                return;
-              }
-              const code = requestUrl.searchParams.get('code');
-              if (!code) {
-                res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-                res.end('Google did not return an authorization code. Return to Eclipse and try again.');
-                finish(new Error('Google did not return an authorization code'));
-                return;
-              }
-              res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-              res.end('<!doctype html><title>Eclipse</title><p>Google account connected. You can close this tab and return to Eclipse.</p>');
-              finish(null, { code });
-            };
-            server.on('request', onRequest);
-          });
-          await shell.openExternal(authUrl);
-          const result = await callback;
-          const tokens = await exchangeAuthorizationCode({
-            code: result.code,
-            redirectUri,
-            codeVerifier
-          });
-          if (!tokens.refresh_token) {
-            throw new Error('Google did not provide a refresh token. Revoke Eclipse access in your Google account and try again.');
-          }
-          writeGoogleOAuthData({
-            accessToken: tokens.access_token,
-            refreshToken: tokens.refresh_token,
-            expiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
-            scope: tokens.scope || ''
-          });
-        } finally {
-          if (cancelCallback) cancelCallback();
-          if (server.listening) {
-            await new Promise(resolve => server.close(resolve));
-          }
-        }
-      }
-
-      let capturedGoogleCookieHeader = '';
-
-      function getSapisidFromCookieStr(str) {
-        if (!str) return '';
-        const m = String(str).match(/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=([^;]+)/);
-        return m ? m[1].trim() : '';
-      }
-
-      function extractCandidateYtCookie(cookies) {
-        if (!Array.isArray(cookies)) return null;
-        const { BrowserCookieRecord, buildCookieHeader, extractSapisidCredential } = require('./browser-login/browser-cookie-record');
+      function buildStrictYouTubeCookieHeader(cookies) {
+        if (!Array.isArray(cookies) || cookies.length === 0) return null;
         const records = [];
         for (const c of cookies) {
-          if (!c || !c.name || typeof c.value !== 'string' || !c.domain) continue;
+          if (!c || typeof c !== 'object') continue;
+          const domain = typeof c.domain === 'string' ? c.domain.trim().toLowerCase() : '';
+          // Strictly accept youtube.com / .youtube.com only; never .google.com.
+          if (domain !== 'youtube.com' && domain !== '.youtube.com') continue;
+          if (typeof c.name !== 'string' || !c.name.trim() || typeof c.value !== 'string') continue;
           try {
             records.push(new BrowserCookieRecord({
               name: c.name,
               value: c.value,
-              domain: c.domain,
+              domain,
               path: c.path || '/',
-              secure: c.secure !== false,
-              httpOnly: !!c.httpOnly,
+              secure: c.secure === true,
+              httpOnly: Boolean(c.httpOnly),
               expiry: c.expirationDate || c.expires || null,
-              hostOnly: !!c.hostOnly
+              hostOnly: Boolean(c.hostOnly)
             }));
           } catch (_) {}
         }
@@ -2091,61 +1934,57 @@ ipcMain.on('window-minimize', () => {
         if (!cred) return null;
         const cookieHeader = buildCookieHeader(records, targetHost, '/');
         if (!cookieHeader || !cookieHeader.includes(`${cred.name}=${cred.value}`)) return null;
-        return {
-          candidateName: cred.name,
-          candidateValue: cred.value,
-          sapisidCredential: cred,
-          cookieHeader
-        };
+        return cookieHeader;
       }
 
-      let lastYtAuthError = null;
-      // Retrying these can't succeed (cookies are fine, local storage/server is broken): close the login window and show the error.
-      const FATAL_YT_AUTH_CODES = new Set(['PERSISTENCE_FAILED', 'SECURE_STORAGE_UNAVAILABLE', 'MASTER_KEY_RECOVERY_REQUIRED', 'SERVER_UNAVAILABLE']);
-      async function verifyAndPersistYtSession(cookieStr, sessionObj) {
-        lastYtAuthError = null;
-        if (!cookieStr || typeof cookieStr !== 'string') return false;
+      async function verifyAndPersistYtSession(cookieHeader) {
+        if (!cookieHeader || typeof cookieHeader !== 'string' || !cookieHeader.trim()) {
+          const err = new Error('Missing YouTube Music session cookie');
+          err.code = 'MISSING_COOKIE';
+          throw err;
+        }
         if (!serverPort) {
-          console.warn('[auth] Cannot verify session: backend serverPort not available');
-          lastYtAuthError = { code: 'SERVER_UNAVAILABLE', error: 'Backend serverPort not available' };
-          return false;
+          const err = new Error('YouTube Music backend service is unavailable');
+          err.code = 'SERVER_UNAVAILABLE';
+          throw err;
         }
-        try {
-          const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/intercept-cookie`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cookie: cookieStr }),
-            signal: AbortSignal.timeout(15000)
-          });
-          const body = await res.json().catch(() => null);
-          if (!res.ok) {
-            console.warn(`[auth] intercept-cookie returned HTTP ${res.status}`);
-            if (res.status === 409 && body && body.pendingToken && Array.isArray(body.candidates)) {
-              lastYtAuthError = {
-                code: body.code || 'AMBIGUOUS_ACCOUNT_SELECTION',
-                needsAccountSelection: true,
-                pendingToken: body.pendingToken,
-                candidates: body.candidates,
-                error: body.error || 'Multiple YouTube channels found'
-              };
-            } else {
-              lastYtAuthError = { code: body?.code || `HTTP_${res.status}`, error: body?.error || `HTTP ${res.status}` };
-            }
-            return false;
+        const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/intercept-cookie`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cookie: cookieHeader }),
+          signal: AbortSignal.timeout(15000)
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          if (res.status === 409 && body && body.pendingToken && Array.isArray(body.candidates)) {
+            return {
+              success: false,
+              account: null,
+              pendingToken: body.pendingToken,
+              pendingCandidates: body.candidates,
+              candidates: body.candidates,
+              persisted: false
+            };
           }
-          if (!body || !body.success || !body.account) {
-            console.warn('[auth] intercept-cookie returned unauthenticated profile:', body && body.error);
-            lastYtAuthError = { code: body?.code || 'UNAUTHENTICATED', error: body?.error || 'Unauthenticated profile' };
-            return false;
-          }
-          capturedGoogleCookieHeader = cookieStr;
-          try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
-          return true;
-        } catch (err) {
-          console.warn('[auth] verifyAndPersistYtSession network/timeout error:', err && err.message);
-          lastYtAuthError = { code: err?.code || 'NETWORK_ERROR', error: err?.message || 'Network error' };
-          return false;
+          const err = new Error((body && body.error) || `HTTP ${res.status}`);
+          err.code = (body && body.code) || (res.status === 401 || res.status === 403 ? 'EXPIRED' : `HTTP_${res.status}`);
+          err.httpStatus = res.status;
+          throw err;
         }
+        if (!body || !body.success || !body.account) {
+          const err = new Error((body && body.error) || 'Unauthenticated YouTube Music profile');
+          err.code = (body && body.code) || 'UNAUTHENTICATED';
+          throw err;
+        }
+        try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
+        return {
+          success: true,
+          account: sanitizeYouTubeAccountSnapshot(body.account),
+          pendingToken: null,
+          pendingCandidates: [],
+          candidates: [],
+          persisted: true
+        };
       }
 
       function isValidMainWindowIpcSender(event) {
@@ -2158,605 +1997,552 @@ ipcMain.on('window-minimize', () => {
         return true;
       }
 
-      ipcMain.handle('google-import-cookie-text', async (event, cookieText) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        try {
-          if (!cookieText || typeof cookieText !== 'string' || !cookieText.trim()) {
-            return { success: false, error: 'Cookie content is empty' };
-          }
-          const raw = cookieText.trim();
-          const parsedCookies = [];
-          const netscapeLines = ['# Netscape HTTP Cookie File', '# Created by Eclipse', ''];
-          let candidateFound = false;
-
-          let parsedJson = null;
-          if (raw.startsWith('[') || raw.startsWith('{')) {
-            try {
-              const data = JSON.parse(raw);
-              parsedJson = Array.isArray(data) ? data : (Array.isArray(data.cookies) ? data.cookies : null);
-            } catch (_) {}
-          }
-
-          if (parsedJson && Array.isArray(parsedJson)) {
-            for (const item of parsedJson) {
-              if (!item || typeof item !== 'object') continue;
-              const name = String(item.name || '').trim();
-              const val = String(item.value != null ? item.value : '').trim();
-              if (!name || !val) continue;
-              if (name === 'SAPISID' || name === '__Secure-3PAPISID') candidateFound = true;
-
-              let domain = String(item.domain || '.youtube.com').trim();
-              if (!domain.startsWith('.') && !domain.includes('localhost') && domain.includes('.')) {
-                domain = '.' + domain;
-              }
-              const cookiePath = String(item.path || '/');
-              const host = domain.replace(/^\./, '');
-              const secure = item.secure !== false;
-              const httpOnly = item.httpOnly === true;
-              const expiration = Number(item.expirationDate || item.expires || 0);
-
-              const details = {
-                url: `https://${host}${cookiePath.startsWith('/') ? cookiePath : '/'}`,
-                name,
-                value: val,
-                domain,
-                path: cookiePath.startsWith('/') ? cookiePath : '/',
-                secure,
-                httpOnly
-              };
-              if (Number.isFinite(expiration) && expiration > 0) details.expirationDate = Math.floor(expiration);
-              parsedCookies.push(details);
-              netscapeLines.push(`${httpOnly ? '#HttpOnly_' : ''}${domain}\tTRUE\t${details.path}\t${secure ? 'TRUE' : 'FALSE'}\t${details.expirationDate || 2147483647}\t${name}\t${val}`);
-            }
-          } else if (raw.includes('\t') && (raw.includes('youtube.com') || raw.includes('google.com') || raw.includes('#HttpOnly'))) {
-            const rows = raw.split(/\r?\n/);
-            for (const row of rows) {
-              const line = row.startsWith('#HttpOnly_') ? row.slice(10) : row;
-              if (!line || line.startsWith('#')) continue;
-              const fields = line.split('\t');
-              if (fields.length < 7) continue;
-              const [domain, , cookiePath, secure, expires, name, ...valueParts] = fields;
-              if (!domain || !name || valueParts.length === 0) continue;
-              const val = valueParts.join('\t');
-              if (name === 'SAPISID' || name === '__Secure-3PAPISID') candidateFound = true;
-              const host = domain.replace(/^\./, '');
-              const details = {
-                url: `https://${host}${cookiePath.startsWith('/') ? cookiePath : '/'}`,
-                name,
-                value: val,
-                domain,
-                path: cookiePath || '/',
-                secure: secure.toUpperCase() === 'TRUE',
-                httpOnly: row.startsWith('#HttpOnly_')
-              };
-              const expiration = Number(expires);
-              if (Number.isFinite(expiration) && expiration > 0) details.expirationDate = expiration;
-              parsedCookies.push(details);
-              netscapeLines.push(`${details.httpOnly ? '#HttpOnly_' : ''}${domain}\tTRUE\t${details.path}\t${details.secure ? 'TRUE' : 'FALSE'}\t${details.expirationDate || 2147483647}\t${name}\t${val}`);
-            }
-          } else {
-            const pairs = raw.split(';');
-            const now = Math.floor(Date.now() / 1000) + 31536000;
-            for (const pair of pairs) {
-              const eq = pair.indexOf('=');
-              if (eq <= 0) continue;
-              const name = pair.slice(0, eq).trim();
-              const val = pair.slice(eq + 1).trim();
-              if (!name || !val) continue;
-              if (name === 'SAPISID' || name === '__Secure-3PAPISID') candidateFound = true;
-              for (const domain of ['.youtube.com', '.google.com']) {
-                parsedCookies.push({
-                  url: `https://${domain.replace(/^\./, '')}/`,
-                  name,
-                  value: val,
-                  domain,
-                  path: '/',
-                  secure: true,
-                  expirationDate: now
-                });
-                netscapeLines.push(`${domain}\tTRUE\t/\tTRUE\t${now}\t${name}\t${val}`);
-              }
-            }
-          }
-
-          if (!candidateFound) {
-            return { success: false, error: 'Could not find SAPISID or __Secure-3PAPISID in the provided cookie. Make sure you copied cookies from YouTube or YouTube Music while logged in.' };
-          }
-
-          const cookieHeaderStr = parsedCookies
-            .filter(c => c.name && c.value && c.domain && (c.domain.includes('youtube.com') || c.domain.includes('google.com')))
-            .map(c => `${c.name}=${c.value}`)
-            .join('; ');
-
-          if (!serverPort) {
-            return { success: false, error: 'Cannot authenticate: YouTube Music backend service is not running or available' };
-          }
-
-          const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/intercept-cookie`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cookie: cookieHeaderStr }),
-            signal: AbortSignal.timeout(15000)
-          }).catch((fetchErr) => {
-            console.warn('[auth] intercept-cookie network failure:', fetchErr?.message || fetchErr);
-            return null;
-          });
-
-          if (!res || !res.ok) {
-            return { success: false, error: 'YouTube Music authentication server rejected the imported cookies or timed out' };
-          }
-          const body = await res.json().catch(() => null);
-          if (!body || !body.success || !body.account) {
-            return { success: false, error: (body && body.error) || 'Failed to authenticate YouTube Music profile with imported cookies' };
-          }
-
-          const googleSession = session.fromPartition('persist:eclipse-google');
-          await googleSession.clearStorageData({ storages: ['cookies'] });
-
-          for (const details of parsedCookies) {
-            const setDetails = { ...details };
-            if (setDetails.name.startsWith('__Host-')) delete setDetails.domain;
-            await googleSession.cookies.set(setDetails).catch(() => {});
-          }
-
-          capturedGoogleCookieHeader = cookieHeaderStr;
-          fs.mkdirSync(DATA_DIR, { recursive: true });
-          // persistent YT_COOKIES_FILE eliminated
-          try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
-
-          return { success: true, loggedIn: true };
-        } catch (err) {
-          return { success: false, error: err && err.message ? err.message : 'Failed to import cookie' };
-        }
-      });
-
-      const browserLoginService = new BrowserLoginService({
-        ytmAuthUrl: `http://127.0.0.1:${serverPort || 38472}/api/ytm/intercept-cookie`,
-        isPackaged: app.isPackaged,
-        allowedExtensionIds: [DEFAULT_TRUSTED_CHROME_EXTENSION_ID]
-      });
-
-      ipcMain.handle('browser-login:get-profiles', async (event) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER', profiles: [] };
-        }
-        try {
-          return { success: true, profiles: await browserLoginService.getProfiles(BrowserLoginTarget.YOUTUBE) };
-        } catch (err) {
-          return { success: false, error: err.message, profiles: [] };
-        }
-      });
-
-      ipcMain.handle('browser-login:open-system-browser', async (event, target = BrowserLoginTarget.YOUTUBE) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        try {
-          const resolvedTarget = typeof target === 'string' && target.trim()
-            ? target.trim()
-            : BrowserLoginTarget.YOUTUBE;
-          const targetUrl = browserLoginService.getSystemBrowserTargetUrl(resolvedTarget);
-          await shell.openExternal(targetUrl);
-          return { success: true, url: targetUrl };
-        } catch (err) {
-          return { success: false, error: err && err.message ? err.message : 'Unsupported browser login target' };
-        }
-      });
-
-      ipcMain.handle('browser-login:start-pairing', async (event, opts) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        try {
-          const sender = event.sender;
-          const operationId = opts && typeof opts === 'object' && typeof opts.operationId === 'string' && opts.operationId.trim()
-            ? opts.operationId.trim()
-            : undefined;
-          browserLoginService.ytmAuthUrl = `http://127.0.0.1:${serverPort || 38472}/api/ytm/intercept-cookie`;
-          const sessionInfo = await browserLoginService.startPairingSession(
-            (authResult) => {
-              try {
-                try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
-                const resultPayload = {
-                  success: true,
-                  account: authResult.account,
-                  operationId: authResult.operationId || operationId || null
-                };
-                if (sender && !sender.isDestroyed()) {
-                  sender.send('browser-login:pairing-result', resultPayload);
-                } else {
-                  safeSend(mainWindow, 'browser-login:pairing-result', resultPayload);
-                }
-              } catch (_) {}
-            },
-            (err) => {
-              try {
-                const resultPayload = {
-                  success: false,
-                  error: err.message,
-                  reason: err.reason,
-                  details: err.details || null,
-                  operationId: operationId || null
-                };
-                if (sender && !sender.isDestroyed()) {
-                  sender.send('browser-login:pairing-result', resultPayload);
-                } else {
-                  safeSend(mainWindow, 'browser-login:pairing-result', resultPayload);
-                }
-              } catch (_) {}
-            },
-            operationId ? { operationId } : undefined
-          );
-          return { success: true, ...sessionInfo };
-        } catch (err) {
-          return { success: false, error: err.message };
-        }
-      });
-
-      ipcMain.handle('browser-login:cancel-pairing', async (event, opts) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        const operationId = typeof opts === 'string' && opts.trim()
-          ? opts.trim()
-          : (opts && typeof opts === 'object' && typeof opts.operationId === 'string' && opts.operationId.trim()
-            ? opts.operationId.trim()
-            : undefined);
-        browserLoginService.cancelPairingSession(operationId);
-        return { success: true };
-      });
-
-      ipcMain.handle('browser-login:confirm-candidate', async (event, payload) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        try {
-          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-            return { success: false, error: 'Invalid confirm-candidate payload' };
-          }
-          const pendingToken = typeof payload.pendingToken === 'string' ? payload.pendingToken.trim() : '';
-          const candidateIndex = payload.candidateIndex;
-          if (!pendingToken) {
-            return { success: false, error: 'Invalid pendingToken parameter' };
-          }
-          if (!Number.isInteger(candidateIndex) || candidateIndex < 0) {
-            return { success: false, error: 'Invalid candidateIndex parameter' };
-          }
-          const authUrl = `http://127.0.0.1:${serverPort || 38472}/api/ytm/confirm-candidate`;
-          const res = await fetch(authUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pendingToken, candidateIndex }),
-            signal: AbortSignal.timeout(15000)
-          });
-          const data = await res.json();
-          if (!res.ok || !data.success) {
-            return { success: false, error: data.error || ('HTTP ' + res.status) };
-          }
-          try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
-          return { success: true, account: data.account };
-        } catch (err) {
-          return { success: false, error: err && err.message ? err.message : 'Failed to confirm candidate' };
-        }
-      });
-
-      ipcMain.handle('browser-login:import-profile', async (event, payload) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload) || ('profilePath' in payload)) {
-          return { success: false, error: 'Invalid browser profile parameter; pass { profileId, operationId }' };
-        }
-        const profileId = typeof payload.profileId === 'string' ? payload.profileId.trim() : '';
-        if (!profileId) {
-          return { success: false, error: 'Invalid browser profileId parameter' };
-        }
-        const operationId = typeof payload.operationId === 'string' && payload.operationId.trim()
-          ? payload.operationId.trim()
-          : undefined;
-        try {
-          browserLoginService.ytmAuthUrl = `http://127.0.0.1:${serverPort || 38472}/api/ytm/intercept-cookie`;
-          const authResult = await browserLoginService.importFromProfileId(profileId, {
-            target: BrowserLoginTarget.YOUTUBE,
-            operationId
-          });
-          if (authResult && authResult.success && authResult.account) {
-            try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
-            return {
-              success: true,
-              account: authResult.account,
-              operationId: authResult.operationId || operationId || null
-            };
-          }
-          return {
-            success: false,
-            cancelled: Boolean(authResult && (authResult.cancelled || authResult.status === 'CANCELLED')),
-            error: (authResult && authResult.error) || 'Browser profile import did not complete',
-            reason: authResult && authResult.reason ? authResult.reason : undefined,
-            operationId: (authResult && authResult.operationId) || operationId || null
-          };
-        } catch (err) {
-          return {
-            success: false,
-            error: err && err.message ? err.message : 'Browser profile import failed',
-            reason: err && err.reason ? err.reason : undefined,
-            details: err && err.details ? err.details : null
-          };
-        }
-      });
-
-      function resolveExtensionZipPath() {
-        const candidates = [
-          path.join(process.resourcesPath || '', 'extension', 'eclipse-connect.zip'),
-          path.join(app.getAppPath(), 'dist', 'extension', 'eclipse-connect.zip'),
-          path.join(__dirname, '..', '..', 'dist', 'extension', 'eclipse-connect.zip')
-        ];
-        let zipPath = candidates.find(c => c && fs.existsSync(c));
-        if (!zipPath) {
-          try {
-            const { buildExtensionZip } = require('../../scripts/build-extension');
-            zipPath = buildExtensionZip();
-          } catch (_) {}
-        }
-        return zipPath || null;
+      function sanitizeSoundCloudErrorMessage(err) {
+        const raw = err && err.message ? String(err.message) : 'SoundCloud request failed';
+        return raw
+          .replace(/(?:OAuth|Bearer)\s+\S+/gi, '[REDACTED]')
+          .replace(/(?:access_token|refresh_token|oauth_token|client_secret)=[^&\s]+/gi, '[REDACTED]');
       }
 
-      const browserExtensionManager = createBrowserExtensionManager({
-        fs,
-        path,
-        os,
-        spawn,
-        execFileSync,
-        dialog,
-        shell,
-        app,
-        BrowserWindow,
-        getExtensionZipPath: resolveExtensionZipPath,
-        processPlatform: process.platform,
-        env: process.env
-      });
-
-      ipcMain.handle('browser-login:open-extension-manager', async (event, browser) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        return browserExtensionManager.openExtensionManager(browser);
-      });
-
-      ipcMain.handle('browser-login:export-extension', async (event) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        return browserExtensionManager.exportExtension(event, mainWindow);
-      });
-
-      ipcMain.handle('browser-login:reveal-exported-extension', async (event) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        return browserExtensionManager.revealExportedExtension();
-      });
-
-      function sanitizeExternalSessionStatus(status) {
-        const s = status && typeof status === 'object' ? status : {};
+      function sanitizeSoundCloudAccount(acc) {
+        if (!acc || typeof acc !== 'object' || Array.isArray(acc)) return null;
+        const id = acc.id !== undefined && acc.id !== null ? String(acc.id).trim() : null;
+        const displayName = typeof acc.displayName === 'string' && acc.displayName.trim() ? acc.displayName.trim() : null;
+        const username = typeof acc.username === 'string' && acc.username.trim() ? acc.username.trim() : null;
+        const avatarUrl = typeof acc.avatarUrl === 'string' && acc.avatarUrl.startsWith('https://') ? acc.avatarUrl : null;
         return {
-          connected: Boolean(s.connected),
-          state: typeof s.state === 'string' ? s.state : 'DISCONNECTED',
-          operationId: typeof s.operationId === 'string' || typeof s.operationId === 'number' ? s.operationId : null,
-          displayName: typeof s.displayName === 'string' ? s.displayName : null,
-          avatarUrl: typeof s.avatarUrl === 'string' ? s.avatarUrl : null,
-          connectionMethod: typeof s.connectionMethod === 'string' ? s.connectionMethod : null,
-          authType: typeof s.authType === 'string' ? s.authType : null,
-          lastVerifiedAt: Number.isFinite(s.lastVerifiedAt) ? s.lastVerifiedAt : null,
-          sessionStatus: typeof s.sessionStatus === 'string' ? s.sessionStatus : 'SIGNED_OUT',
-          errorCode: typeof s.errorCode === 'string' ? s.errorCode : null,
-          webSessionStatus: typeof s.webSessionStatus === 'string' ? s.webSessionStatus : null,
-          legacyWebSessionPreserved: Boolean(s.legacyWebSessionPreserved),
-          clientIdConfigured: Boolean(s.clientIdConfigured),
-          persisted: Boolean(s.persisted),
-          storageWarning: typeof s.storageWarning === 'string' ? s.storageWarning : null
+          id,
+          username,
+          handle: username,
+          displayName,
+          avatarUrl,
+          expired: Boolean(acc.expired),
+          lastVerifiedAt: Number.isFinite(acc.lastVerifiedAt) ? acc.lastVerifiedAt : null,
+          isActive: Boolean(acc.isActive)
         };
       }
 
       function sanitizeSoundCloudStatus(status) {
         const s = status && typeof status === 'object' ? status : {};
-        const acc = s.account && typeof s.account === 'object' && !Array.isArray(s.account) ? s.account : null;
+        const acc = sanitizeSoundCloudAccount(s.account);
+        const me = s.me && typeof s.me === 'object' && !Array.isArray(s.me)
+          ? {
+              id: s.me.id !== undefined && s.me.id !== null ? String(s.me.id).trim() : null,
+              displayName: typeof s.me.displayName === 'string' && s.me.displayName.trim() ? s.me.displayName.trim() : null,
+              username: typeof s.me.username === 'string' && s.me.username.trim() ? s.me.username.trim() : null,
+              avatarUrl: typeof s.me.avatarUrl === 'string' && s.me.avatarUrl.startsWith('https://') ? s.me.avatarUrl : null
+            }
+          : null;
+        const accounts = Array.isArray(s.accounts)
+          ? s.accounts.map(sanitizeSoundCloudAccount).filter(Boolean)
+          : [];
+        const activeAccountId = typeof s.activeAccountId === 'string' && s.activeAccountId.trim()
+          ? s.activeAccountId.trim()
+          : (acc ? acc.id : null);
         return {
           provider: 'soundcloud',
-          state: typeof s.state === 'string' ? s.state : 'DISCONNECTED',
-          status: typeof s.status === 'string' ? s.status : 'DISCONNECTED',
+          state: typeof s.state === 'string' ? s.state : 'NOT_CONNECTED',
+          operationId: (typeof s.operationId === 'string' && s.operationId.trim()) || typeof s.operationId === 'number'
+            ? s.operationId
+            : null,
           connected: Boolean(s.connected),
-          configured: Boolean(s.configured),
-          reauthRequired: Boolean(s.reauthRequired),
-          account: acc ? {
-            id: acc.id !== undefined && acc.id !== null ? String(acc.id) : null,
-            urn: typeof acc.urn === 'string' ? acc.urn : null,
-            username: typeof acc.username === 'string' ? acc.username : null,
-            displayName: typeof acc.displayName === 'string' ? acc.displayName : null,
-            permalinkUrl: typeof acc.permalinkUrl === 'string' ? acc.permalinkUrl : null,
-            avatarUrl: typeof acc.avatarUrl === 'string' ? acc.avatarUrl : null
-          } : null,
-          connectedAt: Number.isFinite(s.connectedAt) ? s.connectedAt : null,
-          updatedAt: Number.isFinite(s.updatedAt) ? s.updatedAt : null,
-          expiresAt: Number.isFinite(s.expiresAt) ? s.expiresAt : null,
-          scope: typeof s.scope === 'string' ? s.scope : null,
-          reason: typeof s.reason === 'string' ? s.reason : null,
-          message: typeof s.message === 'string' ? s.message : null,
+          expired: Boolean(s.expired),
+          activeAccountId,
+          account: acc,
+          me,
+          accounts,
+          lastVerifiedAt: Number.isFinite(s.lastVerifiedAt) ? s.lastVerifiedAt : null,
           inMemoryOnly: Boolean(s.inMemoryOnly),
           storageWarning: typeof s.storageWarning === 'string' ? s.storageWarning : null,
-          operationId: typeof s.operationId === 'string' || typeof s.operationId === 'number' ? s.operationId : null
+          errorCode: typeof s.errorCode === 'string' ? s.errorCode : null,
+          message: typeof s.message === 'string' ? sanitizeSoundCloudErrorMessage({ message: s.message }) : null
         };
-      }
-
-      function sanitizeSoundCloudErrorMessage(err) {
-        const raw = err && err.message ? String(err.message) : 'SoundCloud request failed';
-        return raw.replace(/(?:OAuth|Bearer)\s+\S+/gi, '[REDACTED]').replace(/(?:access_token|refresh_token|oauth_token)=[^&\s]+/gi, '[REDACTED]');
       }
 
       function sanitizeYouTubeAccountSnapshot(account) {
         if (!account || typeof account !== 'object' || Array.isArray(account)) return null;
+        const id = account.id !== undefined && account.id !== null ? String(account.id) : null;
+        const name = typeof account.name === 'string' && account.name.trim()
+          ? account.name.trim()
+          : (typeof account.displayName === 'string' && account.displayName.trim() ? account.displayName.trim() : null);
+        const avatarUrl = typeof account.avatarUrl === 'string' && account.avatarUrl.startsWith('https://')
+          ? account.avatarUrl
+          : null;
         return {
-          id: account.id !== undefined && account.id !== null ? String(account.id) : null,
-          name: typeof account.name === 'string' ? account.name : null,
+          id,
+          name,
+          displayName: name,
           handle: typeof account.handle === 'string' ? account.handle : null,
-          avatarUrl: typeof account.avatarUrl === 'string' ? account.avatarUrl : null,
+          avatarUrl,
           pageId: typeof account.pageId === 'string' ? account.pageId : null,
           authUser: Number.isFinite(account.authUser) ? account.authUser : 0,
           identityType: typeof account.identityType === 'string' ? account.identityType : null
         };
       }
 
-      function emitExternalSessionResult(payload) {
+      function sanitizeIntegrationErrorMessage(err) {
+        const raw = err && err.message ? String(err.message) : 'Integration request failed';
+        return raw
+          .replace(/(?:OAuth|Bearer)\s+\S+/gi, '[REDACTED]')
+          .replace(/(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID|SID|SSID|LOGIN_INFO|sp_dc|oauth_token|oauth_refresh_token|access_token|refresh_token|client_secret)=[^;\s&]+/gi, '[REDACTED]');
+      }
+
+      function emitIntegrationState(payload) {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         const wc = mainWindow.webContents;
         if (!wc || wc.isDestroyed()) return;
-        wc.send('external-session:pairing-result', payload);
+        wc.send('integration:state', payload);
       }
 
-      function emitExternalSessionState(safeStatus) {
-        if (!mainWindow || mainWindow.isDestroyed()) return;
-        const wc = mainWindow.webContents;
-        if (!wc || wc.isDestroyed()) return;
-        wc.send('external-session:state', safeStatus);
+      function mapSpotifyStatusToAdapterResult(status) {
+        const safe = sanitizeExternalSessionStatus(status);
+        const activeAccount = safe.activeAccountId
+          ? {
+              id: safe.activeAccountId,
+              displayName: safe.displayName || safe.activeAccountId,
+              avatarUrl: safe.avatarUrl || null,
+              expired: safe.state === 'EXPIRED'
+            }
+          : null;
+        return {
+          account: activeAccount,
+          activeAccount,
+          accounts: safe.accounts,
+          persisted: safe.persisted === true
+        };
       }
 
-      function emitSoundCloudState(status) {
-        if (!mainWindow || mainWindow.isDestroyed()) return;
-        const wc = mainWindow.webContents;
-        if (!wc || wc.isDestroyed()) return;
-        wc.send('soundcloud:state', sanitizeSoundCloudStatus(status));
+      function mapSoundCloudStatusToAdapterResult(status) {
+        const safe = sanitizeSoundCloudStatus(status);
+        const activeAccount = safe.account
+          ? {
+              id: safe.account.id,
+              displayName: safe.account.displayName || safe.account.username || safe.account.id,
+              handle: safe.account.username || null,
+              avatarUrl: safe.account.avatarUrl || null,
+              expired: safe.expired || safe.account.expired
+            }
+          : null;
+        return {
+          account: activeAccount,
+          activeAccount,
+          accounts: safe.accounts,
+          persisted: safe.connected === true && safe.inMemoryOnly !== true
+        };
       }
 
-      const integrationConfig = new IntegrationConfig({ userDataDir: app.getPath('userData') });
+      async function executeYouTubeLogout() {
+        return await executeGoogleLogout({
+          serverPort,
+          fetchImpl: fetch,
+          readOAuthData: readGoogleOAuthData,
+          cleanLocalSession: async () => {
+            fs.mkdirSync(DATA_DIR, { recursive: true });
+            fs.writeFileSync(YT_LOGOUT_FLAG, '1', 'utf8');
+            if (fs.existsSync(GOOGLE_OAUTH_FILE)) fs.unlinkSync(GOOGLE_OAUTH_FILE);
+            const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt');
+            if (fs.existsSync(legacyJar)) fs.unlinkSync(legacyJar);
+            mainTempCookieMgr.sweepStaleCookieJars();
+            const s = session.fromPartition('persist:eclipse-google');
+            await s.clearStorageData();
+          },
+          revokeOAuthToken: async (token) => {
+            await fetch('https://oauth2.googleapis.com/revoke', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({ token }),
+              signal: AbortSignal.timeout(10000)
+            });
+          }
+        });
+      }
+
+      function formatExternalListResult(result) {
+        if (Array.isArray(result)) {
+          return { success: true, items: result, albums: result, total: result.length };
+        }
+        return { success: true, ...(result && typeof result === 'object' ? result : {}) };
+      }
+
       const externalVaultPath = path.join(app.getPath('userData'), 'external-session.vault.json');
       const externalQueryCachePath = path.join(app.getPath('userData'), 'external-web-queries.json');
-      let activeExternalOpId = null;
-      const externalSessionService = new ExternalSessionService({
-        isPackaged: app.isPackaged,
-        allowedExtensionIds: [DEFAULT_TRUSTED_CHROME_EXTENSION_ID],
-        integrationConfig,
+      externalSessionService = new ExternalSessionService({
         vaultPath: externalVaultPath,
         queryCachePath: externalQueryCachePath,
         safeStorage,
-        openExternal: (targetUrl) => shell.openExternal(targetUrl),
         onStateChange: (status) => {
-          const safeStatus = sanitizeExternalSessionStatus(status);
-          const eventOpId = activeExternalOpId !== null ? activeExternalOpId : safeStatus.operationId;
-          emitExternalSessionState(safeStatus);
-          emitExternalSessionResult({
-            operationId: eventOpId,
-            success: safeStatus.connected,
-            webSessionUnverified: safeStatus.webSessionStatus === 'spotify_web_session_unverified',
-            method: safeStatus.connectionMethod === 'pkce'
-              ? 'pkce'
-              : (safeStatus.connectionMethod === 'extension_pairing' ? 'bridge' : safeStatus.connectionMethod),
-            status: safeStatus
-          });
-          if (
-            activeExternalOpId !== null &&
-            activeExternalOpId === eventOpId &&
-            (
-              safeStatus.state === 'CONNECTED' ||
-              safeStatus.state === 'CANCELLED' ||
-              safeStatus.state === 'ERROR' ||
-              safeStatus.state === 'REAUTH_REQUIRED' ||
-              safeStatus.state === 'DISCONNECTED'
-            )
-          ) {
-            activeExternalOpId = null;
+          const safe = sanitizeExternalSessionStatus(status);
+          const slot = providerAuthService && providerAuthService.getStatus('spotify');
+          const inActivePopup = Boolean(slot && ACTIVE_POPUP_STATES.has(slot.state));
+          if (inActivePopup) return;
+          if (safe.connected || safe.state === 'CONNECTED') {
+            // Never bypass ProviderAuthService's operationId fence on out-of-band CONNECTED.
+            if (!slot || slot.state === 'CANCELLED' || !safe.operationId || slot.operationId !== safe.operationId) {
+              return;
+            }
           }
-        }
-      });
-
-      soundCloudAuthService = new SoundCloudAuthService({
-        vault: externalSessionService.getVault(),
-        config: integrationConfig,
-        openExternal: (urlStr) => shell.openExternal(urlStr)
-      });
-
-      ipcMain.handle('external-session:start-pkce', async (event, opts = {}) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        const payload = opts && typeof opts === 'object' ? opts : {};
-        const explicitClientId = typeof payload.clientId === 'string' ? payload.clientId.trim() : '';
-        const configuredConfig = typeof externalSessionService.getSpotifyConfig === 'function'
-          ? externalSessionService.getSpotifyConfig()
-          : null;
-        const fallbackClientId = configuredConfig && typeof configuredConfig.clientId === 'string'
-          ? configuredConfig.clientId.trim()
-          : '';
-        const clientId = explicitClientId || fallbackClientId;
-        const operationId = payload.operationId !== undefined ? payload.operationId : null;
-        if (!/^[a-f0-9]{32}$/i.test(clientId)) {
-          const blockedStatus = sanitizeExternalSessionStatus({
-            ...externalSessionService.getStatus(),
-            connected: false,
-            state: 'CONFIG_REQUIRED',
-            operationId,
-            errorCode: 'PKCE_CLIENT_ID_MISSING',
-            clientIdConfigured: false
+          emitIntegrationState({
+            provider: 'spotify',
+            ...safe,
+            account: safe.activeAccountId
+              ? {
+                  id: safe.activeAccountId,
+                  displayName: safe.displayName || safe.activeAccountId,
+                  avatarUrl: safe.avatarUrl || null,
+                  expired: safe.state === 'EXPIRED'
+                }
+              : null
           });
-          emitExternalSessionState(blockedStatus);
-          return {
-            success: false,
-            canceled: false,
-            code: 'PKCE_CLIENT_ID_MISSING',
-            error: 'Missing or invalid Spotify Client ID. Enter your 32-character hex Client ID in Settings before connecting.',
-            status: blockedStatus
-          };
-        }
-        activeExternalOpId = operationId;
-        try {
-          const status = sanitizeExternalSessionStatus(await externalSessionService.startPkceLogin({
-            clientId,
-            includeLibraryScopes: Boolean(payload.includeLibraryScopes),
-            operationId
-          }));
-          return { success: status.connected, status };
-        } catch (err) {
-          const msg = err && err.message ? err.message : 'PKCE authorization failed';
-          const canceled = Boolean(err && (err.code === 'PKCE_CANCELLED' || /cancel/i.test(msg)));
-          return { success: false, canceled, code: err && err.code ? err.code : undefined, error: msg };
-        } finally {
-          if (activeExternalOpId === operationId) {
-            activeExternalOpId = null;
-          }
         }
       });
 
-      ipcMain.handle('external-session:start-pairing', async (event, opts = {}) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        const operationId = opts && typeof opts === 'object' && opts.operationId !== undefined ? opts.operationId : null;
-        activeExternalOpId = operationId;
-        try {
-          const sessionInfo = await externalSessionService.startPairingSession(opts || {});
+      soundCloudSessionService = new SoundCloudSessionService({
+        vault: externalSessionService.getVault()
+      });
+
+      const youtubeAdapter = {
+        verifyAndPersist: async (creds) => {
+          const cookieHeader = buildStrictYouTubeCookieHeader(creds && creds.cookies);
+          if (!cookieHeader) {
+            const err = new Error('Missing valid YouTube Music session cookies');
+            err.code = 'MISSING_COOKIE';
+            throw err;
+          }
+          return await verifyAndPersistYtSession(cookieHeader);
+        },
+        getStatus: async () => await queryYouTubeAuthStatus(),
+        confirmCandidate: async (pendingToken, candidateIndex) => {
+          if (!serverPort) {
+            const err = new Error('YouTube Music backend service is unavailable');
+            err.code = 'SERVER_UNAVAILABLE';
+            throw err;
+          }
+          const res = await fetch(`http://127.0.0.1:${serverPort}/api/ytm/confirm-candidate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pendingToken, candidateIndex }),
+            signal: AbortSignal.timeout(15000)
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || !data.success || !data.account) {
+            const err = new Error((data && data.error) || `HTTP ${res.status}`);
+            err.code = (data && data.code) || `HTTP_${res.status}`;
+            throw err;
+          }
+          try { if (fs.existsSync(YT_LOGOUT_FLAG)) fs.unlinkSync(YT_LOGOUT_FLAG); } catch (_) {}
           return {
             success: true,
-            port: sessionInfo && sessionInfo.port ? sessionInfo.port : null,
-            nonce: sessionInfo && sessionInfo.nonce ? sessionInfo.nonce : null,
-            pairingCode: sessionInfo && sessionInfo.nonce ? sessionInfo.nonce : null,
-            timeoutSeconds: sessionInfo && sessionInfo.timeoutSeconds ? sessionInfo.timeoutSeconds : 120
+            account: sanitizeYouTubeAccountSnapshot(data.account),
+            persisted: true
           };
-        } catch (err) {
-          if (activeExternalOpId === operationId) {
-            activeExternalOpId = null;
+        },
+        disconnect: async () => {
+          const res = await executeYouTubeLogout();
+          if (!res || res.success !== true) {
+            const err = new Error((res && res.error) || 'Failed to disconnect YouTube Music account');
+            err.code = 'DISCONNECT_FAILED';
+            throw err;
           }
-          return { success: false, error: err && err.message ? err.message : 'Failed to start pairing session' };
+          return { accounts: [], activeAccount: null };
+        }
+      };
+
+      const spotifyAdapter = {
+        verifyAndPersist: async (creds, ctx) => {
+          const status = await externalSessionService.verifyAndSaveWebSession({
+            spDc: creds && creds.spDc,
+            operationId: ctx && ctx.operationId,
+            isCurrentOperation: () => {
+              const slot = providerAuthService && providerAuthService.getStatus('spotify');
+              return Boolean(slot && slot.state === 'VERIFYING' && ctx && ctx.operationId && slot.operationId === ctx.operationId);
+            }
+          });
+          return mapSpotifyStatusToAdapterResult(status);
+        },
+        getStatus: () => sanitizeExternalSessionStatus(externalSessionService.getStatus()),
+        switchAccount: (accountId) => mapSpotifyStatusToAdapterResult(externalSessionService.switchAccount(accountId)),
+        removeAccount: (accountId) => {
+          const status = externalSessionService.removeAccount(accountId);
+          if (status && (status.success === false || status.state === 'ERROR')) {
+            const err = new Error(status.error || status.storageWarning || 'Failed to remove Spotify account');
+            err.code = status.errorCode || 'DISCONNECT_FAILED';
+            throw err;
+          }
+          return mapSpotifyStatusToAdapterResult(status);
+        },
+        disconnect: (accountId) => {
+          const status = accountId
+            ? externalSessionService.removeAccount(accountId)
+            : externalSessionService.disconnect();
+          if (status && (status.success === false || status.state === 'ERROR')) {
+            const err = new Error(status.error || status.storageWarning || 'Failed to disconnect Spotify account');
+            err.code = status.errorCode || 'DISCONNECT_FAILED';
+            throw err;
+          }
+          return mapSpotifyStatusToAdapterResult(status);
+        }
+      };
+
+      const soundcloudAdapter = {
+        verifyAndPersist: async (creds, ctx) => {
+          const status = await soundCloudSessionService.verifyAndSaveSession({
+            token: creds && (creds.token || creds.oauthToken),
+            refresh: creds && (creds.refreshToken || creds.oauthRefreshToken),
+            operationId: ctx && ctx.operationId,
+            isCurrentOperation: (opId) => {
+              const slot = providerAuthService && providerAuthService.getStatus('soundcloud');
+              return Boolean(slot && slot.state === 'VERIFYING' && opId && slot.operationId === opId);
+            }
+          });
+          // ProviderAuthService is the sole emitter of operationId-fenced CONNECTED state.
+          return mapSoundCloudStatusToAdapterResult(status);
+        },
+        getStatus: () => sanitizeSoundCloudStatus(soundCloudSessionService.getStatus()),
+        switchAccount: (accountId) => mapSoundCloudStatusToAdapterResult(soundCloudSessionService.switchAccount(accountId)),
+        removeAccount: (accountId) => {
+          const status = soundCloudSessionService.removeAccount(accountId);
+          if (status && (status.success === false || status.state === 'FAILED' || (status.errorCode && status.state === 'EXPIRED' && !accountId))) {
+            const err = new Error(status.error || status.message || status.storageWarning || 'Failed to remove SoundCloud account');
+            err.code = status.errorCode || 'DISCONNECT_FAILED';
+            throw err;
+          }
+          return mapSoundCloudStatusToAdapterResult(status);
+        },
+        disconnect: (accountId) => {
+          const status = accountId
+            ? soundCloudSessionService.removeAccount(accountId)
+            : soundCloudSessionService.disconnect();
+          if (status && (status.success === false || status.state === 'FAILED' || (!accountId && status.errorCode && (status.connected || status.activeAccountId)))) {
+            const err = new Error(status.error || status.message || status.storageWarning || 'Failed to disconnect SoundCloud account');
+            err.code = status.errorCode || 'DISCONNECT_FAILED';
+            throw err;
+          }
+          return mapSoundCloudStatusToAdapterResult(status);
+        }
+      };
+
+      providerAuthService = new ProviderAuthService({
+        parentWindow: mainWindow,
+        openPopup: (provider, popupOpts) => new SessionLoginWindow({
+          provider,
+          ...(popupOpts && typeof popupOpts === 'object' ? popupOpts : {}),
+          parentWindow: mainWindow
+        }),
+        youtubeAdapter,
+        spotifyAdapter,
+        soundcloudAdapter,
+        onStateChange: (status) => {
+          emitIntegrationState(status);
         }
       });
 
-      ipcMain.handle('external-session:cancel-pairing', async (event) => {
+      const ACTIVE_POPUP_STATES = new Set(['OPENING', 'WAITING_FOR_USER', 'VERIFYING', 'NETWORK_BLOCKED']);
+
+      async function getUnifiedProviderStatus(provider) {
+        const cleanProvider = typeof provider === 'string' ? provider.trim().toLowerCase() : '';
+        const popupStatus = providerAuthService.getStatus(cleanProvider);
+        if (ACTIVE_POPUP_STATES.has(popupStatus.state) || popupStatus.pendingBrandAccounts) {
+          return popupStatus;
+        }
+        const hasTerminalPopupOutcome = popupStatus.state === 'CANCELLED' || popupStatus.state === 'FAILED';
+        if (cleanProvider === 'youtube') {
+          const yt = await queryYouTubeAuthStatus();
+          const safeAccount = sanitizeYouTubeAccountSnapshot(yt.ytmAccount);
+          const ytStorageErr = yt.status === 'SECURE_STORAGE_UNAVAILABLE' ||
+            yt.status === 'MASTER_KEY_RECOVERY_REQUIRED' ||
+            yt.status === 'CORRUPTED_OR_RECOVERY_REQUIRED';
+          return {
+            ...popupStatus,
+            provider: 'youtube',
+            state: yt.ytmConnected ? 'CONNECTED' : (ytStorageErr ? 'FAILED' : popupStatus.state),
+            connected: Boolean(yt.ytmConnected),
+            loggedIn: Boolean(yt.loggedIn),
+            ytmConnected: Boolean(yt.ytmConnected),
+            ytmAccount: safeAccount,
+            account: safeAccount,
+            accounts: safeAccount ? [safeAccount] : popupStatus.accounts,
+            status: typeof yt.status === 'string' ? yt.status : 'READY_SIGNED_OUT',
+            code: typeof yt.code === 'string' ? yt.code : null,
+            error: typeof yt.error === 'string' ? yt.error : null,
+            errorCode: typeof yt.code === 'string' ? yt.code : popupStatus.errorCode,
+            errorMessage: typeof yt.error === 'string' ? yt.error : popupStatus.errorMessage,
+            googleDataOAuth: { hasRefreshToken: Boolean(yt.googleDataOAuth && yt.googleDataOAuth.hasRefreshToken) }
+          };
+        }
+        if (cleanProvider === 'spotify') {
+          const sp = sanitizeExternalSessionStatus(externalSessionService.getStatus());
+          if (hasTerminalPopupOutcome && !sp.connected && !sp.activeAccountId) {
+            return popupStatus;
+          }
+          const spAccount = sp.activeAccountId
+            ? {
+                id: sp.activeAccountId,
+                displayName: sp.displayName || sp.activeAccountId,
+                avatarUrl: sp.avatarUrl || null,
+                expired: sp.state === 'EXPIRED'
+              }
+            : null;
+          return {
+            ...popupStatus,
+            ...sp,
+            provider: 'spotify',
+            account: spAccount,
+            connected: Boolean(sp.connected)
+          };
+        }
+        if (cleanProvider === 'soundcloud') {
+          const sc = sanitizeSoundCloudStatus(soundCloudSessionService.getStatus());
+          if (hasTerminalPopupOutcome && !sc.connected && !sc.activeAccountId) {
+            return popupStatus;
+          }
+          return {
+            ...popupStatus,
+            ...sc,
+            provider: 'soundcloud',
+            connected: Boolean(sc.connected)
+          };
+        }
+        return popupStatus;
+      }
+
+      ipcMain.handle('integration:connect', async (event, payload) => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
-        activeExternalOpId = null;
-        const status = sanitizeExternalSessionStatus(externalSessionService.cancelActiveAuth());
-        return { success: true, status };
+        try {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return { success: false, code: 'INVALID_ARGUMENT', error: 'Invalid connect payload' };
+          }
+          const provider = typeof payload.provider === 'string' ? payload.provider.trim().toLowerCase() : '';
+          const operationId = typeof payload.operationId === 'string' && payload.operationId.trim()
+            ? payload.operationId.trim()
+            : undefined;
+          const result = await providerAuthService.connect(provider, operationId ? { operationId } : {});
+          return { success: Boolean(result && result.connected), ...result };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'CONNECT_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('integration:cancel', async (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return { success: false, code: 'INVALID_ARGUMENT', error: 'Invalid cancel payload' };
+          }
+          const provider = typeof payload.provider === 'string' ? payload.provider.trim().toLowerCase() : '';
+          const operationId = typeof payload.operationId === 'string' && payload.operationId.trim()
+            ? payload.operationId.trim()
+            : undefined;
+          const result = providerAuthService.cancel(provider, operationId);
+          return { success: true, ...result };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'CANCEL_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('integration:disconnect', async (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return { success: false, code: 'INVALID_ARGUMENT', error: 'Invalid disconnect payload' };
+          }
+          const provider = typeof payload.provider === 'string' ? payload.provider.trim().toLowerCase() : '';
+          const accountId = typeof payload.accountId === 'string' && payload.accountId.trim()
+            ? payload.accountId.trim()
+            : null;
+          const status = await providerAuthService.disconnect(provider, accountId);
+          return { success: true, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'DISCONNECT_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('integration:switch-account', async (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return { success: false, code: 'INVALID_ARGUMENT', error: 'Invalid switch-account payload' };
+          }
+          const provider = typeof payload.provider === 'string' ? payload.provider.trim().toLowerCase() : '';
+          const accountId = typeof payload.accountId === 'string' ? payload.accountId.trim() : '';
+          if (!accountId) {
+            return { success: false, code: 'INVALID_ARGUMENT', error: 'Invalid accountId parameter' };
+          }
+          const status = await providerAuthService.switchAccount(provider, accountId);
+          return { success: true, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'SWITCH_ACCOUNT_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('integration:confirm-candidate', async (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return { success: false, code: 'INVALID_ARGUMENT', error: 'Invalid confirm-candidate payload' };
+          }
+          const pendingToken = typeof payload.pendingToken === 'string' ? payload.pendingToken.trim() : '';
+          const candidateIndex = payload.candidateIndex;
+          if (!pendingToken) {
+            return { success: false, code: 'INVALID_ARGUMENT', error: 'Invalid pendingToken parameter' };
+          }
+          if (!Number.isInteger(candidateIndex) || candidateIndex < 0) {
+            return { success: false, code: 'INVALID_ARGUMENT', error: 'Invalid candidateIndex parameter' };
+          }
+          const result = await providerAuthService.confirmCandidate(pendingToken, candidateIndex);
+          return {
+            success: Boolean(result && result.confirmed),
+            ...result,
+            account: result && result.status ? result.status.account : null
+          };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'CONFIRM_CANDIDATE_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('integration:get-status', async (event, provider) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const status = await getUnifiedProviderStatus(provider);
+          return { success: true, ...status, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: err && err.code ? err.code : 'INVALID_ARGUMENT',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
       });
 
       ipcMain.handle('external-session:get-status', async (event) => {
@@ -2767,101 +2553,20 @@ ipcMain.on('window-minimize', () => {
         return { success: true, ...status, status };
       });
 
-      ipcMain.handle('external-session:get-config', async (event) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        try {
-          const config = externalSessionService.getSpotifyConfig();
-          return { success: true, ...config, config };
-        } catch (err) {
-          return { success: false, error: err && err.message ? err.message : 'Failed to load Spotify config' };
-        }
-      });
-
-      ipcMain.handle('external-session:set-client-id', async (event, clientId) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        const isString = typeof clientId === 'string';
-        const isPayloadObj = !isString && clientId && typeof clientId === 'object' && typeof clientId.clientId === 'string';
-        if (!isString && !isPayloadObj) {
-          return { success: false, code: 'PKCE_CLIENT_ID_INVALID', error: 'Spotify Client ID must be a string' };
-        }
-        const raw = (isString ? clientId : clientId.clientId).trim();
-        if (raw !== '' && !/^[a-f0-9]{32}$/i.test(raw)) {
-          return { success: false, code: 'PKCE_CLIENT_ID_INVALID', error: 'Spotify Client ID must be a 32-character hex string or empty to clear' };
-        }
-        try {
-          const result = externalSessionService.setSpotifyClientId(raw);
-          if (!result || result.ok !== true) {
-            return {
-              success: false,
-              code: (result && result.code) || 'PKCE_CLIENT_ID_INVALID',
-              error: (result && result.error) || 'Failed to save Spotify Client ID'
-            };
-          }
-          return { success: true, ...result, config: externalSessionService.getSpotifyConfig() };
-        } catch (err) {
-          return { success: false, error: err && err.message ? err.message : 'Failed to save Spotify Client ID' };
-        }
-      });
-
       ipcMain.handle('external-session:logout', async (event) => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
-        activeExternalOpId = null;
-        const status = sanitizeExternalSessionStatus(externalSessionService.logout());
-        return { success: true, status };
-      });
-
-      ipcMain.handle('external-session:open-login-window', async (event, opts = {}) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        const operationId = opts && typeof opts === 'object' && opts.operationId !== undefined ? opts.operationId : null;
-        activeExternalOpId = operationId;
         try {
-          const status = sanitizeExternalSessionStatus(
-            await externalSessionService.openLoginWindow({
-              ...(opts && typeof opts === 'object' ? opts : {}),
-              parentWindow: mainWindow
-            })
-          );
+          await providerAuthService.disconnect('spotify');
+          const status = sanitizeExternalSessionStatus(externalSessionService.getStatus());
+          return { success: true, status };
+        } catch (err) {
           return {
-            success: status.connected,
-            status,
-            error: status.connected ? null : 'External login window did not complete.'
+            success: false,
+            code: err && err.code ? err.code : 'DISCONNECT_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
           };
-        } catch (err) {
-          const msg = err && err.message ? err.message : 'External login window failed';
-          const code = err && err.code ? err.code : null;
-          const canceled = Boolean(
-            err && (
-              code === 'LOGIN_WINDOW_CLOSED' ||
-              code === 'LOGIN_WINDOW_CANCELLED' ||
-              code === 'APP_EXIT' ||
-              /cancel|closed/i.test(msg)
-            )
-          );
-          return { success: false, canceled, code, error: msg };
-        } finally {
-          if (activeExternalOpId === operationId) {
-            activeExternalOpId = null;
-          }
-        }
-      });
-
-      ipcMain.handle('external-session:get-profiles', async (event) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER', profiles: [] };
-        }
-        try {
-          const profiles = await externalSessionService.getProfiles();
-          return { success: true, profiles: Array.isArray(profiles) ? profiles : [] };
-        } catch (err) {
-          return { success: false, error: err && err.message ? err.message : 'Failed to discover profiles', profiles: [] };
         }
       });
 
@@ -2876,7 +2581,7 @@ ipcMain.on('window-minimize', () => {
           return {
             success: false,
             code: err && err.code ? err.code : 'UPSTREAM_ERROR',
-            error: err && err.message ? err.message : 'Failed to fetch external profile'
+            error: sanitizeIntegrationErrorMessage(err)
           };
         }
       });
@@ -2890,12 +2595,12 @@ ipcMain.on('window-minimize', () => {
             limit: opts && opts.limit,
             offset: opts && opts.offset
           });
-          return { success: true, ...result };
+          return formatExternalListResult(result);
         } catch (err) {
           return {
             success: false,
             code: err && err.code ? err.code : 'UPSTREAM_ERROR',
-            error: err && err.message ? err.message : 'Failed to fetch external playlists'
+            error: sanitizeIntegrationErrorMessage(err)
           };
         }
       });
@@ -2909,12 +2614,12 @@ ipcMain.on('window-minimize', () => {
             limit: opts && opts.limit,
             offset: opts && opts.offset
           });
-          return { success: true, ...result };
+          return formatExternalListResult(result);
         } catch (err) {
           return {
             success: false,
             code: err && err.code ? err.code : 'UPSTREAM_ERROR',
-            error: err && err.message ? err.message : 'Failed to fetch liked tracks'
+            error: sanitizeIntegrationErrorMessage(err)
           };
         }
       });
@@ -2928,12 +2633,12 @@ ipcMain.on('window-minimize', () => {
             limit: opts && opts.limit,
             offset: opts && opts.offset
           });
-          return { success: true, ...result };
+          return formatExternalListResult(result);
         } catch (err) {
           return {
             success: false,
             code: err && err.code ? err.code : 'UPSTREAM_ERROR',
-            error: err && err.message ? err.message : 'Failed to fetch saved albums'
+            error: sanitizeIntegrationErrorMessage(err)
           };
         }
       });
@@ -2947,16 +2652,16 @@ ipcMain.on('window-minimize', () => {
           return { success: false, code: 'INVALID_ARGUMENT', error: 'Missing playlistId' };
         }
         try {
-          const result = await externalSessionService.getPlaylistTracks(playlistId, {
+          const result = await externalSessionService.getPlaylistItems(playlistId, {
             limit: opts.limit,
             offset: opts.offset
           });
-          return { success: true, ...result };
+          return formatExternalListResult(result);
         } catch (err) {
           return {
             success: false,
             code: err && err.code ? err.code : 'UPSTREAM_ERROR',
-            error: err && err.message ? err.message : 'Failed to fetch playlist items'
+            error: sanitizeIntegrationErrorMessage(err)
           };
         }
       });
@@ -2965,57 +2670,7 @@ ipcMain.on('window-minimize', () => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
-        const status = sanitizeSoundCloudStatus(soundCloudAuthService.getStatus());
-        return { success: true, ...status };
-      });
-
-      ipcMain.handle('soundcloud:start-login', async (event, opts = {}) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        const payload = opts && typeof opts === 'object' ? opts : {};
-        const operationId = typeof payload.operationId === 'string' && payload.operationId.trim()
-          ? payload.operationId.trim()
-          : undefined;
-        const rawScope = typeof payload.scope === 'string' ? payload.scope.trim().slice(0, 200) : '';
-        const scope = rawScope ? rawScope : undefined;
-        try {
-          emitSoundCloudState({
-            ...soundCloudAuthService.getStatus(),
-            operationId: operationId || null
-          });
-          const status = sanitizeSoundCloudStatus(await soundCloudAuthService.startLogin({
-            operationId,
-            scope,
-            onAuthUrl: () => {
-              emitSoundCloudState(soundCloudAuthService.getStatus());
-            }
-          }));
-          emitSoundCloudState(status);
-          return { success: Boolean(status.connected), ...status };
-        } catch (err) {
-          const currentStatus = sanitizeSoundCloudStatus(soundCloudAuthService.getStatus());
-          emitSoundCloudState(currentStatus);
-          return {
-            success: false,
-            ...currentStatus,
-            code: err && err.code ? err.code : currentStatus.status,
-            error: sanitizeSoundCloudErrorMessage(err)
-          };
-        }
-      });
-
-      ipcMain.handle('soundcloud:cancel-login', async (event, opts) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        const reason = typeof opts === 'string' && opts.trim()
-          ? opts.trim()
-          : (opts && typeof opts === 'object' && typeof opts.reason === 'string' && opts.reason.trim()
-            ? opts.reason.trim()
-            : 'cancelled');
-        const status = sanitizeSoundCloudStatus(soundCloudAuthService.cancelLogin(reason));
-        emitSoundCloudState(status);
+        const status = sanitizeSoundCloudStatus(soundCloudSessionService.getStatus());
         return { success: true, ...status };
       });
 
@@ -3024,12 +2679,11 @@ ipcMain.on('window-minimize', () => {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
         try {
-          const status = sanitizeSoundCloudStatus(await soundCloudAuthService.disconnect());
-          emitSoundCloudState(status);
+          await providerAuthService.disconnect('soundcloud');
+          const status = sanitizeSoundCloudStatus(soundCloudSessionService.getStatus());
           return { success: true, ...status };
         } catch (err) {
-          const currentStatus = sanitizeSoundCloudStatus(soundCloudAuthService.getStatus());
-          emitSoundCloudState(currentStatus);
+          const currentStatus = sanitizeSoundCloudStatus(soundCloudSessionService.getStatus());
           return {
             success: false,
             ...currentStatus,
@@ -3042,10 +2696,19 @@ ipcMain.on('window-minimize', () => {
       function pickSoundCloudListOpts(opts) {
         if (!opts || typeof opts !== 'object') return {};
         const picked = {};
+        if (typeof opts.accountId === 'string' && opts.accountId.trim()) picked.accountId = opts.accountId.trim();
+        if (Number.isFinite(opts.maxItems)) picked.maxItems = opts.maxItems;
         if (Number.isFinite(opts.pageSize)) picked.pageSize = opts.pageSize;
         if (typeof opts.nextHref === 'string' && opts.nextHref.trim()) picked.nextHref = opts.nextHref.trim();
         if (Number.isFinite(opts.timeoutMs)) picked.timeoutMs = opts.timeoutMs;
         return picked;
+      }
+
+      function formatSoundCloudListResult(result) {
+        if (Array.isArray(result)) {
+          return { success: true, items: result, collection: result };
+        }
+        return { success: true, ...(result && typeof result === 'object' ? result : {}) };
       }
 
       function formatSoundCloudListError(err) {
@@ -3064,8 +2727,8 @@ ipcMain.on('window-minimize', () => {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
         try {
-          const result = await soundCloudAuthService.getLikedTracks(pickSoundCloudListOpts(opts));
-          return { success: true, ...result };
+          const result = await soundCloudSessionService.getLikedTracks(pickSoundCloudListOpts(opts));
+          return formatSoundCloudListResult(result);
         } catch (err) {
           return formatSoundCloudListError(err);
         }
@@ -3076,8 +2739,20 @@ ipcMain.on('window-minimize', () => {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
         try {
-          const result = await soundCloudAuthService.getLikedPlaylists(pickSoundCloudListOpts(opts));
-          return { success: true, ...result };
+          const result = await soundCloudSessionService.getLikedPlaylists(pickSoundCloudListOpts(opts));
+          return formatSoundCloudListResult(result);
+        } catch (err) {
+          return formatSoundCloudListError(err);
+        }
+      });
+
+      ipcMain.handle('soundcloud:get-user-albums', async (event, opts = {}) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const result = await soundCloudSessionService.getUserAlbums(pickSoundCloudListOpts(opts));
+          return formatSoundCloudListResult(result);
         } catch (err) {
           return formatSoundCloudListError(err);
         }
@@ -3088,8 +2763,15 @@ ipcMain.on('window-minimize', () => {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
         try {
-          const result = await soundCloudAuthService.getUserUploads(pickSoundCloudListOpts(opts));
-          return { success: true, ...result };
+          if (typeof soundCloudSessionService.getUserUploads !== 'function') {
+            return {
+              success: false,
+              code: 'NOT_SUPPORTED',
+              error: 'SoundCloud user uploads are not available in web session mode'
+            };
+          }
+          const result = await soundCloudSessionService.getUserUploads(pickSoundCloudListOpts(opts));
+          return formatSoundCloudListResult(result);
         } catch (err) {
           return formatSoundCloudListError(err);
         }
@@ -3100,8 +2782,40 @@ ipcMain.on('window-minimize', () => {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
         try {
-          const result = await soundCloudAuthService.getUserPlaylists(pickSoundCloudListOpts(opts));
-          return { success: true, ...result };
+          const result = typeof soundCloudSessionService.getUserPlaylists === 'function'
+            ? await soundCloudSessionService.getUserPlaylists(pickSoundCloudListOpts(opts))
+            : await soundCloudSessionService.getLikedPlaylists(pickSoundCloudListOpts(opts));
+          return formatSoundCloudListResult(result);
+        } catch (err) {
+          return formatSoundCloudListError(err);
+        }
+      });
+
+      ipcMain.handle('soundcloud:get-play-history', async (event, opts = {}) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const result = await soundCloudSessionService.getPlayHistory(pickSoundCloudListOpts(opts));
+          return formatSoundCloudListResult(result);
+        } catch (err) {
+          return formatSoundCloudListError(err);
+        }
+      });
+
+      ipcMain.handle('soundcloud:get-playlist-items', async (event, opts = {}) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        const playlistId = opts && typeof opts === 'object' && opts.playlistId !== undefined && opts.playlistId !== null
+          ? String(opts.playlistId).trim()
+          : '';
+        if (!playlistId) {
+          return { success: false, code: 'INVALID_ARGUMENT', error: 'Missing playlistId' };
+        }
+        try {
+          const result = await soundCloudSessionService.getPlaylistItems(playlistId, pickSoundCloudListOpts(opts));
+          return formatSoundCloudListResult(result);
         } catch (err) {
           return formatSoundCloudListError(err);
         }
@@ -3203,22 +2917,12 @@ ipcMain.on('window-minimize', () => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
-        const yt = await queryYouTubeAuthStatus();
-        const safeAccount = sanitizeYouTubeAccountSnapshot(yt.ytmAccount);
-        return {
-          youtube: {
-            loggedIn: Boolean(yt.loggedIn),
-            ytmConnected: Boolean(yt.ytmConnected),
-            ytmAccount: safeAccount,
-            account: safeAccount,
-            status: typeof yt.status === 'string' ? yt.status : 'READY_SIGNED_OUT',
-            code: typeof yt.code === 'string' ? yt.code : null,
-            error: typeof yt.error === 'string' ? yt.error : null,
-            googleDataOAuth: { hasRefreshToken: Boolean(yt.googleDataOAuth && yt.googleDataOAuth.hasRefreshToken) }
-          },
-          spotify: sanitizeExternalSessionStatus(externalSessionService.getStatus()),
-          soundcloud: sanitizeSoundCloudStatus(soundCloudAuthService.getStatus())
-        };
+        const [youtube, spotify, soundcloud] = await Promise.all([
+          getUnifiedProviderStatus('youtube'),
+          getUnifiedProviderStatus('spotify'),
+          getUnifiedProviderStatus('soundcloud')
+        ]);
+        return { youtube, spotify, soundcloud };
       });
 
       ipcMain.handle('google-auth-status', async (event) => {
@@ -3249,303 +2953,19 @@ ipcMain.on('window-minimize', () => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
         }
-        capturedGoogleCookieHeader = '';
-        return await executeGoogleLogout({
-          serverPort,
-          fetchImpl: fetch,
-          readOAuthData: readGoogleOAuthData,
-          cleanLocalSession: async () => {
-            fs.mkdirSync(DATA_DIR, { recursive: true });
-            fs.writeFileSync(YT_LOGOUT_FLAG, '1', 'utf8');
-            if (fs.existsSync(GOOGLE_OAUTH_FILE)) fs.unlinkSync(GOOGLE_OAUTH_FILE);
-            const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt'); if (fs.existsSync(legacyJar)) fs.unlinkSync(legacyJar); mainTempCookieMgr.sweepStaleCookieJars();
-            const s = session.fromPartition('persist:eclipse-google');
-            await s.clearStorageData();
-          },
-          revokeOAuthToken: async (token) => {
-            await fetch('https://oauth2.googleapis.com/revoke', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-              body: new URLSearchParams({ token }),
-              signal: AbortSignal.timeout(10000)
-            });
+        const logoutResult = await executeYouTubeLogout();
+        try {
+          if (providerAuthService) {
+            const slot = providerAuthService.getStatus('youtube');
+            if (slot && (slot.connected || slot.pendingBrandAccounts || ACTIVE_POPUP_STATES.has(slot.state))) {
+              if (slot.operationId) providerAuthService.cancel('youtube', slot.operationId);
+            }
           }
-        });
-      });
-
-      ipcMain.handle('google-login', async (event) => {
-        if (!isValidMainWindowIpcSender(event)) {
-          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
-        }
-        const s = session.fromPartition('persist:eclipse-google');
-        const loginUrl = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F';
-
-        const { spawn } = require('child_process');
-        const os = require('os');
-        const net = require('net');
-        const candidates = [
-          process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-          process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-          process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-          process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-          process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
-          process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-        ].filter(Boolean);
-        const browserExe = candidates.find(p => { try { return fs.existsSync(p); } catch (_) { return false; } });
-
-        if (browserExe) {
-          const port = await new Promise((res) => {
-            const srv = net.createServer();
-            srv.listen(0, '127.0.0.1', () => {
-              const p = srv.address().port;
-              srv.close(() => res(p));
-            });
-          });
-          const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-yt-login-'));
-          try { fs.chmodSync(userDataDir, 0o700); } catch (_) {}
-          const proc = spawn(
-            browserExe,
-            buildCdpBrowserLaunchArgs({ port, userDataDir, loginUrl }),
-            { stdio: 'ignore' }
-          );
-
-          return new Promise((resolve) => {
-            let finished = false;
-            let validating = false;
-            let activeWs = null;
-            const configuredCdpTargets = new Set();
-            const COOKIE_CMD_ID = 1;
-            const timeoutTimer = setTimeout(() => {
-              finish(false, lastYtAuthError?.error || 'Login timed out after 120 seconds');
-            }, 120000);
-
-            const cleanup = createCdpSessionCleanup({
-              proc,
-              userDataDir,
-              getWs: () => activeWs,
-              clearTimers: () => {
-                clearTimeout(timeoutTimer);
-                clearInterval(timer);
-              },
-              fsImpl: fs
-            });
-
-            const finish = async (loggedIn, err = null, extra = null) => {
-              if (finished) return;
-              finished = true;
-              cleanup();
-              resolve({ success: loggedIn, loggedIn, error: err, ...(extra || {}) });
-            };
-
-            proc.on('error', (err) => { if (!finished) finish(false, err && err.message ? err.message : 'Browser launch failed'); });
-            proc.on('exit', () => { if (!finished) finish(false, 'Login cancelled', { cancelled: true }); });
-
-            const timer = setInterval(async () => {
-              if (finished || validating) return;
-              try {
-                const targetsRes = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) });
-                const targets = await targetsRes.json();
-                const page = Array.isArray(targets) && (targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) || targets[0]);
-                if (!page || !page.webSocketDebuggerUrl) return;
-
-                const WebSocket = require('ws');
-                const ws = new WebSocket(page.webSocketDebuggerUrl);
-                activeWs = ws;
-                const targetKey = page.id || page.webSocketDebuggerUrl;
-                await new Promise((resWs, rejWs) => {
-                  ws.addEventListener('open', () => {
-                    if (!configuredCdpTargets.has(targetKey)) {
-                      configuredCdpTargets.add(targetKey);
-                      for (const cmd of buildExternalCdpCompatCommands({ startId: 100 })) {
-                        try { ws.send(JSON.stringify(cmd)); } catch (_) {}
-                      }
-                    }
-                    ws.send(JSON.stringify({ id: COOKIE_CMD_ID, method: 'Network.getAllCookies' }));
-                  });
-                  ws.addEventListener('message', async (msg) => {
-                    let data;
-                    try {
-                      data = JSON.parse(String(msg.data));
-                    } catch (_) {
-                      return;
-                    }
-                    if (!data || data.id !== COOKIE_CMD_ID) return;
-                    try {
-                      if (data.result && Array.isArray(data.result.cookies)) {
-                        const cookies = data.result.cookies;
-                        const candidate = extractCandidateYtCookie(cookies);
-                        if (candidate) {
-                          validating = true;
-                          for (const c of cookies) {
-                            if (!c.domain || (!c.domain.includes('youtube.com') && !c.domain.includes('google.com'))) continue;
-                            const cleanDomain = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
-                            const url = `https://${cleanDomain}${c.path || '/'}`;
-                            try {
-                              const cookieObj = {
-                                url,
-                                name: c.name,
-                                value: c.value,
-                                domain: c.domain,
-                                path: c.path || '/',
-                                secure: !!c.secure,
-                                httpOnly: !!c.httpOnly,
-                                expirationDate: c.expires > 0 ? c.expires : undefined
-                              };
-                              if (c.name.startsWith('__Host-')) delete cookieObj.domain;
-                              await s.cookies.set(cookieObj);
-                            } catch (_) {}
-                          }
-                          const verified = await verifyAndPersistYtSession(candidate.cookieHeader, s);
-                          if (verified) {
-                            ws.close();
-                            if (activeWs === ws) activeWs = null;
-                            resWs(true);
-                            await finish(true);
-                            return;
-                          }
-                          if (lastYtAuthError?.needsAccountSelection) {
-                            ws.close();
-                            if (activeWs === ws) activeWs = null;
-                            resWs(false);
-                            await finish(false, lastYtAuthError.error, {
-                              needsAccountSelection: true,
-                              pendingToken: lastYtAuthError.pendingToken,
-                              candidates: lastYtAuthError.candidates
-                            });
-                            return;
-                          }
-                          if (FATAL_YT_AUTH_CODES.has(lastYtAuthError?.code)) {
-                            ws.close();
-                            if (activeWs === ws) activeWs = null;
-                            resWs(false);
-                            await finish(false, lastYtAuthError.error);
-                            return;
-                          }
-                          validating = false;
-                          return;
-                        }
-                      }
-                    } catch (_) {
-                      validating = false;
-                    }
-                    ws.close();
-                    if (activeWs === ws) activeWs = null;
-                    resWs(false);
-                  });
-                  ws.addEventListener('error', () => {
-                    if (activeWs === ws) activeWs = null;
-                    rejWs(new Error('ws error'));
-                  });
-                  ws.addEventListener('close', () => {
-                    if (activeWs === ws) activeWs = null;
-                  });
-                }).catch(() => {});
-              } catch (_) {}
-            }, 1000);
-          });
-        }
-
-        const loginUa = getGoogleAuthUserAgent(process.platform);
-        installGoogleAuthSessionHooks(s);
-        return new Promise((resolve) => {
-          const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow;
-          const win = new BrowserWindow({
-            width: 480,
-            height: 680,
-            parent: parent && !parent.isDestroyed() ? parent : undefined,
-            modal: true,
-            show: true,
-            autoHideMenuBar: true,
-            title: 'YouTube / YouTube Music Sign In',
-            webPreferences: {
-              partition: 'persist:eclipse-google',
-              contextIsolation: true,
-              nodeIntegration: false,
-              sandbox: true
-            }
-          });
-          attachGoogleAuthCompatibility(win, { session: s });
-          win.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
-            if (isGoogleAuthUrl(targetUrl)) {
-              win.loadURL(targetUrl, { userAgent: loginUa }).catch(() => {});
-              return { action: 'deny' };
-            }
-            shell.openExternal(targetUrl);
-            return { action: 'deny' };
-          });
-          let finished = false;
-          let validating = false;
-
-          const timeoutTimer = setTimeout(() => {
-            finish(false, 'Login timed out after 120 seconds');
-          }, 120000);
-
-          const getSessionCandidateCookieHeader = async () => {
-            try {
-              const ytCookies = await s.cookies.get({ url: 'https://music.youtube.com' });
-              return extractCandidateYtCookie(ytCookies);
-            } catch (_) { return null; }
-          };
-
-          const finish = async (loggedIn, err = null, extra = null) => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(timeoutTimer);
-            clearInterval(timer);
-            if (!win.isDestroyed()) win.close();
-            resolve({ success: loggedIn, loggedIn, error: err, ...(extra || {}) });
-          };
-
-          const check = async () => {
-            if (finished || validating || win.isDestroyed()) return;
-            const url = win.webContents.getURL() || '';
-            if (/^https:\/\/(?:music|www)\.youtube\.com\//.test(url)) {
-              const candidate = await getSessionCandidateCookieHeader();
-              if (candidate) {
-                validating = true;
-                const verified = await verifyAndPersistYtSession(candidate.cookieHeader, s);
-                if (verified) {
-                  await finish(true);
-                  return;
-                }
-                if (lastYtAuthError?.needsAccountSelection) {
-                  await finish(false, lastYtAuthError.error, {
-                    needsAccountSelection: true,
-                    pendingToken: lastYtAuthError.pendingToken,
-                    candidates: lastYtAuthError.candidates
-                  });
-                  return;
-                }
-                if (FATAL_YT_AUTH_CODES.has(lastYtAuthError?.code)) {
-                  await finish(false, lastYtAuthError.error);
-                  return;
-                }
-                validating = false;
-                return;
-              }
-            }
-          };
-
-          const timer = setInterval(check, 1000);
-          win.webContents.on('did-navigate', check);
-          win.webContents.on('did-navigate-in-page', check);
-          win.webContents.on('did-finish-load', check);
-          win.on('closed', () => {
-            if (!finished) {
-              getSessionCandidateCookieHeader().then(async (cand) => {
-                if (cand) {
-                  const verified = await verifyAndPersistYtSession(cand.cookieHeader, s);
-                  finish(verified);
-                } else {
-                  finish(false);
-                }
-              }, () => finish(false));
-            }
-          });
-          win.loadURL(
-            'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F'
-          ).catch(() => finish(false));
-        });
+        } catch (_) {}
+        try {
+          emitIntegrationState(await getUnifiedProviderStatus('youtube'));
+        } catch (_) {}
+        return logoutResult;
       });
 
       ipcMain.handle('cancel-library-sync', async (event, requestId) => {
@@ -3682,6 +3102,9 @@ ipcMain.on('window-minimize', () => {
       });
 
       ipcMain.handle('fetch-youtube-album-tracks', async (event, albumId, opts) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
         if (!albumId || typeof albumId !== 'string') {
           return { success: false, tracks: [], complete: false, failed: true, errorCode: 'MISSING_ID', error: 'Invalid albumId' };
         }
@@ -3773,8 +3196,11 @@ ipcMain.on('window-minimize', () => {
             console.warn('[external-session] deferred init failed:', err && err.message ? err.message : 'init error');
           }
           try {
-            await soundCloudAuthService.initialize();
-            emitSoundCloudState(soundCloudAuthService.getStatus());
+            await soundCloudSessionService.initialize();
+            emitIntegrationState({
+              provider: 'soundcloud',
+              ...sanitizeSoundCloudStatus(soundCloudSessionService.getStatus())
+            });
           } catch (err) {
             console.warn('[soundcloud] deferred init failed:', err && err.message ? err.message : 'init error');
           }

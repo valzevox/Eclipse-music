@@ -16,14 +16,127 @@ function validateProviderId(providerId) {
   return providerId;
 }
 
+function cloneValue(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (seen.has(value)) {
+    return null;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneValue(item, seen));
+  }
+  const out = {};
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_PROVIDER_IDS.has(key)) continue;
+    const v = value[key];
+    if (v !== undefined && typeof v !== 'function' && typeof v !== 'symbol') {
+      out[key] = cloneValue(v, seen);
+    }
+  }
+  return out;
+}
+
+function isMultiAccountRecord(record) {
+  return Boolean(record && typeof record === 'object' && !Array.isArray(record) && Array.isArray(record.accounts));
+}
+
+function deriveLegacyAccountId(record) {
+  if (typeof record.accountId === 'string' && record.accountId.trim()) {
+    return record.accountId.trim();
+  }
+  if (record.account && typeof record.account.id === 'string' && record.account.id.trim()) {
+    return record.account.id.trim();
+  }
+  if (typeof record.id === 'string' && record.id.trim()) {
+    return record.id.trim();
+  }
+  return 'legacy_spotify';
+}
+
+function isSingleSpotifyWebRecord(record) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
+  if (Array.isArray(record.accounts)) return false;
+  return record.authType === 'web_session' || (typeof record.spDc === 'string' && record.spDc.length > 0);
+}
+
+/**
+ * Non-destructively converts a legacy single-record Spotify web session into
+ * the multi-account-ready shape while preserving spDc for live verification.
+ * Returns { record, migrated }.
+ */
+function normalizeSpotifyMultiAccountRecord(record) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    return { record: null, migrated: false };
+  }
+  if (isMultiAccountRecord(record)) {
+    const accounts = record.accounts
+      .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+      .map((item) => cloneValue(item));
+    const hasActive = typeof record.activeAccountId === 'string' &&
+      accounts.some((item) => item.id === record.activeAccountId);
+    const activeAccountId = hasActive
+      ? record.activeAccountId
+      : (accounts.length > 0 && typeof accounts[0].id === 'string' ? accounts[0].id : null);
+    return {
+      record: {
+        activeAccountId,
+        accounts,
+        ...(record.legacyMigrated ? { legacyMigrated: true } : {})
+      },
+      migrated: false
+    };
+  }
+  if (!isSingleSpotifyWebRecord(record)) {
+    return { record: cloneValue(record), migrated: false };
+  }
+
+  const accountId = deriveLegacyAccountId(record);
+  const displayName = (record.account && typeof record.account.displayName === 'string' && record.account.displayName.trim())
+    ? record.account.displayName.trim()
+    : (typeof record.displayName === 'string' && record.displayName.trim() ? record.displayName.trim() : null);
+  const avatarUrl = (record.account && typeof record.account.avatarUrl === 'string' && record.account.avatarUrl.trim())
+    ? record.account.avatarUrl.trim()
+    : (typeof record.avatarUrl === 'string' && record.avatarUrl.trim() ? record.avatarUrl.trim() : null);
+  const spDc = typeof record.spDc === 'string' ? record.spDc : '';
+
+  return {
+    record: {
+      activeAccountId: accountId,
+      accounts: [
+        {
+          id: accountId,
+          authType: 'web_session',
+          mode: 'web',
+          spDc,
+          account: {
+            id: accountId,
+            displayName,
+            avatarUrl
+          },
+          expired: Boolean(record.expired),
+          lastVerifiedAt: Number.isFinite(record.lastVerifiedAt) ? record.lastVerifiedAt : null,
+          needsVerification: true
+        }
+      ],
+      legacyMigrated: true
+    },
+    migrated: true
+  };
+}
+
 function sanitizeMigratedRecord(record, sourceVersion) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
-  const next = { ...record };
+  const next = cloneValue(record);
   delete next.clientSecret;
   const hasClientId = typeof next.clientId === 'string' && next.clientId.trim().length > 0;
   if (sourceVersion === 1 && hasClientId) {
     delete next.accessToken;
     delete next.expiresAt;
+  }
+  if (isSingleSpotifyWebRecord(next)) {
+    return normalizeSpotifyMultiAccountRecord(next).record;
   }
   return next;
 }
@@ -41,7 +154,7 @@ function copyProviderMap(source) {
     if (!PROVIDER_ID_RE.test(key) || FORBIDDEN_PROVIDER_IDS.has(key)) continue;
     const value = source[key];
     if (value && typeof value === 'object' && !Array.isArray(value)) {
-      map[key] = { ...value };
+      map[key] = cloneValue(value);
     }
   }
   return map;
@@ -53,7 +166,7 @@ function toPlainProviderObject(map) {
     if (!PROVIDER_ID_RE.test(key) || FORBIDDEN_PROVIDER_IDS.has(key)) continue;
     const value = map[key];
     if (value && typeof value === 'object' && !Array.isArray(value)) {
-      plain[key] = { ...value };
+      plain[key] = cloneValue(value);
     }
   }
   return plain;
@@ -63,6 +176,8 @@ const VaultStatus = Object.freeze({
   OK: 'OK',
   EMPTY: 'EMPTY',
   UNSUPPORTED_STORAGE: 'UNSUPPORTED_STORAGE',
+  UNAVAILABLE: 'UNAVAILABLE',
+  DECRYPT_FAILED: 'DECRYPT_FAILED',
   CORRUPTED: 'CORRUPTED',
   IN_MEMORY_ONLY: 'IN_MEMORY_ONLY'
 });
@@ -128,11 +243,15 @@ class ExternalSessionVault {
   _writeProvidersEnvelope(providersMap) {
     const payloadObj = { providers: toPlainProviderObject(providersMap) };
     const plaintext = JSON.stringify(payloadObj);
-    const encryptedBuf = this.safeStorage.encryptString(plaintext);
+    const encryptedRaw = this.safeStorage.encryptString(plaintext);
+    const encryptedBuf = Buffer.from(encryptedRaw);
+    if (encryptedBuf.length === 0) {
+      throw new Error('OS secure storage returned empty ciphertext');
+    }
     const envelope = {
       schemaVersion: VAULT_SCHEMA_VERSION,
       updatedAt: Date.now(),
-      payload: Buffer.from(encryptedBuf).toString('base64')
+      payload: encryptedBuf.toString('base64')
     };
 
     const dir = path.dirname(this.vaultPath);
@@ -200,21 +319,21 @@ class ExternalSessionVault {
     let raw;
     try {
       raw = fs.readFileSync(this.vaultPath, 'utf8');
-    } catch (_) {
-      const quarantinedPath = this._quarantineCorruptFile();
+    } catch (err) {
+      // Do not quarantine on transient IO errors (EBUSY/EACCES/EIO); preserve the vault file.
       return {
         ok: false,
-        status: VaultStatus.CORRUPTED,
+        status: VaultStatus.UNAVAILABLE,
         persisted: false,
         migrated: false,
         providers: createEmptyProviderMap(),
-        quarantinedPath,
-        storageWarning: 'Stored session could not be read and was quarantined'
+        error: err && err.code ? `Vault read failed (${err.code})` : 'Vault read failed',
+        storageWarning: 'Stored session could not be read temporarily; original vault file was preserved'
       };
     }
 
-    let decryptedPayload;
     let sourceVersion;
+    let encryptedBuf;
     try {
       const envelope = JSON.parse(raw);
       if (
@@ -227,8 +346,43 @@ class ExternalSessionVault {
         throw new Error('Invalid vault envelope');
       }
       sourceVersion = envelope.schemaVersion;
-      const encryptedBuf = Buffer.from(envelope.payload, 'base64');
-      const decrypted = this.safeStorage.decryptString(encryptedBuf);
+      encryptedBuf = Buffer.from(envelope.payload, 'base64');
+      if (encryptedBuf.length === 0) {
+        throw new Error('Empty encrypted vault payload');
+      }
+    } catch (_) {
+      const quarantinedPath = this._quarantineCorruptFile();
+      return {
+        ok: false,
+        status: VaultStatus.CORRUPTED,
+        persisted: false,
+        migrated: false,
+        providers: createEmptyProviderMap(),
+        quarantinedPath,
+        storageWarning: quarantinedPath
+          ? 'Stored session envelope was corrupted and quarantined'
+          : 'Stored session envelope was corrupted and preserved'
+      };
+    }
+
+    let decrypted;
+    try {
+      decrypted = this.safeStorage.decryptString(encryptedBuf);
+    } catch (_) {
+      // Do not quarantine on decrypt failure (OS keyring/DPAPI may be locked or unavailable).
+      return {
+        ok: false,
+        status: VaultStatus.DECRYPT_FAILED,
+        persisted: false,
+        migrated: false,
+        providers: createEmptyProviderMap(),
+        error: 'Vault decryption failed',
+        storageWarning: 'Stored session could not be decrypted; original vault file was preserved'
+      };
+    }
+
+    let decryptedPayload;
+    try {
       decryptedPayload = JSON.parse(decrypted);
       if (!decryptedPayload || typeof decryptedPayload !== 'object' || Array.isArray(decryptedPayload)) {
         throw new Error('Invalid decrypted session payload');
@@ -242,7 +396,9 @@ class ExternalSessionVault {
         migrated: false,
         providers: createEmptyProviderMap(),
         quarantinedPath,
-        storageWarning: 'Stored session was corrupted and quarantined'
+        storageWarning: quarantinedPath
+          ? 'Stored session payload was corrupted and quarantined'
+          : 'Stored session payload was corrupted and preserved'
       };
     }
 
@@ -296,16 +452,46 @@ class ExternalSessionVault {
         migrated: false,
         providers: createEmptyProviderMap(),
         quarantinedPath,
-        storageWarning: 'Stored session payload was corrupted and quarantined'
+        storageWarning: quarantinedPath
+          ? 'Stored session payload was corrupted and quarantined'
+          : 'Stored session payload was corrupted and preserved'
       };
+    }
+
+    const providers = copyProviderMap(decryptedPayload.providers);
+    let migrated = false;
+    if (
+      Object.prototype.hasOwnProperty.call(providers, DEFAULT_PROVIDER_ID) &&
+      isSingleSpotifyWebRecord(providers[DEFAULT_PROVIDER_ID])
+    ) {
+      const normalized = normalizeSpotifyMultiAccountRecord(providers[DEFAULT_PROVIDER_ID]);
+      if (normalized.migrated && normalized.record) {
+        providers[DEFAULT_PROVIDER_ID] = normalized.record;
+        migrated = true;
+      }
+    }
+
+    if (migrated && persistMigration) {
+      try {
+        this._writeProvidersEnvelope(providers);
+      } catch (_) {
+        return {
+          ok: true,
+          status: VaultStatus.OK,
+          persisted: false,
+          migrated: false,
+          providers,
+          storageWarning: 'Vault migration could not be persisted; original vault file was preserved'
+        };
+      }
     }
 
     return {
       ok: true,
       status: VaultStatus.OK,
       persisted: true,
-      migrated: false,
-      providers: copyProviderMap(decryptedPayload.providers),
+      migrated,
+      providers,
       storageWarning: null
     };
   }
@@ -320,6 +506,7 @@ class ExternalSessionVault {
         status: state.status,
         persisted: false,
         data: null,
+        ...(state.error ? { error: state.error } : {}),
         ...(state.quarantinedPath ? { quarantinedPath: state.quarantinedPath } : {}),
         storageWarning: state.storageWarning || null
       };
@@ -329,7 +516,7 @@ class ExternalSessionVault {
     if (!record) {
       return {
         ok: true,
-        status: state.status === VaultStatus.IN_MEMORY_ONLY ? VaultStatus.EMPTY : VaultStatus.EMPTY,
+        status: VaultStatus.EMPTY,
         persisted: state.migrated ? true : false,
         ...(state.migrated ? { migrated: true } : {}),
         data: null,
@@ -342,7 +529,7 @@ class ExternalSessionVault {
       status: state.status === VaultStatus.IN_MEMORY_ONLY ? VaultStatus.IN_MEMORY_ONLY : VaultStatus.OK,
       persisted: state.status !== VaultStatus.IN_MEMORY_ONLY && state.persisted,
       ...(state.migrated ? { migrated: true } : {}),
-      data: { ...record },
+      data: cloneValue(record),
       storageWarning: state.storageWarning || null
     };
   }
@@ -359,7 +546,7 @@ class ExternalSessionVault {
         const nextProviders = this._memoryProviders
           ? copyProviderMap(this._memoryProviders)
           : createEmptyProviderMap();
-        nextProviders[id] = { ...sessionData };
+        nextProviders[id] = cloneValue(sessionData);
         this._memoryProviders = nextProviders;
         return {
           ok: true,
@@ -394,20 +581,23 @@ class ExternalSessionVault {
     let nextProviders;
     if (existing.ok) {
       nextProviders = copyProviderMap(existing.providers);
-    } else if (existing.status === VaultStatus.CORRUPTED) {
-      // Corrupt file was already quarantined; start a fresh v3 envelope.
+    } else if (existing.status === VaultStatus.CORRUPTED && existing.quarantinedPath) {
+      // Corrupt file was safely quarantined; start a fresh v3 envelope.
       nextProviders = createEmptyProviderMap();
     } else {
+      // Fail closed if storage is unavailable, decrypt failed, or the corrupt file could not be quarantined.
       return {
         ok: false,
         status: existing.status,
         persisted: false,
         inMemoryOnly: false,
+        ...(existing.error ? { error: existing.error } : {}),
+        ...(existing.quarantinedPath ? { quarantinedPath: existing.quarantinedPath } : {}),
         storageWarning: existing.storageWarning || 'OS credential encryption is not available'
       };
     }
 
-    nextProviders[id] = { ...sessionData };
+    nextProviders[id] = cloneValue(sessionData);
     this._writeProvidersEnvelope(nextProviders);
     this._memoryProviders = null;
 
@@ -470,6 +660,7 @@ class ExternalSessionVault {
         status: existing.status,
         deleted: false,
         remainingProviders: [],
+        ...(existing.error ? { error: existing.error } : {}),
         ...(existing.quarantinedPath ? { quarantinedPath: existing.quarantinedPath } : {}),
         storageWarning: existing.storageWarning || null
       };
@@ -506,6 +697,7 @@ class ExternalSessionVault {
         ok: false,
         status: state.status,
         providers: [],
+        ...(state.error ? { error: state.error } : {}),
         ...(state.quarantinedPath ? { quarantinedPath: state.quarantinedPath } : {}),
         storageWarning: state.storageWarning || null
       };
@@ -529,14 +721,12 @@ class ExternalSessionVault {
 
   _quarantineCorruptFile() {
     if (!this.vaultPath || !fs.existsSync(this.vaultPath)) return null;
-    const quarantinedPath = `${this.vaultPath}.corrupt.${Date.now()}`;
+    const quarantinedPath = `${this.vaultPath}.corrupt.${Date.now()}.${crypto.randomBytes(3).toString('hex')}`;
     try {
       fs.renameSync(this.vaultPath, quarantinedPath);
       return quarantinedPath;
     } catch (_) {
-      try {
-        fs.unlinkSync(this.vaultPath);
-      } catch (_) {}
+      // Non-destructive: do not unlink an un-quarantined file that may contain recoverable data.
       return null;
     }
   }
@@ -560,5 +750,7 @@ module.exports = {
   ExternalSessionVault,
   VAULT_SCHEMA_VERSION,
   DEFAULT_PROVIDER_ID,
-  VaultStatus
+  VaultStatus,
+  isMultiAccountRecord,
+  normalizeSpotifyMultiAccountRecord
 };

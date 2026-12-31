@@ -4,29 +4,51 @@
   'use strict';
 
   const STATES = Object.freeze({
-    DISCONNECTED: 'DISCONNECTED',
-    CONFIG_REQUIRED: 'CONFIG_REQUIRED',
-    READY: 'READY',
-    OPENING_BROWSER: 'OPENING_BROWSER',
+    NOT_CONNECTED: 'NOT_CONNECTED',
+    OPENING: 'OPENING',
     WAITING_FOR_USER: 'WAITING_FOR_USER',
-    WAITING_FOR_CALLBACK: 'WAITING_FOR_CALLBACK',
-    PAIRING: 'PAIRING',
     VERIFYING: 'VERIFYING',
     CONNECTED: 'CONNECTED',
-    REAUTH_REQUIRED: 'REAUTH_REQUIRED',
+    EXPIRED: 'EXPIRED',
     CANCELLED: 'CANCELLED',
-    ERROR: 'ERROR'
+    FAILED: 'FAILED',
+    NETWORK_BLOCKED: 'NETWORK_BLOCKED'
   });
 
   const VALID_STATES = new Set(Object.values(STATES));
   const PROVIDERS = ['youtube', 'spotify', 'soundcloud'];
-  const SPOTIFY_CLIENT_ID_RE = /^[a-f0-9]{32}$/i;
-  const SOUNDCLOUD_BLOCKED_DEFAULT_MSG =
-    'SoundCloud account login requires an Eclipse OAuth broker server because SoundCloud requires a confidential client secret for token exchange and refresh.';
-  const SPOTIFY_LEGACY_REAUTH_MSG =
-    'Legacy web session preserved — reconnect with official Spotify OAuth or disconnect';
-  const SPOTIFY_REDIRECT_HINT = 'http://127.0.0.1:<ephemeral-port>/callback';
   const MAX_CANCELLED_OP_HISTORY = 40;
+  const CLOSE_TRANSITION_MS = 200;
+
+  const PROVIDER_META = Object.freeze({
+    youtube: {
+      name: 'YouTube Music',
+      connectLabel: 'Connect YouTube Music',
+      reconnectLabel: 'Reconnect YouTube Music',
+      statusAccent: '#4ade80',
+      connectedFallback: 'YouTube Music session verified and connected.',
+      waitingMessage: 'Finish signing in to YouTube Music in the popup window.',
+      verifyingMessage: 'Verifying your YouTube Music session...'
+    },
+    spotify: {
+      name: 'Spotify',
+      connectLabel: 'Connect Spotify',
+      reconnectLabel: 'Reconnect Spotify',
+      statusAccent: '#1ed760',
+      connectedFallback: 'Spotify session verified and connected.',
+      waitingMessage: 'Finish signing in to Spotify in the popup window.',
+      verifyingMessage: 'Verifying your Spotify session...'
+    },
+    soundcloud: {
+      name: 'SoundCloud',
+      connectLabel: 'Connect SoundCloud',
+      reconnectLabel: 'Reconnect SoundCloud',
+      statusAccent: '#ff8a50',
+      connectedFallback: 'SoundCloud session verified and connected.',
+      waitingMessage: 'Finish signing in to SoundCloud in the popup window.',
+      verifyingMessage: 'Verifying your SoundCloud session...'
+    }
+  });
 
   let opCounter = 0;
   let listenersAttached = false;
@@ -34,14 +56,27 @@
   let unsubscribers = [];
   let activeProvider = 'youtube';
   let previouslyFocusedEl = null;
-  let ytmPairingTimer = null;
-  let ytmPairingExpiresAt = 0;
-  let ytmExportedPath = '';
-  let ytmCandidatesToken = '';
-  let ytmProfilesFetchSeq = 0;
-  let spClientIdDirty = false;
+  let closeTimer = null;
+  let openRafToken = 0;
+  let openRaf1 = 0;
+  let openRaf2 = 0;
+  let resizeBound = false;
 
   const cancelledOpIds = new Set();
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatNetworkBlockedMessage(provider) {
+    const meta = PROVIDER_META[provider] || PROVIDER_META.youtube;
+    return `${meta.name} can't be reached on this network. Some internet providers block it. Switch to another network or turn on a VPN, then try again.`;
+  }
 
   function rememberCancelledOp(opId) {
     if (!opId) return;
@@ -58,33 +93,32 @@
     return `${provider}-${Date.now()}-${opCounter}-${rand}`;
   }
 
-  function createProviderModel(defaultState) {
+  function createProviderModel() {
     return {
-      state: defaultState,
+      state: STATES.NOT_CONNECTED,
       connected: false,
-      configured: false,
       operationId: null,
       statusFetchSeq: 0,
       account: null,
+      accounts: [],
+      activeAccountId: null,
+      pendingToken: '',
+      candidates: [],
+      googleDataOAuth: null,
       message: '',
       error: '',
       errorCode: '',
-      reauthRequired: false,
-      legacyWebSessionPreserved: false,
-      googleDataOAuth: null,
-      clientIdConfigured: false,
-      redirectUriHint: SPOTIFY_REDIRECT_HINT,
-      brokerMessage: SOUNDCLOUD_BLOCKED_DEFAULT_MSG,
-      busy: false,
+      unreachable: false,
       inMemoryOnly: false,
-      storageWarning: ''
+      storageWarning: '',
+      busy: false
     };
   }
 
   const models = {
-    youtube: createProviderModel(STATES.DISCONNECTED),
-    spotify: createProviderModel(STATES.CONFIG_REQUIRED),
-    soundcloud: createProviderModel(STATES.CONFIG_REQUIRED)
+    youtube: createProviderModel(),
+    spotify: createProviderModel(),
+    soundcloud: createProviderModel()
   };
 
   function getApi() {
@@ -105,6 +139,10 @@
     }
   }
 
+  function getEl(id) {
+    return document.getElementById(id);
+  }
+
   function setHidden(el, hidden) {
     if (!el) return;
     el.classList.toggle('hidden', Boolean(hidden));
@@ -115,41 +153,54 @@
     el.textContent = value == null ? '' : String(value);
   }
 
+  function shouldSkipTransitions() {
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      try {
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return true;
+      } catch (_) {}
+    }
+    const html = document.documentElement;
+    const body = document.body;
+    if (html && html.classList.contains('eclipse-governor-paused')) return true;
+    if (!body) return false;
+    return (
+      body.classList.contains('perf') ||
+      body.classList.contains('unfocused') ||
+      body.classList.contains('app-paused') ||
+      body.classList.contains('hidden-window')
+    );
+  }
+
   function getStateLabel(state) {
     switch (state) {
-      case STATES.DISCONNECTED: return 'Not connected';
-      case STATES.CONFIG_REQUIRED: return 'Setup required';
-      case STATES.READY: return 'Ready';
-      case STATES.OPENING_BROWSER: return 'Opening browser';
+      case STATES.OPENING: return 'Opening sign-in';
       case STATES.WAITING_FOR_USER: return 'Waiting for sign-in';
-      case STATES.WAITING_FOR_CALLBACK: return 'Waiting for callback';
-      case STATES.PAIRING: return 'Pairing';
       case STATES.VERIFYING: return 'Verifying';
       case STATES.CONNECTED: return 'Connected';
-      case STATES.REAUTH_REQUIRED: return 'Reconnect required';
+      case STATES.EXPIRED: return 'Expired';
       case STATES.CANCELLED: return 'Cancelled';
-      case STATES.ERROR: return 'Error';
-      default: return 'Not connected';
+      case STATES.FAILED: return 'Failed';
+      case STATES.NETWORK_BLOCKED: return 'Unreachable';
+      case STATES.NOT_CONNECTED:
+      default:
+        return 'Not connected';
     }
   }
 
   function getStateTone(state) {
     switch (state) {
       case STATES.CONNECTED: return 'connected';
-      case STATES.READY: return 'ready';
-      case STATES.OPENING_BROWSER:
+      case STATES.OPENING:
       case STATES.WAITING_FOR_USER:
-      case STATES.WAITING_FOR_CALLBACK:
-      case STATES.PAIRING:
       case STATES.VERIFYING:
         return 'pending';
-      case STATES.REAUTH_REQUIRED:
-      case STATES.CONFIG_REQUIRED:
+      case STATES.EXPIRED:
         return 'warning';
-      case STATES.ERROR:
+      case STATES.FAILED:
+      case STATES.NETWORK_BLOCKED:
         return 'error';
       case STATES.CANCELLED:
-      case STATES.DISCONNECTED:
+      case STATES.NOT_CONNECTED:
       default:
         return 'idle';
     }
@@ -157,10 +208,8 @@
 
   function isActiveFlowState(state) {
     return (
-      state === STATES.OPENING_BROWSER ||
+      state === STATES.OPENING ||
       state === STATES.WAITING_FOR_USER ||
-      state === STATES.WAITING_FOR_CALLBACK ||
-      state === STATES.PAIRING ||
       state === STATES.VERIFYING
     );
   }
@@ -168,18 +217,28 @@
   function normalizeState(rawState, fallback) {
     const upper = typeof rawState === 'string' ? rawState.trim().toUpperCase() : '';
     if (VALID_STATES.has(upper)) return upper;
-    if (upper === 'BLOCKED_CONFIG') return STATES.CONFIG_REQUIRED;
-    if (upper === 'NOT_CONFIGURED') return STATES.CONFIG_REQUIRED;
-    if (upper === 'UNPAIRED') return STATES.DISCONNECTED;
+    if (upper === 'OPENING_BROWSER' || upper === 'LAUNCHING') return STATES.OPENING;
+    if (upper === 'WAITING_FOR_CALLBACK' || upper === 'PAIRING' || upper === 'SIGNING_IN') return STATES.WAITING_FOR_USER;
     if (upper === 'READY_CONNECTED') return STATES.CONNECTED;
-    if (upper === 'SIGNING_IN') return STATES.WAITING_FOR_CALLBACK;
-    if (upper === 'EXPIRED') return STATES.REAUTH_REQUIRED;
+    if (upper === 'REAUTH_REQUIRED') return STATES.EXPIRED;
     if (upper === 'CANCELED') return STATES.CANCELLED;
-    return fallback || STATES.DISCONNECTED;
+    if (upper === 'ERROR') return STATES.FAILED;
+    if (upper === 'DISCONNECTED' || upper === 'UNPAIRED' || upper === 'READY') return STATES.NOT_CONNECTED;
+    return fallback || STATES.NOT_CONNECTED;
+  }
+
+  function sanitizeAvatarUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    return /^https:\/\//i.test(trimmed) ? trimmed : '';
   }
 
   function sanitizeAccount(raw) {
     if (!raw || typeof raw !== 'object') return null;
+    const id = typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim()
+      : (typeof raw.accountId === 'string' && raw.accountId.trim() ? raw.accountId.trim() : '');
     const displayName =
       (typeof raw.displayName === 'string' && raw.displayName.trim()) ||
       (typeof raw.name === 'string' && raw.name.trim()) ||
@@ -188,23 +247,44 @@
       (typeof raw.email === 'string' && raw.email.trim()) ||
       '';
     const sub =
-      (typeof raw.email === 'string' && raw.email.trim() && raw.email.trim() !== displayName ? raw.email.trim() : '') ||
       (typeof raw.handle === 'string' && raw.handle.trim() && raw.handle.trim() !== displayName ? raw.handle.trim() : '') ||
-      (typeof raw.id === 'string' && raw.id.trim() ? '' : '');
-    const avatarUrl =
-      (typeof raw.avatarUrl === 'string' && /^https?:\/\//i.test(raw.avatarUrl) ? raw.avatarUrl : '') ||
-      (typeof raw.avatar === 'string' && /^https?:\/\//i.test(raw.avatar) ? raw.avatar : '') ||
+      (typeof raw.email === 'string' && raw.email.trim() && raw.email.trim() !== displayName ? raw.email.trim() : '') ||
       '';
-    if (!displayName && !sub && !avatarUrl) return null;
+    const avatarUrl = sanitizeAvatarUrl(raw.avatarUrl || raw.avatar || '');
+    if (!id && !displayName && !sub && !avatarUrl) return null;
     return {
+      id,
       displayName: displayName || 'Connected account',
       sub,
-      avatarUrl
+      avatarUrl,
+      expired: Boolean(raw.expired),
+      isActive: Boolean(raw.isActive)
     };
   }
 
-  function getEl(id) {
-    return document.getElementById(id);
+  function sanitizeAccountsList(rawList, activeId) {
+    if (!Array.isArray(rawList)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+      const clean = sanitizeAccount(item);
+      if (!clean) continue;
+      if (clean.id) {
+        if (seen.has(clean.id)) continue;
+        seen.add(clean.id);
+      }
+      if (activeId && clean.id === activeId) {
+        clean.isActive = true;
+      }
+      out.push(clean);
+    }
+    return out;
+  }
+
+  function getPrefix(provider) {
+    if (provider === 'youtube') return 'ic-ytm';
+    if (provider === 'spotify') return 'ic-sp';
+    return 'ic-sc';
   }
 
   function dom() {
@@ -213,156 +293,97 @@
       btnClose: getEl('ic-btn-close'),
       btnRefreshAll: getEl('ic-refresh-all'),
       tabsBar: getEl('ic-tabs'),
-      tabYoutube: getEl('ic-tab-youtube'),
-      tabSpotify: getEl('ic-tab-spotify'),
-      tabSoundcloud: getEl('ic-tab-soundcloud'),
-      paneYoutube: getEl('ic-pane-youtube'),
-      paneSpotify: getEl('ic-pane-spotify'),
-      paneSoundcloud: getEl('ic-pane-soundcloud'),
-      tabDotYoutube: getEl('ic-tab-dot-youtube'),
-      tabDotSpotify: getEl('ic-tab-dot-spotify'),
-      tabDotSoundcloud: getEl('ic-tab-dot-soundcloud'),
-
-      // Settings cards
-      settingsYtmStatus: getEl('settings-ytm-account-status'),
-      settingsYtmBtn: getEl('btn-settings-connect-ytm'),
-      settingsSpStatus: getEl('settings-spotify-account-status'),
-      settingsSpBtn: getEl('btn-open-external-session'),
-      settingsScStatus: getEl('settings-soundcloud-account-status'),
-      settingsScBtn: getEl('btn-settings-connect-soundcloud'),
-
-      // YouTube Music
-      ytmBadge: getEl('ic-ytm-state-badge'),
+      body: getEl('ic-body'),
+      tabs: {
+        youtube: getEl('ic-tab-youtube'),
+        spotify: getEl('ic-tab-spotify'),
+        soundcloud: getEl('ic-tab-soundcloud')
+      },
+      panes: {
+        youtube: getEl('ic-pane-youtube'),
+        spotify: getEl('ic-pane-spotify'),
+        soundcloud: getEl('ic-pane-soundcloud')
+      },
+      tabDots: {
+        youtube: getEl('ic-tab-dot-youtube'),
+        spotify: getEl('ic-tab-dot-spotify'),
+        soundcloud: getEl('ic-tab-dot-soundcloud')
+      },
+      settings: {
+        youtube: { status: getEl('settings-ytm-account-status'), btn: getEl('btn-settings-connect-ytm') },
+        spotify: { status: getEl('settings-spotify-account-status'), btn: getEl('btn-open-external-session') },
+        soundcloud: { status: getEl('settings-soundcloud-account-status'), btn: getEl('btn-settings-connect-soundcloud') }
+      },
       ytmGoogleOauthBadge: getEl('ic-ytm-google-oauth-badge'),
-      ytmAccountBox: getEl('ic-ytm-account-box'),
-      ytmAccountName: getEl('ic-ytm-account-name'),
-      ytmAccountMeta: getEl('ic-ytm-account-meta'),
-      ytmOpenBrowser: getEl('ic-ytm-open-browser'),
-      ytmStartPairing: getEl('ic-ytm-start-pairing'),
-      ytmCancelPairing: getEl('ic-ytm-cancel-pairing'),
-      ytmExportExt: getEl('ic-ytm-export-ext'),
-      ytmRevealExt: getEl('ic-ytm-reveal-ext'),
-      ytmOpenChromeExt: getEl('ic-ytm-open-chrome-ext'),
-      ytmOpenEdgeExt: getEl('ic-ytm-open-edge-ext'),
-      ytmOpenBraveExt: getEl('ic-ytm-open-brave-ext'),
-      ytmPairingInfo: getEl('ic-ytm-pairing-info'),
-      ytmPairingPort: getEl('ic-ytm-pairing-port'),
-      ytmPairingNonce: getEl('ic-ytm-pairing-nonce'),
-      ytmPairingCountdown: getEl('ic-ytm-pairing-countdown'),
-      ytmCopyPort: getEl('ic-ytm-copy-port'),
-      ytmCopyNonce: getEl('ic-ytm-copy-nonce'),
-      ytmCopyAll: getEl('ic-ytm-copy-all'),
-      ytmRefreshProfiles: getEl('ic-ytm-refresh-profiles'),
-      ytmProfilesList: getEl('ic-ytm-profiles-list'),
       ytmCandidatesWrap: getEl('ic-ytm-candidates-wrap'),
-      ytmCandidatesList: getEl('ic-ytm-candidates-list'),
-      ytmRetry: getEl('ic-ytm-retry'),
-      ytmDisconnect: getEl('ic-ytm-disconnect'),
-      ytmMessage: getEl('ic-ytm-message'),
-      ytmOpenImport: getEl('ic-ytm-open-import'),
+      ytmCandidatesList: getEl('ic-ytm-candidates-list')
+    };
+  }
 
-      // Spotify
-      spBadge: getEl('ic-sp-state-badge'),
-      spReauthBanner: getEl('ic-sp-reauth-banner'),
-      spStorageBanner: getEl('ic-sp-storage-banner'),
-      spAccountBox: getEl('ic-sp-account-box'),
-      spAccountAvatar: getEl('ic-sp-account-avatar'),
-      spAccountName: getEl('ic-sp-account-name'),
-      spAccountMeta: getEl('ic-sp-account-meta'),
-      spClientId: getEl('ic-sp-client-id'),
-      spSaveClientId: getEl('ic-sp-save-client-id'),
-      spClientIdHint: getEl('ic-sp-client-id-hint'),
-      spRedirectHint: getEl('ic-sp-redirect-hint'),
-      spIncludeLibrary: getEl('ic-sp-include-library'),
-      spConnect: getEl('ic-sp-connect'),
-      spCancel: getEl('ic-sp-cancel'),
-      spRetry: getEl('ic-sp-retry'),
-      spDisconnect: getEl('ic-sp-disconnect'),
-      spMessage: getEl('ic-sp-message'),
-      spOpenImport: getEl('ic-sp-open-import'),
-
-      // SoundCloud
-      scBadge: getEl('ic-sc-state-badge'),
-      scConfigBanner: getEl('ic-sc-config-banner'),
-      scAccountBox: getEl('ic-sc-account-box'),
-      scAccountAvatar: getEl('ic-sc-account-avatar'),
-      scAccountName: getEl('ic-sc-account-name'),
-      scAccountMeta: getEl('ic-sc-account-meta'),
-      scConnect: getEl('ic-sc-connect'),
-      scCancel: getEl('ic-sc-cancel'),
-      scRetry: getEl('ic-sc-retry'),
-      scDisconnect: getEl('ic-sc-disconnect'),
-      scMessage: getEl('ic-sc-message'),
-      scOpenImport: getEl('ic-sc-open-import')
+  function getProviderDom(provider) {
+    const p = getPrefix(provider);
+    return {
+      badge: getEl(`${p}-state-badge`),
+      blockedBanner: getEl(`${p}-blocked-banner`),
+      blockedText: getEl(`${p}-blocked-text`),
+      blockedRetry: getEl(`${p}-blocked-retry`),
+      blockedClose: getEl(`${p}-blocked-close`),
+      storageBanner: getEl(`${p}-storage-banner`),
+      accountSection: getEl(`${p}-account-section`),
+      accountAvatar: getEl(`${p}-account-avatar`),
+      accountName: getEl(`${p}-account-name`),
+      accountMeta: getEl(`${p}-account-meta`),
+      accountStatusPill: getEl(`${p}-account-status-pill`),
+      accountList: getEl(`${p}-accounts-list`),
+      disconnect: getEl(`${p}-disconnect`),
+      connect: getEl(`${p}-connect`),
+      cancel: getEl(`${p}-cancel`),
+      message: getEl(`${p}-message`),
+      openImport: getEl(`${p}-open-import`)
     };
   }
 
   function isEventStale(provider, payload) {
     if (!payload || typeof payload !== 'object') return true;
+    const m = models[provider];
     const opId = typeof payload.operationId === 'string' && payload.operationId.trim()
       ? payload.operationId.trim()
       : null;
-    if (!opId) return false;
-    if (cancelledOpIds.has(opId)) return true;
-    const activeOpId = models[provider].operationId;
-    if (activeOpId && opId !== activeOpId) {
-      return true;
+    if (!opId) {
+      // Never allow an unfenced event without operationId to override an active or recently cancelled flow.
+      if (m.operationId || isActiveFlowState(m.state) || m.state === STATES.CANCELLED) {
+        return true;
+      }
+      return false;
     }
+    if (cancelledOpIds.has(opId)) return true;
+    if (m.operationId && opId !== m.operationId) return true;
     return false;
   }
 
-  function stopYtmPairingCountdown() {
-    if (ytmPairingTimer) {
-      clearInterval(ytmPairingTimer);
-      ytmPairingTimer = null;
-    }
-    ytmPairingExpiresAt = 0;
-  }
-
-  function startYtmPairingCountdown(expiresAt) {
-    stopYtmPairingCountdown();
-    const fallback = Date.now() + 120000;
-    ytmPairingExpiresAt = typeof expiresAt === 'number' && expiresAt > Date.now() ? expiresAt : fallback;
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((ytmPairingExpiresAt - Date.now()) / 1000));
-      setText(dom().ytmPairingCountdown, `${remaining}`);
-      if (remaining <= 0) {
-        stopYtmPairingCountdown();
-        const m = models.youtube;
-        if (m.state === STATES.PAIRING) {
-          m.state = STATES.ERROR;
-          m.busy = false;
-          m.operationId = null;
-          m.error = 'Pairing timed out. Start pairing again and approve in your browser extension.';
-          renderAll();
-        }
-      }
-    };
-    tick();
-    ytmPairingTimer = setInterval(tick, 1000);
-  }
-
   function dispatchStateChange(provider) {
+    const m = models[provider];
     try {
       window.dispatchEvent(new CustomEvent('eclipse:integration-state-change', {
         detail: {
           provider,
-          state: models[provider].state,
-          connected: models[provider].connected,
-          configured: models[provider].configured,
-          reauthRequired: models[provider].reauthRequired,
-          legacyWebSessionPreserved: models[provider].legacyWebSessionPreserved
+          state: m.state,
+          connected: m.connected,
+          account: m.account ? { ...m.account } : null,
+          accounts: m.accounts.map((a) => ({ ...a })),
+          activeAccountId: m.activeAccountId,
+          errorCode: m.errorCode,
+          unreachable: m.unreachable
         }
       }));
     } catch (_) {}
   }
 
-  function updateBadgeEl(el, state, customLabel) {
+  function updateBadgeEl(el, state) {
     if (!el) return;
-    const tone = getStateTone(state);
-    el.textContent = customLabel || getStateLabel(state);
+    el.textContent = getStateLabel(state);
     el.dataset.state = state;
-    el.dataset.tone = tone;
+    el.dataset.tone = getStateTone(state);
   }
 
   function setInlineMessage(el, text, tone) {
@@ -370,8 +391,8 @@
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) {
       el.textContent = '';
-      el.classList.add('hidden');
       el.dataset.tone = 'info';
+      el.classList.add('hidden');
       return;
     }
     el.textContent = clean;
@@ -381,670 +402,537 @@
 
   function updateSettingsCards() {
     const d = dom();
-
-    // YouTube Music card
-    const ytm = models.youtube;
-    if (d.settingsYtmStatus) {
-      if (ytm.connected) {
-        d.settingsYtmStatus.textContent = ytm.account && ytm.account.displayName
-          ? `Connected: ${ytm.account.displayName}`
-          : tr('Connected', 'Connected');
-        d.settingsYtmStatus.style.color = '#4caf50';
-      } else if (ytm.state === STATES.REAUTH_REQUIRED) {
-        d.settingsYtmStatus.textContent = 'Reconnect required';
-        d.settingsYtmStatus.style.color = '#ffb74d';
-      } else if (isActiveFlowState(ytm.state)) {
-        d.settingsYtmStatus.textContent = getStateLabel(ytm.state);
-        d.settingsYtmStatus.style.color = 'var(--md-sys-color-primary)';
-      } else if (ytm.state === STATES.ERROR) {
-        d.settingsYtmStatus.textContent = ytm.error || 'Connection error';
-        d.settingsYtmStatus.style.color = '#ef5350';
-      } else {
-        d.settingsYtmStatus.textContent = tr('Not connected', 'Not connected');
-        d.settingsYtmStatus.style.color = 'var(--md-sys-color-outline)';
+    for (const provider of PROVIDERS) {
+      const card = d.settings[provider];
+      const meta = PROVIDER_META[provider];
+      const m = models[provider];
+      if (card.status) {
+        if (m.connected) {
+          card.status.textContent = (m.account && m.account.displayName)
+            ? `Connected: ${m.account.displayName}`
+            : tr('Connected', 'Connected');
+          card.status.style.color = meta.statusAccent;
+        } else if (m.state === STATES.EXPIRED) {
+          card.status.textContent = 'Reconnect required';
+          card.status.style.color = '#fbbf24';
+        } else if (isActiveFlowState(m.state)) {
+          card.status.textContent = getStateLabel(m.state);
+          card.status.style.color = 'var(--md-sys-color-primary)';
+        } else if (m.state === STATES.NETWORK_BLOCKED) {
+          card.status.textContent = 'Unreachable on this network';
+          card.status.style.color = '#f87171';
+        } else if (m.state === STATES.FAILED) {
+          card.status.textContent = 'Connection failed';
+          card.status.style.color = '#f87171';
+        } else {
+          card.status.textContent = tr('Not connected', 'Not connected');
+          card.status.style.color = 'var(--md-sys-color-outline)';
+        }
       }
-    }
-    if (d.settingsYtmBtn) {
-      d.settingsYtmBtn.textContent = ytm.connected ? tr('Manage', 'Manage') : tr('Connect', 'Connect');
-      d.settingsYtmBtn.disabled = false;
-    }
-
-    // Spotify card
-    const sp = models.spotify;
-    if (d.settingsSpStatus) {
-      if (sp.connected) {
-        d.settingsSpStatus.textContent = sp.account && sp.account.displayName
-          ? `Connected: ${sp.account.displayName}`
-          : tr('Connected', 'Connected');
-        d.settingsSpStatus.style.color = '#1ed760';
-      } else if (sp.legacyWebSessionPreserved || sp.state === STATES.REAUTH_REQUIRED) {
-        d.settingsSpStatus.textContent = 'Reconnect required';
-        d.settingsSpStatus.style.color = '#ffb74d';
-      } else if (isActiveFlowState(sp.state)) {
-        d.settingsSpStatus.textContent = getStateLabel(sp.state);
-        d.settingsSpStatus.style.color = 'var(--md-sys-color-primary)';
-      } else if (sp.state === STATES.CONFIG_REQUIRED) {
-        d.settingsSpStatus.textContent = 'Client ID required';
-        d.settingsSpStatus.style.color = 'var(--md-sys-color-outline)';
-      } else if (sp.state === STATES.ERROR) {
-        d.settingsSpStatus.textContent = 'Connection error';
-        d.settingsSpStatus.style.color = '#ef5350';
-      } else {
-        d.settingsSpStatus.textContent = tr('Not connected', 'Not connected');
-        d.settingsSpStatus.style.color = 'var(--md-sys-color-outline)';
+      if (card.btn) {
+        if (m.connected) {
+          card.btn.textContent = tr('Manage', 'Manage');
+        } else if (m.state === STATES.EXPIRED) {
+          card.btn.textContent = tr('Reconnect', 'Reconnect');
+        } else {
+          card.btn.textContent = tr('Connect', 'Connect');
+        }
+        card.btn.disabled = false;
       }
-    }
-    if (d.settingsSpBtn) {
-      d.settingsSpBtn.textContent = sp.connected ? tr('Manage', 'Manage') : tr('Connect', 'Connect');
-      d.settingsSpBtn.disabled = false;
-    }
-
-    // SoundCloud card
-    const sc = models.soundcloud;
-    if (d.settingsScStatus) {
-      if (sc.connected) {
-        d.settingsScStatus.textContent = sc.account && sc.account.displayName
-          ? `Connected: ${sc.account.displayName}`
-          : tr('Connected', 'Connected');
-        d.settingsScStatus.style.color = '#ff8a50';
-      } else if (sc.state === STATES.CONFIG_REQUIRED || !sc.configured) {
-        d.settingsScStatus.textContent = 'OAuth broker required';
-        d.settingsScStatus.style.color = '#ffb74d';
-      } else if (sc.state === STATES.REAUTH_REQUIRED) {
-        d.settingsScStatus.textContent = 'Reconnect required';
-        d.settingsScStatus.style.color = '#ffb74d';
-      } else if (isActiveFlowState(sc.state)) {
-        d.settingsScStatus.textContent = getStateLabel(sc.state);
-        d.settingsScStatus.style.color = 'var(--md-sys-color-primary)';
-      } else if (sc.state === STATES.ERROR) {
-        d.settingsScStatus.textContent = 'Connection error';
-        d.settingsScStatus.style.color = '#ef5350';
-      } else {
-        d.settingsScStatus.textContent = tr('Not connected', 'Not connected');
-        d.settingsScStatus.style.color = 'var(--md-sys-color-outline)';
-      }
-    }
-    if (d.settingsScBtn) {
-      d.settingsScBtn.textContent = sc.connected ? tr('Manage', 'Manage') : tr('Connect', 'Connect');
-      d.settingsScBtn.disabled = false;
     }
   }
 
   function renderTabDots(d) {
-    const map = [
-      [d.tabDotYoutube, models.youtube],
-      [d.tabDotSpotify, models.spotify],
-      [d.tabDotSoundcloud, models.soundcloud]
-    ];
-    for (const [dot, m] of map) {
+    for (const provider of PROVIDERS) {
+      const dot = d.tabDots[provider];
       if (!dot) continue;
-      dot.dataset.tone = getStateTone(m.state);
+      dot.dataset.tone = getStateTone(models[provider].state);
     }
   }
 
-  function renderYoutube(d) {
-    const m = models.youtube;
-    updateBadgeEl(d.ytmBadge, m.state);
+  function renderAccountSwitcher(provider, pd, m) {
+    if (!pd.accountList) return;
+    pd.accountList.textContent = '';
 
-    if (d.ytmGoogleOauthBadge) {
-      if (m.googleDataOAuth && typeof m.googleDataOAuth === 'object') {
-        const linked = m.googleDataOAuth.hasRefreshToken === true;
-        d.ytmGoogleOauthBadge.textContent = linked
-          ? 'Google Data OAuth: Authorized (separate from YouTube Music)'
-          : 'Google Data OAuth: Not linked';
-        d.ytmGoogleOauthBadge.dataset.tone = linked ? 'connected' : 'idle';
+    const accounts = Array.isArray(m.accounts) ? m.accounts : [];
+    const activeId = m.activeAccountId || (m.account && m.account.id) || '';
+    const inactiveAccounts = accounts.filter((acc) => !activeId || acc.id !== activeId);
+
+    if (accounts.length <= 1 || inactiveAccounts.length === 0) {
+      setHidden(pd.accountList, true);
+      return;
+    }
+
+    const label = document.createElement('div');
+    label.className = 'ic-switcher-label';
+    label.textContent = 'Switch account';
+    pd.accountList.appendChild(label);
+
+    for (const acc of inactiveAccounts) {
+      const row = document.createElement('div');
+      row.className = 'ic-account-row';
+
+      const switchBtn = document.createElement('button');
+      switchBtn.type = 'button';
+      switchBtn.className = 'ic-account-switch-btn';
+      switchBtn.disabled = isActiveFlowState(m.state);
+
+      if (acc.avatarUrl) {
+        const img = document.createElement('img');
+        img.className = 'ic-avatar ic-avatar-sm';
+        img.src = acc.avatarUrl;
+        img.alt = '';
+        img.addEventListener('error', () => { img.style.display = 'none'; }, { once: true });
+        switchBtn.appendChild(img);
+      }
+
+      const info = document.createElement('span');
+      info.className = 'ic-account-info';
+
+      const name = document.createElement('span');
+      name.className = 'ic-account-name';
+      name.textContent = acc.displayName || 'Saved account';
+      info.appendChild(name);
+
+      if (acc.expired || acc.sub) {
+        const sub = document.createElement('span');
+        sub.className = 'ic-account-meta';
+        sub.textContent = acc.expired ? 'Expired — sign in again' : acc.sub;
+        info.appendChild(sub);
+      }
+
+      switchBtn.appendChild(info);
+
+      const actionHint = document.createElement('span');
+      actionHint.className = 'ic-switch-pill';
+      actionHint.textContent = acc.expired ? 'Reconnect' : 'Switch';
+      switchBtn.appendChild(actionHint);
+
+      switchBtn.addEventListener('click', () => {
+        if (acc.expired) {
+          connectProvider(provider);
+        } else if (acc.id) {
+          switchAccount(provider, acc.id);
+        }
+      });
+
+      row.appendChild(switchBtn);
+
+      if (acc.id) {
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'btn-outline-pill ic-btn-xs ic-btn-danger';
+        removeBtn.textContent = 'Remove';
+        removeBtn.setAttribute('aria-label', `Remove ${acc.displayName || 'saved account'}`);
+        removeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          disconnectProvider(provider, acc.id);
+        });
+        row.appendChild(removeBtn);
+      }
+
+      pd.accountList.appendChild(row);
+    }
+
+    setHidden(pd.accountList, false);
+  }
+
+  function renderCandidates(d) {
+    if (!d.ytmCandidatesWrap || !d.ytmCandidatesList) return;
+    const m = models.youtube;
+    d.ytmCandidatesList.textContent = '';
+
+    if (!Array.isArray(m.candidates) || m.candidates.length === 0) {
+      setHidden(d.ytmCandidatesWrap, true);
+      return;
+    }
+
+    m.candidates.forEach((cand, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ic-candidate-row';
+
+      const identity = document.createElement('span');
+      identity.className = 'ic-account-identity';
+
+      const avatar = sanitizeAvatarUrl(cand && (cand.avatarUrl || cand.avatar));
+      if (avatar) {
+        const img = document.createElement('img');
+        img.className = 'ic-avatar ic-avatar-sm';
+        img.src = avatar;
+        img.alt = '';
+        img.addEventListener('error', () => { img.style.display = 'none'; }, { once: true });
+        identity.appendChild(img);
+      }
+
+      const info = document.createElement('span');
+      info.className = 'ic-account-info';
+
+      const name = document.createElement('span');
+      name.className = 'ic-candidate-name';
+      name.textContent = (cand && (cand.displayName || cand.name || cand.handle)) || `Account ${idx + 1}`;
+      info.appendChild(name);
+
+      if (cand && (cand.handle || cand.sub || cand.email)) {
+        const meta = document.createElement('span');
+        meta.className = 'ic-candidate-meta';
+        meta.textContent = cand.handle || cand.sub || cand.email;
+        info.appendChild(meta);
+      }
+
+      identity.appendChild(info);
+      btn.appendChild(identity);
+
+      const candidateIndex = Number.isInteger(cand && cand.index) ? cand.index : idx;
+      const tokenForRow = (cand && typeof cand.pendingToken === 'string' && cand.pendingToken.trim())
+        ? cand.pendingToken.trim()
+        : m.pendingToken;
+
+      btn.addEventListener('click', () => {
+        confirmYoutubeCandidate(tokenForRow, candidateIndex);
+      });
+
+      d.ytmCandidatesList.appendChild(btn);
+    });
+
+    setHidden(d.ytmCandidatesWrap, false);
+  }
+
+  function renderProvider(provider, d) {
+    const pd = getProviderDom(provider);
+    const meta = PROVIDER_META[provider];
+    const m = models[provider];
+
+    updateBadgeEl(pd.badge, m.state);
+
+    if (provider === 'youtube' && d.ytmGoogleOauthBadge) {
+      if (m.googleDataOAuth && m.googleDataOAuth.hasRefreshToken === true) {
+        d.ytmGoogleOauthBadge.textContent = 'Legacy Google Data OAuth present (separate from YouTube Music)';
+        d.ytmGoogleOauthBadge.dataset.tone = 'idle';
         setHidden(d.ytmGoogleOauthBadge, false);
       } else {
         setHidden(d.ytmGoogleOauthBadge, true);
       }
     }
 
-    const showAccount = m.connected && m.account;
-    setHidden(d.ytmAccountBox, !m.connected);
-    if (m.connected) {
-      setText(d.ytmAccountName, showAccount ? m.account.displayName : 'YouTube Music connected');
-      setText(d.ytmAccountMeta, (showAccount && m.account.sub) ? m.account.sub : 'Session verified via OS-encrypted store');
+    const isBlocked = m.state === STATES.NETWORK_BLOCKED;
+    if (pd.blockedBanner) {
+      setText(pd.blockedText, formatNetworkBlockedMessage(provider));
+      setHidden(pd.blockedBanner, !isBlocked);
     }
 
-    const isPairing = m.state === STATES.PAIRING;
-    const isVerifying = m.state === STATES.VERIFYING;
-    const isOpening = m.state === STATES.OPENING_BROWSER;
-
-    if (d.ytmOpenBrowser) d.ytmOpenBrowser.disabled = isOpening;
-    if (d.ytmStartPairing) d.ytmStartPairing.disabled = isPairing || isVerifying;
-    setHidden(d.ytmCancelPairing, !isPairing && !isVerifying);
-    if (d.ytmPairingInfo && !isPairing) {
-      setHidden(d.ytmPairingInfo, true);
-    }
-    setHidden(d.ytmRevealExt, !ytmExportedPath);
-
-    const showRetry = m.state === STATES.ERROR || m.state === STATES.CANCELLED || m.state === STATES.REAUTH_REQUIRED;
-    setHidden(d.ytmRetry, !showRetry);
-    setHidden(d.ytmDisconnect, !m.connected && m.state !== STATES.REAUTH_REQUIRED);
-
-    if (m.error) {
-      setInlineMessage(d.ytmMessage, m.error, 'error');
-    } else if (m.message) {
-      setInlineMessage(d.ytmMessage, m.message, m.state === STATES.CONNECTED ? 'success' : 'info');
-    } else {
-      setInlineMessage(d.ytmMessage, '', 'info');
-    }
-  }
-
-  function renderSpotify(d) {
-    const m = models.spotify;
-    updateBadgeEl(d.spBadge, m.state);
-
-    const showReauthBanner = Boolean(m.legacyWebSessionPreserved || m.state === STATES.REAUTH_REQUIRED);
-    if (d.spReauthBanner) {
-      d.spReauthBanner.textContent = m.legacyWebSessionPreserved
-        ? SPOTIFY_LEGACY_REAUTH_MSG
-        : (m.message || 'Spotify session expired or needs re-authorization. Connect again with official Spotify OAuth.');
-      setHidden(d.spReauthBanner, !showReauthBanner);
+    if (pd.storageBanner) {
+      const warn = m.storageWarning || (m.inMemoryOnly ? 'OS secure credential storage is unavailable; this session is held in memory only.' : '');
+      setText(pd.storageBanner, warn);
+      setHidden(pd.storageBanner, !warn);
     }
 
-    if (d.spStorageBanner) {
-      const warn = m.storageWarning || (m.inMemoryOnly ? 'Secure OS credential storage is unavailable; this session is held in memory only.' : '');
-      d.spStorageBanner.textContent = warn;
-      setHidden(d.spStorageBanner, !warn);
-    }
+    const hasAccount = Boolean(m.account && (m.connected || m.state === STATES.EXPIRED));
+    const hasSavedList = m.accounts.length > 0;
+    setHidden(pd.accountSection, !hasAccount && !hasSavedList);
 
-    setHidden(d.spAccountBox, !m.connected);
-    if (m.connected) {
-      const name = (m.account && m.account.displayName) || 'Spotify account connected';
-      setText(d.spAccountName, name);
-      setText(d.spAccountMeta, (m.account && m.account.sub) ? m.account.sub : 'Authorized via Spotify OAuth 2.0 PKCE');
-      if (d.spAccountAvatar) {
-        if (m.account && m.account.avatarUrl) {
-          d.spAccountAvatar.src = m.account.avatarUrl;
-          d.spAccountAvatar.style.display = 'block';
+    if (hasAccount) {
+      setText(pd.accountName, m.account.displayName || `${meta.name} connected`);
+      setText(
+        pd.accountMeta,
+        m.state === STATES.EXPIRED
+          ? 'Session expired — reconnect to continue syncing'
+          : (m.account.sub || 'Verified via OS-encrypted vault')
+      );
+      if (pd.accountStatusPill) {
+        pd.accountStatusPill.textContent = m.state === STATES.EXPIRED ? 'Expired' : 'Active';
+        pd.accountStatusPill.dataset.tone = m.state === STATES.EXPIRED ? 'warning' : 'connected';
+        setHidden(pd.accountStatusPill, false);
+      }
+      if (pd.accountAvatar) {
+        if (m.account.avatarUrl) {
+          pd.accountAvatar.src = m.account.avatarUrl;
+          pd.accountAvatar.style.display = 'block';
         } else {
-          d.spAccountAvatar.removeAttribute('src');
-          d.spAccountAvatar.style.display = 'none';
+          pd.accountAvatar.removeAttribute('src');
+          pd.accountAvatar.style.display = 'none';
         }
       }
+      setHidden(pd.disconnect, false);
+    } else {
+      setText(pd.accountName, `${meta.name} account`);
+      setText(pd.accountMeta, hasSavedList ? 'Select a saved account below or connect a new one' : '');
+      if (pd.accountStatusPill) setHidden(pd.accountStatusPill, true);
+      if (pd.accountAvatar) {
+        pd.accountAvatar.removeAttribute('src');
+        pd.accountAvatar.style.display = 'none';
+      }
+      setHidden(pd.disconnect, !m.connected);
     }
 
-    setText(d.spRedirectHint, m.redirectUriHint || SPOTIFY_REDIRECT_HINT);
+    renderAccountSwitcher(provider, pd, m);
 
-    const typedId = d.spClientId ? d.spClientId.value.trim() : '';
-    const validTyped = SPOTIFY_CLIENT_ID_RE.test(typedId);
+    if (provider === 'youtube') {
+      renderCandidates(d);
+    }
+
     const activeFlow = isActiveFlowState(m.state);
-
-    if (d.spClientIdHint) {
-      if (!typedId) {
-        setText(d.spClientIdHint, 'Enter your 32-character hexadecimal Spotify App Client ID (no client secret needed).');
-        d.spClientIdHint.dataset.tone = 'muted';
-      } else if (!validTyped) {
-        setText(d.spClientIdHint, 'Client ID must be exactly 32 hexadecimal characters (0-9, a-f).');
-        d.spClientIdHint.dataset.tone = 'error';
+    if (pd.connect) {
+      pd.connect.disabled = activeFlow;
+      if (m.state === STATES.EXPIRED) {
+        pd.connect.textContent = meta.reconnectLabel;
+      } else if (m.state === STATES.FAILED || m.state === STATES.NETWORK_BLOCKED) {
+        pd.connect.textContent = 'Try again';
+      } else if (m.connected) {
+        pd.connect.textContent = 'Connect another account';
       } else {
-        setText(d.spClientIdHint, m.clientIdConfigured ? 'Saved to Eclipse config (non-secret).' : 'Valid format — click Save or Connect.');
-        d.spClientIdHint.dataset.tone = m.clientIdConfigured ? 'success' : 'muted';
+        pd.connect.textContent = meta.connectLabel;
       }
     }
+    setHidden(pd.cancel, !activeFlow);
 
-    if (d.spConnect) {
-      d.spConnect.disabled = activeFlow || (!validTyped && !m.clientIdConfigured);
-      d.spConnect.textContent = m.connected ? 'Reconnect with Spotify' : 'Connect with Spotify';
-    }
-    if (d.spSaveClientId) {
-      d.spSaveClientId.disabled = activeFlow || (typedId.length > 0 && !validTyped);
-    }
-    setHidden(d.spCancel, !activeFlow);
-    const showRetry = m.state === STATES.ERROR || m.state === STATES.CANCELLED || m.state === STATES.REAUTH_REQUIRED;
-    setHidden(d.spRetry, !showRetry || (!validTyped && !m.clientIdConfigured));
-    setHidden(d.spDisconnect, !m.connected && !m.legacyWebSessionPreserved && m.state !== STATES.REAUTH_REQUIRED);
-
-    if (m.error) {
-      setInlineMessage(d.spMessage, m.error, 'error');
-    } else if (m.message && m.state !== STATES.REAUTH_REQUIRED) {
-      setInlineMessage(d.spMessage, m.message, m.state === STATES.CONNECTED ? 'success' : 'info');
+    if (isBlocked) {
+      setInlineMessage(pd.message, '', 'info');
+    } else if (m.error) {
+      setInlineMessage(pd.message, m.error, 'error');
+    } else if (m.message) {
+      setInlineMessage(pd.message, m.message, m.state === STATES.CONNECTED ? 'success' : 'info');
     } else {
-      setInlineMessage(d.spMessage, '', 'info');
-    }
-  }
-
-  function renderSoundCloud(d) {
-    const m = models.soundcloud;
-    updateBadgeEl(d.scBadge, m.state);
-
-    const blocked = !m.configured || m.state === STATES.CONFIG_REQUIRED;
-    if (d.scConfigBanner) {
-      d.scConfigBanner.textContent = m.brokerMessage || SOUNDCLOUD_BLOCKED_DEFAULT_MSG;
-      setHidden(d.scConfigBanner, !blocked);
-    }
-
-    setHidden(d.scAccountBox, !m.connected);
-    if (m.connected) {
-      const name = (m.account && m.account.displayName) || 'SoundCloud account connected';
-      setText(d.scAccountName, name);
-      setText(d.scAccountMeta, (m.account && m.account.sub) ? m.account.sub : 'Authorized via Eclipse OAuth broker');
-      if (d.scAccountAvatar) {
-        if (m.account && m.account.avatarUrl) {
-          d.scAccountAvatar.src = m.account.avatarUrl;
-          d.scAccountAvatar.style.display = 'block';
-        } else {
-          d.scAccountAvatar.removeAttribute('src');
-          d.scAccountAvatar.style.display = 'none';
-        }
-      }
-    }
-
-    const activeFlow = isActiveFlowState(m.state);
-    if (d.scConnect) {
-      d.scConnect.disabled = blocked || activeFlow;
-      d.scConnect.textContent = m.connected ? 'Reconnect SoundCloud' : 'Connect SoundCloud';
-    }
-    setHidden(d.scCancel, !activeFlow);
-    const showRetry = !blocked && (m.state === STATES.ERROR || m.state === STATES.CANCELLED || m.state === STATES.REAUTH_REQUIRED);
-    setHidden(d.scRetry, !showRetry);
-    setHidden(d.scDisconnect, !m.connected && m.state !== STATES.REAUTH_REQUIRED);
-
-    if (m.error) {
-      setInlineMessage(d.scMessage, m.error, 'error');
-    } else if (m.message && !blocked) {
-      setInlineMessage(d.scMessage, m.message, m.state === STATES.CONNECTED ? 'success' : 'info');
-    } else {
-      setInlineMessage(d.scMessage, '', 'info');
+      setInlineMessage(pd.message, '', 'info');
     }
   }
 
   function renderAll() {
     const d = dom();
     renderTabDots(d);
-    renderYoutube(d);
-    renderSpotify(d);
-    renderSoundCloud(d);
+    for (const provider of PROVIDERS) {
+      renderProvider(provider, d);
+    }
     updateSettingsCards();
   }
 
-  function applyYoutubeStatusPayload(payload, fromEvent) {
-    if (!payload || typeof payload !== 'object') return;
-    if (fromEvent && isEventStale('youtube', payload)) return;
+  function applyProviderPayload(provider, rawPayload, fromEvent) {
+    if (!PROVIDERS.includes(provider)) return;
+    if (!rawPayload || typeof rawPayload !== 'object') return;
+    if (fromEvent && isEventStale(provider, rawPayload)) return;
 
-    const m = models.youtube;
-    if (payload.googleDataOAuth && typeof payload.googleDataOAuth === 'object') {
-      m.googleDataOAuth = {
-        hasRefreshToken: Boolean(payload.googleDataOAuth.hasRefreshToken)
-      };
-    } else if (payload.hasRefreshToken !== undefined && !payload.ytmConnected && !payload.loggedIn) {
-      m.googleDataOAuth = {
-        hasRefreshToken: Boolean(payload.hasRefreshToken)
-      };
+    const payload = (rawPayload.status && typeof rawPayload.status === 'object' && !rawPayload.state)
+      ? { ...rawPayload.status, ...rawPayload }
+      : rawPayload;
+
+    const m = models[provider];
+    const meta = PROVIDER_META[provider];
+
+    if (provider === 'youtube') {
+      if (payload.googleDataOAuth && typeof payload.googleDataOAuth === 'object') {
+        m.googleDataOAuth = { hasRefreshToken: payload.googleDataOAuth.hasRefreshToken === true };
+      } else if (payload.hasRefreshToken === true && payload.ytmConnected !== true && payload.loggedIn !== true) {
+        m.googleDataOAuth = { hasRefreshToken: true };
+      }
+    }
+
+    if (typeof payload.inMemoryOnly === 'boolean') {
+      m.inMemoryOnly = payload.inMemoryOnly;
+    }
+    if (typeof payload.storageWarning === 'string') {
+      m.storageWarning = payload.storageWarning;
+    }
+
+    if (typeof payload.activeAccountId === 'string' && payload.activeAccountId.trim()) {
+      m.activeAccountId = payload.activeAccountId.trim();
+    }
+
+    if (Array.isArray(payload.accounts)) {
+      m.accounts = sanitizeAccountsList(payload.accounts, m.activeAccountId);
+    }
+
+    const rawAccount = payload.account || payload.ytmAccount || payload.profile || payload.user || null;
+    if (rawAccount) {
+      const clean = sanitizeAccount(rawAccount);
+      if (clean) {
+        m.account = clean;
+        if (!m.activeAccountId && clean.id) {
+          m.activeAccountId = clean.id;
+        }
+      }
+    } else if (m.activeAccountId && m.accounts.length > 0) {
+      const found = m.accounts.find((a) => a.id === m.activeAccountId);
+      if (found) m.account = found;
+    }
+
+    const rawCandidates = Array.isArray(payload.pendingCandidates) && payload.pendingCandidates.length
+      ? payload.pendingCandidates
+      : (Array.isArray(payload.candidates) && payload.candidates.length ? payload.candidates : []);
+    const incomingToken = typeof payload.pendingToken === 'string' ? payload.pendingToken.trim() : '';
+
+    if (provider === 'youtube' && (payload.needsAccountSelection || payload.pendingBrandAccounts || rawCandidates.length > 0)) {
+      if (rawCandidates.length > 0) {
+        m.candidates = rawCandidates;
+        if (incomingToken) m.pendingToken = incomingToken;
+        m.state = STATES.VERIFYING;
+        m.connected = false;
+        m.busy = false;
+        m.error = '';
+        m.errorCode = '';
+        m.unreachable = false;
+        m.message = 'Multiple YouTube Music accounts found. Choose the account to connect.';
+        renderAll();
+        dispatchStateChange(provider);
+        return;
+      }
+    }
+
+    const errorCode = typeof payload.errorCode === 'string' && payload.errorCode.trim()
+      ? payload.errorCode.trim().toUpperCase()
+      : (typeof payload.code === 'string' ? payload.code.trim().toUpperCase() : '');
+    const rawError = typeof payload.errorMessage === 'string' && payload.errorMessage.trim()
+      ? payload.errorMessage.trim()
+      : (typeof payload.error === 'string' && payload.error.trim() ? payload.error.trim() : '');
+    const rawMessage = typeof payload.message === 'string' ? payload.message.trim() : '';
+
+    const normalized = normalizeState(
+      payload.state || payload.status || payload.sessionStatus,
+      payload.connected === true || payload.ytmConnected === true || payload.loggedIn === true
+        ? STATES.CONNECTED
+        : STATES.NOT_CONNECTED
+    );
+
+    const isCancelled = Boolean(
+      payload.cancelled === true ||
+      payload.canceled === true ||
+      normalized === STATES.CANCELLED
+    );
+    const isNetworkBlocked = Boolean(
+      payload.unreachable === true ||
+      normalized === STATES.NETWORK_BLOCKED ||
+      errorCode === 'NETWORK_BLOCKED' ||
+      errorCode === 'ENOTFOUND' ||
+      errorCode === 'ECONNREFUSED'
+    );
+
+    if (isNetworkBlocked) {
+      m.state = STATES.NETWORK_BLOCKED;
+      m.connected = false;
+      m.busy = false;
+      m.operationId = null;
+      m.unreachable = true;
+      m.errorCode = 'NETWORK_BLOCKED';
+      m.error = formatNetworkBlockedMessage(provider);
+      m.message = '';
+      renderAll();
+      dispatchStateChange(provider);
+      return;
+    }
+
+    if (isCancelled) {
+      m.state = STATES.CANCELLED;
+      m.busy = false;
+      m.operationId = null;
+      m.unreachable = false;
+      m.errorCode = errorCode;
+      m.error = '';
+      m.message = `${meta.name} sign-in cancelled.`;
+      renderAll();
+      dispatchStateChange(provider);
+      return;
     }
 
     const isConnected = Boolean(
-      payload.ytmConnected === true ||
-      payload.loggedIn === true ||
-      (payload.status === 'READY_CONNECTED' && payload.ytmConnected !== false) ||
-      (payload.connected === true && payload.ytmConnected !== false)
+      normalized === STATES.CONNECTED ||
+      payload.connected === true ||
+      (provider === 'youtube' && (payload.ytmConnected === true || payload.loggedIn === true))
     );
 
-    if (payload.success === false && payload.cancelled === true) {
-      stopYtmPairingCountdown();
-      m.state = STATES.CANCELLED;
-      m.connected = false;
-      m.busy = false;
-      m.operationId = null;
-      m.error = '';
-      m.message = 'Connection cancelled.';
-      renderAll();
-      dispatchStateChange('youtube');
-      return;
-    }
-
-    if (payload.needsAccountSelection && payload.pendingToken && Array.isArray(payload.candidates)) {
-      stopYtmPairingCountdown();
-      m.state = STATES.VERIFYING;
-      m.busy = false;
-      m.error = '';
-      m.message = 'Multiple accounts found. Select the YouTube Music channel to connect.';
-      renderCandidates(payload.candidates, payload.pendingToken);
-      renderAll();
-      dispatchStateChange('youtube');
-      return;
-    }
-
-    if (isConnected || (fromEvent && payload.success === true)) {
-      stopYtmPairingCountdown();
-      clearCandidates();
+    if (isConnected) {
+      if (provider === 'youtube') {
+        m.candidates = [];
+        m.pendingToken = '';
+      }
       m.state = STATES.CONNECTED;
       m.connected = true;
       m.busy = false;
       m.operationId = null;
-      m.account = sanitizeAccount(payload.ytmAccount || payload.account || payload.user);
+      m.unreachable = false;
+      m.errorCode = '';
       m.error = '';
-      m.message = 'YouTube Music session verified and connected.';
-      renderAll();
-      dispatchStateChange('youtube');
-      if (fromEvent && typeof window.checkGoogleAuthStatus === 'function') {
+      m.message = rawMessage || meta.connectedFallback;
+      if (fromEvent && provider === 'youtube' && typeof window.checkGoogleAuthStatus === 'function') {
         try { window.checkGoogleAuthStatus(); } catch (_) {}
       }
+      renderAll();
+      dispatchStateChange(provider);
       return;
     }
 
-    if (payload.success === false || payload.error || payload.status === 'ERROR') {
-      stopYtmPairingCountdown();
-      m.state = STATES.ERROR;
+    if (normalized === STATES.EXPIRED || errorCode === 'EXPIRED' || errorCode === 'AUTH' || errorCode === 'SIGNED_OUT') {
+      if (!fromEvent && isActiveFlowState(m.state)) return;
+      m.state = STATES.EXPIRED;
       m.connected = false;
       m.busy = false;
       m.operationId = null;
-      m.error = payload.error || payload.message || 'YouTube Music sign-in did not complete.';
-      m.message = '';
+      m.unreachable = false;
+      m.errorCode = 'EXPIRED';
+      m.error = '';
+      m.message = rawError || rawMessage || `Your ${meta.name} session expired. Reconnect to continue.`;
       renderAll();
-      dispatchStateChange('youtube');
+      dispatchStateChange(provider);
       return;
     }
 
-    const mapped = normalizeState(payload.state || payload.status, m.connected ? STATES.CONNECTED : STATES.DISCONNECTED);
-    if (
-      payload.status === 'SECURE_STORAGE_UNAVAILABLE' ||
-      payload.status === 'MASTER_KEY_RECOVERY_REQUIRED' ||
-      payload.status === 'CORRUPTED_OR_RECOVERY_REQUIRED'
-    ) {
-      m.state = STATES.ERROR;
-      m.connected = false;
-      m.error = payload.error || 'OS secure credential storage needs recovery before connecting.';
-      m.message = '';
-    } else if (mapped === STATES.DISCONNECTED && isActiveFlowState(m.state) && !fromEvent) {
-      // Do not clobber an active browser/pairing flow with an idle snapshot poll.
-      return;
-    } else {
-      m.state = mapped;
-      m.connected = mapped === STATES.CONNECTED;
-      if (mapped === STATES.DISCONNECTED) {
-        m.account = null;
-        m.error = '';
+    if (isActiveFlowState(normalized)) {
+      if (typeof payload.operationId === 'string' && payload.operationId.trim()) {
+        m.operationId = payload.operationId.trim();
       }
-    }
-
-    renderAll();
-    dispatchStateChange('youtube');
-  }
-
-  function applySpotifyStatusPayload(payload, fromEvent) {
-    if (!payload || typeof payload !== 'object') return;
-    if (fromEvent && isEventStale('spotify', payload)) return;
-
-    const statusObj = (payload.status && typeof payload.status === 'object') ? payload.status : payload;
-    const m = models.spotify;
-
-    if (typeof statusObj.clientIdConfigured === 'boolean') {
-      m.clientIdConfigured = statusObj.clientIdConfigured;
-      m.configured = statusObj.clientIdConfigured;
-    } else if (typeof payload.configured === 'boolean') {
-      m.clientIdConfigured = payload.configured;
-      m.configured = payload.configured;
-    }
-
-    const legacyPreserved = Boolean(
-      statusObj.legacyWebSessionPreserved === true ||
-      payload.legacyWebSessionPreserved === true
-    );
-    m.legacyWebSessionPreserved = legacyPreserved;
-    m.inMemoryOnly = Boolean(statusObj.inMemoryOnly || payload.inMemoryOnly);
-    m.storageWarning = typeof (statusObj.storageWarning || payload.storageWarning) === 'string'
-      ? (statusObj.storageWarning || payload.storageWarning)
-      : '';
-
-    const rawAccount = statusObj.account || statusObj.profile || payload.account || payload.profile;
-    if (rawAccount) {
-      m.account = sanitizeAccount(rawAccount);
-    }
-
-    const rawState = statusObj.state || payload.state || statusObj.sessionStatus || '';
-    const connected = Boolean(statusObj.connected === true || (fromEvent && payload.success === true));
-
-    if (payload.canceled === true || payload.cancelled === true || rawState === 'CANCELLED' || rawState === 'CANCELED') {
-      m.state = STATES.CANCELLED;
+      m.state = normalized;
       m.connected = false;
-      m.busy = false;
-      m.operationId = null;
+      m.busy = true;
+      m.unreachable = false;
+      m.errorCode = '';
       m.error = '';
-      m.message = 'Spotify sign-in cancelled.';
-      renderAll();
-      dispatchStateChange('spotify');
-      return;
-    }
-
-    if (connected) {
-      m.state = STATES.CONNECTED;
-      m.connected = true;
-      m.busy = false;
-      m.operationId = null;
-      m.reauthRequired = false;
-      m.legacyWebSessionPreserved = false;
-      m.error = '';
-      m.message = 'Connected to Spotify via official OAuth 2.0 PKCE.';
-      renderAll();
-      dispatchStateChange('spotify');
-      return;
-    }
-
-    if (legacyPreserved || normalizeState(rawState) === STATES.REAUTH_REQUIRED || statusObj.errorCode === 'EXPIRED') {
-      if (isActiveFlowState(m.state) && !fromEvent) {
-        return;
+      if (normalized === STATES.OPENING) {
+        m.message = rawMessage || `Opening ${meta.name} sign-in...`;
+      } else if (normalized === STATES.WAITING_FOR_USER) {
+        m.message = rawMessage || meta.waitingMessage;
+      } else {
+        m.message = rawMessage || meta.verifyingMessage;
       }
-      m.state = STATES.REAUTH_REQUIRED;
-      m.connected = false;
-      m.reauthRequired = true;
-      m.busy = false;
-      m.operationId = null;
-      m.error = '';
-      m.message = legacyPreserved ? SPOTIFY_LEGACY_REAUTH_MSG : (statusObj.error || payload.error || 'Reconnect required.');
       renderAll();
-      dispatchStateChange('spotify');
+      dispatchStateChange(provider);
       return;
     }
 
-    if (payload.success === false || statusObj.error || payload.error || normalizeState(rawState) === STATES.ERROR) {
-      m.state = STATES.ERROR;
+    if (normalized === STATES.FAILED || payload.success === false || Boolean(rawError)) {
+      if (!fromEvent && isActiveFlowState(m.state)) return;
+      m.state = STATES.FAILED;
       m.connected = false;
       m.busy = false;
       m.operationId = null;
-      m.error = statusObj.error || payload.error || 'Spotify authorization failed.';
+      m.unreachable = false;
+      m.errorCode = errorCode || 'AUTH_FAILED';
+      m.error = rawError || rawMessage || `${meta.name} sign-in did not complete.`;
       m.message = '';
       renderAll();
-      dispatchStateChange('spotify');
+      dispatchStateChange(provider);
       return;
     }
 
-    const mapped = normalizeState(rawState, m.clientIdConfigured ? STATES.READY : STATES.CONFIG_REQUIRED);
-    if (!fromEvent && isActiveFlowState(m.state) && !isActiveFlowState(mapped)) {
+    if (!fromEvent && isActiveFlowState(m.state)) {
       return;
     }
-    m.state = mapped;
+
+    m.state = STATES.NOT_CONNECTED;
     m.connected = false;
-    m.reauthRequired = false;
-    if (mapped === STATES.DISCONNECTED || mapped === STATES.CONFIG_REQUIRED || mapped === STATES.READY) {
+    m.busy = false;
+    m.operationId = null;
+    m.unreachable = false;
+    m.errorCode = '';
+    m.error = '';
+    if (m.accounts.length === 0) {
       m.account = null;
-      m.busy = false;
-      m.error = '';
+      m.activeAccountId = null;
     }
+    if (provider === 'youtube') {
+      m.candidates = [];
+      m.pendingToken = '';
+    }
+    m.message = rawMessage || '';
     renderAll();
-    dispatchStateChange('spotify');
-  }
-
-  function applySoundCloudStatusPayload(payload, fromEvent) {
-    if (!payload || typeof payload !== 'object') return;
-    if (fromEvent && isEventStale('soundcloud', payload)) return;
-
-    const m = models.soundcloud;
-    const isBlocked = (
-      payload.status === 'BLOCKED_CONFIG' ||
-      payload.state === 'CONFIG_REQUIRED' ||
-      payload.configured === false
-    );
-
-    if (isBlocked) {
-      m.state = STATES.CONFIG_REQUIRED;
-      m.status = 'BLOCKED_CONFIG';
-      m.configured = false;
-      m.connected = false;
-      m.busy = false;
-      m.operationId = null;
-      m.account = null;
-      m.brokerMessage = (typeof payload.message === 'string' && payload.message.trim())
-        ? payload.message.trim()
-        : SOUNDCLOUD_BLOCKED_DEFAULT_MSG;
-      m.error = '';
-      renderAll();
-      dispatchStateChange('soundcloud');
-      return;
-    }
-
-    m.configured = true;
-    m.inMemoryOnly = Boolean(payload.inMemoryOnly);
-    m.storageWarning = typeof payload.storageWarning === 'string' ? payload.storageWarning : '';
-    if (payload.account) m.account = sanitizeAccount(payload.account);
-
-    if (payload.success === false || payload.error) {
-      m.state = STATES.ERROR;
-      m.connected = payload.connected === true;
-      m.busy = false;
-      m.operationId = null;
-      m.error = payload.error || payload.message || 'SoundCloud sign-in failed.';
-      m.message = '';
-      renderAll();
-      dispatchStateChange('soundcloud');
-      return;
-    }
-
-    if (payload.connected === true || payload.state === 'CONNECTED') {
-      m.state = STATES.CONNECTED;
-      m.connected = true;
-      m.busy = false;
-      m.operationId = null;
-      m.reauthRequired = false;
-      m.error = '';
-      m.message = 'Connected to SoundCloud via Eclipse OAuth broker.';
-      renderAll();
-      dispatchStateChange('soundcloud');
-      return;
-    }
-
-    const mapped = normalizeState(payload.state || payload.status, STATES.READY);
-    if (mapped === STATES.CANCELLED) {
-      m.state = STATES.CANCELLED;
-      m.connected = false;
-      m.busy = false;
-      m.operationId = null;
-      m.error = '';
-      m.message = 'SoundCloud sign-in cancelled.';
-    } else if (mapped === STATES.REAUTH_REQUIRED || payload.reauthRequired === true) {
-      m.state = STATES.REAUTH_REQUIRED;
-      m.connected = false;
-      m.reauthRequired = true;
-      m.busy = false;
-      m.operationId = null;
-      m.message = payload.message || 'SoundCloud session expired. Reconnect to continue.';
-      m.error = '';
-    } else if (mapped === STATES.ERROR) {
-      m.state = STATES.ERROR;
-      m.connected = false;
-      m.busy = false;
-      m.operationId = null;
-      m.error = payload.message || payload.error || 'SoundCloud sign-in failed.';
-      m.message = '';
-    } else {
-      if (!fromEvent && isActiveFlowState(m.state) && !isActiveFlowState(mapped)) {
-        return;
-      }
-      m.state = mapped === STATES.DISCONNECTED ? STATES.READY : mapped;
-      m.connected = false;
-      m.reauthRequired = false;
-      m.error = '';
-      if (!isActiveFlowState(m.state)) {
-        m.busy = false;
-      }
-    }
-    renderAll();
-    dispatchStateChange('soundcloud');
-  }
-
-  function clearCandidates() {
-    ytmCandidatesToken = '';
-    const d = dom();
-    if (d.ytmCandidatesList) d.ytmCandidatesList.innerHTML = '';
-    setHidden(d.ytmCandidatesWrap, true);
-  }
-
-  function renderCandidates(candidates, pendingToken) {
-    const d = dom();
-    ytmCandidatesToken = pendingToken || '';
-    if (!d.ytmCandidatesList || !d.ytmCandidatesWrap) return;
-    d.ytmCandidatesList.innerHTML = '';
-
-    candidates.forEach((cand, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'ic-candidate-row';
-
-      const name = document.createElement('span');
-      name.className = 'ic-candidate-name';
-      name.textContent = (cand && (cand.name || cand.displayName || cand.handle)) || `Account ${idx + 1}`;
-      btn.appendChild(name);
-
-      if (cand && (cand.handle || cand.sub || cand.email)) {
-        const meta = document.createElement('span');
-        meta.className = 'ic-candidate-meta';
-        meta.textContent = cand.handle || cand.sub || cand.email;
-        btn.appendChild(meta);
-      }
-
-      btn.addEventListener('click', async () => {
-        const api = getApi();
-        if (!api || typeof api.browserLoginConfirmCandidate !== 'function') return;
-        const opId = createOperationId('youtube');
-        models.youtube.operationId = opId;
-        models.youtube.state = STATES.VERIFYING;
-        models.youtube.busy = true;
-        clearCandidates();
-        renderAll();
-        try {
-          const res = await api.browserLoginConfirmCandidate(ytmCandidatesToken || pendingToken, idx);
-          if (models.youtube.operationId !== opId) return;
-          applyYoutubeStatusPayload({ ...res, operationId: opId }, true);
-        } catch (err) {
-          if (models.youtube.operationId !== opId) return;
-          models.youtube.state = STATES.ERROR;
-          models.youtube.busy = false;
-          models.youtube.operationId = null;
-          models.youtube.error = (err && err.message) || 'Failed to confirm selected account.';
-          renderAll();
-        }
-      });
-
-      d.ytmCandidatesList.appendChild(btn);
-    });
-
-    setHidden(d.ytmCandidatesWrap, candidates.length === 0);
-  }
-
-  async function loadSpotifyConfig() {
-    const api = getApi();
-    const d = dom();
-    if (!api || typeof api.externalSessionGetConfig !== 'function') return;
-    try {
-      const cfg = await api.externalSessionGetConfig();
-      if (!cfg || typeof cfg !== 'object') return;
-      models.spotify.clientIdConfigured = Boolean(cfg.configured);
-      models.spotify.configured = Boolean(cfg.configured);
-      if (typeof cfg.redirectUriHint === 'string' && cfg.redirectUriHint.trim()) {
-        models.spotify.redirectUriHint = cfg.redirectUriHint.trim();
-      }
-      if (
-        d.spClientId &&
-        typeof cfg.clientId === 'string' &&
-        cfg.clientId.trim() &&
-        !spClientIdDirty &&
-        document.activeElement !== d.spClientId
-      ) {
-        d.spClientId.value = cfg.clientId.trim();
-      }
-      renderSpotify(d);
-    } catch (_) {}
+    dispatchStateChange(provider);
   }
 
   async function refreshAll() {
@@ -1054,645 +942,288 @@
       return;
     }
 
-    const ytmSeq = ++models.youtube.statusFetchSeq;
-    const spSeq = ++models.spotify.statusFetchSeq;
-    const scSeq = ++models.soundcloud.statusFetchSeq;
+    const seqs = {
+      youtube: ++models.youtube.statusFetchSeq,
+      spotify: ++models.spotify.statusFetchSeq,
+      soundcloud: ++models.soundcloud.statusFetchSeq
+    };
 
     if (typeof api.integrationGetAllStatuses === 'function') {
       try {
         const all = await api.integrationGetAllStatuses();
         if (all && typeof all === 'object') {
-          if ((all.youtube || all.ytm) && ytmSeq === models.youtube.statusFetchSeq) {
-            applyYoutubeStatusPayload(all.youtube || all.ytm, false);
+          const map = {
+            youtube: all.youtube || all.ytm,
+            spotify: all.spotify,
+            soundcloud: all.soundcloud
+          };
+          for (const provider of PROVIDERS) {
+            if (map[provider] && seqs[provider] === models[provider].statusFetchSeq) {
+              applyProviderPayload(provider, map[provider], false);
+            }
           }
-          if (all.spotify && spSeq === models.spotify.statusFetchSeq) {
-            applySpotifyStatusPayload(all.spotify, false);
-          }
-          if (all.soundcloud && scSeq === models.soundcloud.statusFetchSeq) {
-            applySoundCloudStatusPayload(all.soundcloud, false);
-          }
-          await loadSpotifyConfig();
           return;
         }
       } catch (_) {}
     }
 
-    const tasks = [];
-    if (typeof api.googleAuthStatus === 'function') {
-      tasks.push(
-        api.googleAuthStatus()
+    if (typeof api.integrationGetStatus === 'function') {
+      const tasks = PROVIDERS.map((provider) =>
+        api.integrationGetStatus(provider)
           .then((res) => {
-            if (ytmSeq === models.youtube.statusFetchSeq) applyYoutubeStatusPayload(res, false);
+            if (res && seqs[provider] === models[provider].statusFetchSeq) {
+              applyProviderPayload(provider, res, false);
+            }
           })
           .catch(() => {})
       );
-    }
-    if (typeof api.externalSessionGetStatus === 'function') {
-      tasks.push(
-        api.externalSessionGetStatus()
-          .then((res) => {
-            if (spSeq === models.spotify.statusFetchSeq) applySpotifyStatusPayload(res, false);
-          })
-          .catch(() => {})
-      );
-    }
-    if (typeof api.soundcloudGetStatus === 'function') {
-      tasks.push(
-        api.soundcloudGetStatus()
-          .then((res) => {
-            if (scSeq === models.soundcloud.statusFetchSeq) applySoundCloudStatusPayload(res, false);
-          })
-          .catch(() => {})
-      );
-    }
-    tasks.push(loadSpotifyConfig());
-    await Promise.all(tasks);
-  }
-
-  async function refreshYoutubeProfiles() {
-    const api = getApi();
-    const d = dom();
-    if (!d.ytmProfilesList) return;
-    const fetchSeq = ++ytmProfilesFetchSeq;
-    d.ytmProfilesList.innerHTML = '';
-
-    const loading = document.createElement('div');
-    loading.className = 'ic-empty-note';
-    loading.textContent = 'Scanning browser profiles...';
-    d.ytmProfilesList.appendChild(loading);
-
-    if (!api || typeof api.browserLoginGetProfiles !== 'function') {
-      d.ytmProfilesList.innerHTML = '';
-      const empty = document.createElement('div');
-      empty.className = 'ic-empty-note';
-      empty.textContent = 'Browser profile discovery is unavailable in this environment.';
-      d.ytmProfilesList.appendChild(empty);
+      await Promise.all(tasks);
       return;
     }
 
-    try {
-      const res = await api.browserLoginGetProfiles();
-      if (fetchSeq !== ytmProfilesFetchSeq) return;
-      d.ytmProfilesList.innerHTML = '';
-      const profiles = (res && Array.isArray(res.profiles)) ? res.profiles : [];
-      if (!profiles.length) {
-        const empty = document.createElement('div');
-        empty.className = 'ic-empty-note';
-        empty.textContent = 'No importable browser profiles found. Use Eclipse Connect Extension pairing above for Chromium browsers.';
-        d.ytmProfilesList.appendChild(empty);
-        return;
-      }
-
-      for (const p of profiles) {
-        if (!p || typeof p !== 'object') continue;
-        const row = document.createElement('div');
-        row.className = 'ic-profile-row';
-
-        const info = document.createElement('div');
-        info.className = 'ic-profile-info';
-
-        const title = document.createElement('div');
-        title.className = 'ic-profile-name';
-        const browserLabel = typeof p.browser === 'string' && p.browser.trim() ? p.browser.trim() : 'Browser';
-        const profileLabel = typeof p.profileName === 'string' && p.profileName.trim()
-          ? p.profileName.trim()
-          : (typeof p.displayName === 'string' && p.displayName.trim() ? p.displayName.trim() : 'Profile');
-        title.textContent = `${browserLabel} — ${profileLabel}`;
-
-        const status = document.createElement('div');
-        status.className = 'ic-profile-meta';
-        if (p.requiresExtension) {
-          status.textContent = 'Requires Eclipse Connect Extension pairing';
-        } else if (p.status === 'COOKIES_FOUND') {
-          status.textContent = 'Session detected — ready to import';
-        } else {
-          status.textContent = 'Available';
-        }
-
-        info.appendChild(title);
-        info.appendChild(status);
-        row.appendChild(info);
-
-        const actionBtn = document.createElement('button');
-        actionBtn.type = 'button';
-        actionBtn.className = 'btn-outline-pill ic-btn-sm';
-
-        if (p.requiresExtension) {
-          actionBtn.textContent = 'Pair Extension';
-          actionBtn.addEventListener('click', () => {
-            startYoutubePairing();
-          });
-        } else if (p.profileId) {
-          actionBtn.textContent = 'Import';
-          actionBtn.addEventListener('click', async () => {
-            await importYoutubeProfile(String(p.profileId), actionBtn);
-          });
-        } else {
-          actionBtn.textContent = 'Unavailable';
-          actionBtn.disabled = true;
-        }
-
-        row.appendChild(actionBtn);
-        d.ytmProfilesList.appendChild(row);
-      }
-    } catch (err) {
-      if (fetchSeq !== ytmProfilesFetchSeq) return;
-      d.ytmProfilesList.innerHTML = '';
-      const errNote = document.createElement('div');
-      errNote.className = 'ic-empty-note';
-      errNote.textContent = (err && err.message) || 'Failed to read browser profiles.';
-      d.ytmProfilesList.appendChild(errNote);
-    }
+    renderAll();
   }
 
-  async function importYoutubeProfile(profileId, buttonEl) {
+  async function connectProvider(provider) {
+    if (!PROVIDERS.includes(provider)) return;
     const api = getApi();
-    if (!api || typeof api.browserLoginImportProfile !== 'function' || !profileId) return;
+    const m = models[provider];
+    const meta = PROVIDER_META[provider];
 
-    const opId = createOperationId('youtube');
-    const m = models.youtube;
-    m.statusFetchSeq += 1;
-    m.operationId = opId;
-    m.state = STATES.VERIFYING;
-    m.busy = true;
-    m.error = '';
-    m.message = 'Importing session from selected browser profile...';
-    if (buttonEl) {
-      buttonEl.disabled = true;
-      buttonEl.textContent = 'Importing...';
-    }
-    renderAll();
+    if (isActiveFlowState(m.state)) return;
 
-    try {
-      // Strictly send sanitized profileId + operationId only (never filesystem paths).
-      const res = await api.browserLoginImportProfile({ profileId, operationId: opId });
-      if (m.operationId !== opId) return;
-      applyYoutubeStatusPayload({ ...res, operationId: opId }, true);
-      if (res && res.success) {
-        notifyToast('Connected YouTube Music account.', 'success');
-      }
-    } catch (err) {
-      if (m.operationId !== opId) return;
-      m.state = STATES.ERROR;
-      m.busy = false;
-      m.operationId = null;
-      m.error = (err && err.message) || 'Failed to import browser profile.';
-      renderAll();
-    } finally {
-      if (buttonEl) {
-        buttonEl.disabled = false;
-        buttonEl.textContent = 'Import';
-      }
-    }
-  }
-
-  async function openYoutubeSystemBrowser() {
-    const api = getApi();
-    const m = models.youtube;
-    m.statusFetchSeq += 1;
-    m.state = STATES.OPENING_BROWSER;
-    m.error = '';
-    m.message = 'Opening YouTube Music in your system browser...';
-    renderAll();
-
-    try {
-      if (api && typeof api.browserLoginOpenSystemBrowser === 'function') {
-        const res = await api.browserLoginOpenSystemBrowser('YOUTUBE');
-        if (res && res.success === false) {
-          m.state = STATES.ERROR;
-          m.error = res.error || 'Could not open YouTube Music in your system browser.';
-          m.message = '';
-          renderAll();
-          return;
-        }
-      } else if (api && typeof api.openExternal === 'function') {
-        api.openExternal('https://music.youtube.com');
-      } else {
-        m.state = STATES.ERROR;
-        m.error = 'System browser launcher is unavailable.';
-        m.message = '';
-        renderAll();
-        return;
-      }
-
-      // Opening the browser never implies connected — wait for user pairing or profile import.
-      m.state = STATES.WAITING_FOR_USER;
-      m.connected = false;
-      m.message = 'Sign in to YouTube Music in your system browser, then return here to pair the Eclipse Connect Extension or import a browser profile.';
-      renderAll();
-    } catch (err) {
-      m.state = STATES.ERROR;
-      m.connected = false;
-      m.error = (err && err.message) || 'Could not open your system browser.';
+    if (!api || typeof api.integrationConnect !== 'function') {
+      m.state = STATES.FAILED;
+      m.error = `${meta.name} sign-in is unavailable in this environment.`;
       m.message = '';
-      renderAll();
-    }
-  }
-
-  async function startYoutubePairing() {
-    const api = getApi();
-    const d = dom();
-    if (!api || typeof api.browserLoginStartPairing !== 'function') {
-      models.youtube.state = STATES.ERROR;
-      models.youtube.error = 'Extension pairing is unavailable in this environment.';
       renderAll();
       return;
     }
 
-    const opId = createOperationId('youtube');
-    const m = models.youtube;
+    const opId = createOperationId(provider);
     m.statusFetchSeq += 1;
     m.operationId = opId;
-    m.state = STATES.PAIRING;
+    m.state = STATES.OPENING;
     m.busy = true;
     m.error = '';
-    m.message = 'Waiting for Eclipse Connect Extension pairing approval...';
-    clearCandidates();
+    m.errorCode = '';
+    m.unreachable = false;
+    m.message = `Opening ${meta.name} sign-in...`;
+    if (provider === 'youtube') {
+      m.candidates = [];
+      m.pendingToken = '';
+    }
     renderAll();
 
     try {
-      const res = await api.browserLoginStartPairing({ operationId: opId });
-      if (m.operationId !== opId) return;
-      if (!res || res.success === false) {
-        m.state = STATES.ERROR;
-        m.busy = false;
-        m.operationId = null;
-        m.error = (res && res.error) || 'Failed to start extension pairing.';
-        m.message = '';
-        renderAll();
-        return;
+      const res = await api.integrationConnect({ provider, operationId: opId });
+      if (cancelledOpIds.has(opId) || (m.operationId && m.operationId !== opId)) return;
+      if (res && typeof res === 'object') {
+        applyProviderPayload(provider, { ...res, operationId: res.operationId || opId }, true);
       }
-
-      setText(d.ytmPairingPort, res.port != null ? String(res.port) : '--');
-      setText(d.ytmPairingNonce, res.nonce || '--');
-      setHidden(d.ytmPairingInfo, false);
-      startYtmPairingCountdown(res.expiresAt);
-      renderAll();
     } catch (err) {
-      if (m.operationId !== opId) return;
-      m.state = STATES.ERROR;
-      m.busy = false;
-      m.operationId = null;
-      m.error = (err && err.message) || 'Failed to start extension pairing.';
-      m.message = '';
-      renderAll();
+      if (cancelledOpIds.has(opId) || (m.operationId && m.operationId !== opId)) return;
+      const errMsg = (err && err.message) || `Failed to connect ${meta.name}.`;
+      const unreachable = Boolean(err && (err.unreachable || err.code === 'NETWORK_BLOCKED'));
+      applyProviderPayload(provider, {
+        operationId: opId,
+        state: unreachable ? STATES.NETWORK_BLOCKED : STATES.FAILED,
+        errorCode: unreachable ? 'NETWORK_BLOCKED' : ((err && err.code) || 'AUTH_FAILED'),
+        errorMessage: unreachable ? formatNetworkBlockedMessage(provider) : errMsg,
+        unreachable
+      }, true);
     }
   }
 
-  async function cancelYoutubeFlow() {
+  async function cancelProvider(provider) {
+    if (!PROVIDERS.includes(provider)) return;
     const api = getApi();
-    const m = models.youtube;
+    const m = models[provider];
+    const meta = PROVIDER_META[provider];
     const oldOpId = m.operationId;
     rememberCancelledOp(oldOpId);
     m.statusFetchSeq += 1;
     m.operationId = null;
     m.busy = false;
-    stopYtmPairingCountdown();
-    setHidden(dom().ytmPairingInfo, true);
-    clearCandidates();
-    m.state = STATES.CANCELLED;
+    m.unreachable = false;
     m.error = '';
-    m.message = 'Pairing cancelled.';
+    m.errorCode = '';
+    if (provider === 'youtube') {
+      m.candidates = [];
+      m.pendingToken = '';
+    }
+    m.state = STATES.CANCELLED;
+    m.message = `${meta.name} sign-in cancelled.`;
     renderAll();
+    dispatchStateChange(provider);
 
-    if (api && typeof api.browserLoginCancelPairing === 'function') {
-      try { await api.browserLoginCancelPairing(oldOpId || undefined); } catch (_) {}
+    if (api && typeof api.integrationCancel === 'function') {
+      try {
+        await api.integrationCancel({ provider, operationId: oldOpId || undefined });
+      } catch (_) {}
     }
   }
 
-  async function disconnectYoutube() {
+  async function disconnectProvider(provider, accountId) {
+    if (!PROVIDERS.includes(provider)) return;
+    const api = getApi();
+    const m = models[provider];
+    const meta = PROVIDER_META[provider];
+    const targetId = typeof accountId === 'string' && accountId.trim() ? accountId.trim() : undefined;
+
+    if (!api || typeof api.integrationDisconnect !== 'function') {
+      m.error = `Disconnecting ${meta.name} is unavailable in this environment.`;
+      renderAll();
+      return;
+    }
+
+    try {
+      const res = await api.integrationDisconnect({ provider, accountId: targetId });
+      if (res && res.success === false) {
+        m.error = res.errorMessage || res.error || `Failed to disconnect ${meta.name}.`;
+        renderAll();
+        notifyToast(m.error, 'error');
+        return;
+      }
+      rememberCancelledOp(m.operationId);
+      m.statusFetchSeq += 1;
+      m.operationId = null;
+      m.busy = false;
+      m.error = '';
+      m.errorCode = '';
+      m.unreachable = false;
+      if (provider === 'youtube') {
+        m.candidates = [];
+        m.pendingToken = '';
+      }
+
+      if (res && typeof res === 'object' && (res.state || Array.isArray(res.accounts) || res.connected !== undefined)) {
+        applyProviderPayload(provider, res, true);
+      } else {
+        m.state = STATES.NOT_CONNECTED;
+        m.connected = false;
+        if (targetId) {
+          m.accounts = m.accounts.filter((a) => a.id !== targetId);
+          if (m.activeAccountId === targetId) {
+            m.activeAccountId = null;
+            m.account = null;
+          }
+        } else {
+          m.accounts = [];
+          m.activeAccountId = null;
+          m.account = null;
+        }
+        m.message = `${meta.name} disconnected.`;
+        renderAll();
+        dispatchStateChange(provider);
+      }
+
+      if (provider === 'youtube' && typeof window.checkGoogleAuthStatus === 'function') {
+        try { window.checkGoogleAuthStatus(); } catch (_) {}
+      }
+      notifyToast(`Disconnected ${meta.name}.`, 'info');
+    } catch (err) {
+      m.error = (err && err.message) || `Failed to disconnect ${meta.name}.`;
+      renderAll();
+      notifyToast(m.error, 'error');
+    }
+  }
+
+  async function switchAccount(provider, accountId) {
+    if (!PROVIDERS.includes(provider) || !accountId) return;
+    const api = getApi();
+    const m = models[provider];
+    const meta = PROVIDER_META[provider];
+
+    if (!api || typeof api.integrationSwitchAccount !== 'function') {
+      m.error = `Switching ${meta.name} accounts is unavailable in this environment.`;
+      renderAll();
+      return;
+    }
+
+    const fetchSeq = ++m.statusFetchSeq;
+    m.error = '';
+    m.message = `Switching ${meta.name} account...`;
+    renderAll();
+
+    try {
+      const res = await api.integrationSwitchAccount({ provider, accountId: String(accountId) });
+      if (fetchSeq !== m.statusFetchSeq) return;
+      if (res && res.success === false) {
+        m.error = res.errorMessage || res.error || `Failed to switch ${meta.name} account.`;
+        m.message = '';
+        renderAll();
+        return;
+      }
+      if (res && typeof res === 'object') {
+        applyProviderPayload(provider, res, true);
+      } else {
+        refreshAll();
+      }
+    } catch (err) {
+      if (fetchSeq !== m.statusFetchSeq) return;
+      m.error = (err && err.message) || `Failed to switch ${meta.name} account.`;
+      m.message = '';
+      renderAll();
+    }
+  }
+
+  async function confirmYoutubeCandidate(pendingToken, candidateIndex) {
     const api = getApi();
     const m = models.youtube;
-    if (!api || typeof api.googleLogout !== 'function') {
-      m.error = 'Disconnecting YouTube Music is unavailable in this environment.';
+    if (!api || typeof api.integrationConfirmCandidate !== 'function') {
+      m.state = STATES.FAILED;
+      m.error = 'Account selection is unavailable in this environment.';
+      renderAll();
+      return;
+    }
+    if (!pendingToken || !Number.isInteger(candidateIndex) || candidateIndex < 0) {
+      m.state = STATES.FAILED;
+      m.error = 'This account selection session expired. Please try connecting again.';
+      m.candidates = [];
+      m.pendingToken = '';
       renderAll();
       return;
     }
 
-    try {
-      const res = await api.googleLogout();
-      if (res && res.success === false) {
-        m.error = res.error || 'Failed to disconnect YouTube Music.';
-        renderAll();
-        notifyToast(m.error, 'error');
-        return;
-      }
-    } catch (err) {
-      m.error = (err && err.message) || 'Failed to disconnect YouTube Music.';
-      renderAll();
-      notifyToast(m.error, 'error');
-      return;
-    }
-
-    rememberCancelledOp(m.operationId);
-    m.statusFetchSeq += 1;
-    m.operationId = null;
-    stopYtmPairingCountdown();
-    clearCandidates();
-    setHidden(dom().ytmPairingInfo, true);
-    m.state = STATES.DISCONNECTED;
-    m.connected = false;
-    m.account = null;
-    m.busy = false;
-    m.error = '';
-    m.message = 'YouTube Music disconnected.';
-    renderAll();
-    dispatchStateChange('youtube');
-    if (typeof window.checkGoogleAuthStatus === 'function') {
-      try { window.checkGoogleAuthStatus(); } catch (_) {}
-    }
-    notifyToast('Disconnected YouTube Music account.', 'info');
-  }
-
-  async function saveSpotifyClientId(silent) {
-    const api = getApi();
-    const d = dom();
-    if (!d.spClientId) return { ok: false };
-    const value = d.spClientId.value.trim();
-    if (value && !SPOTIFY_CLIENT_ID_RE.test(value)) {
-      models.spotify.error = 'Spotify Client ID must be a 32-character hexadecimal string.';
-      renderAll();
-      return { ok: false };
-    }
-    if (!api || typeof api.externalSessionSetClientId !== 'function') {
-      if (!silent) {
-        models.spotify.error = 'Saving Spotify Client ID is unavailable in this environment.';
-        renderAll();
-      }
-      return { ok: false };
-    }
-    try {
-      const res = await api.externalSessionSetClientId(value);
-      if (!res || res.ok === false) {
-        models.spotify.error = (res && res.error) || 'Failed to save Spotify Client ID.';
-        renderAll();
-        return { ok: false };
-      }
-      spClientIdDirty = false;
-      models.spotify.clientIdConfigured = Boolean(res.configured);
-      models.spotify.configured = Boolean(res.configured);
-      models.spotify.error = '';
-      if (!models.spotify.connected && !models.spotify.legacyWebSessionPreserved && !isActiveFlowState(models.spotify.state)) {
-        models.spotify.state = res.configured ? STATES.READY : STATES.CONFIG_REQUIRED;
-      }
-      if (!silent) {
-        models.spotify.message = res.configured ? 'Spotify Client ID saved.' : 'Spotify Client ID cleared.';
-      }
-      renderAll();
-      dispatchStateChange('spotify');
-      return { ok: true, clientId: value };
-    } catch (err) {
-      models.spotify.error = (err && err.message) || 'Failed to save Spotify Client ID.';
-      renderAll();
-      return { ok: false };
-    }
-  }
-
-  async function startSpotifyConnect() {
-    const api = getApi();
-    const d = dom();
-    if (!api || typeof api.externalSessionStartPkce !== 'function') {
-      models.spotify.state = STATES.ERROR;
-      models.spotify.error = 'Spotify OAuth 2.0 PKCE is unavailable in this environment.';
-      renderAll();
-      return;
-    }
-
-    const clientId = d.spClientId ? d.spClientId.value.trim() : '';
-    if (!SPOTIFY_CLIENT_ID_RE.test(clientId)) {
-      models.spotify.state = STATES.CONFIG_REQUIRED;
-      models.spotify.error = 'Enter a valid 32-character hexadecimal Spotify Client ID first.';
-      renderAll();
-      return;
-    }
-
-    const saved = await saveSpotifyClientId(true);
-    if (!saved.ok) return;
-
-    const includeLibraryScopes = Boolean(d.spIncludeLibrary && d.spIncludeLibrary.checked);
-    const opId = createOperationId('spotify');
-    const m = models.spotify;
+    const opId = createOperationId('youtube');
     m.statusFetchSeq += 1;
     m.operationId = opId;
-    m.state = STATES.OPENING_BROWSER;
+    m.state = STATES.VERIFYING;
     m.busy = true;
+    m.candidates = [];
+    m.pendingToken = '';
     m.error = '';
-    m.message = 'Opening Spotify OAuth 2.0 PKCE sign-in in your system browser...';
+    m.message = 'Confirming selected YouTube Music account...';
     renderAll();
 
     try {
-      const res = await api.externalSessionStartPkce({
-        clientId,
-        includeLibraryScopes,
-        operationId: opId
-      });
-      if (m.operationId !== opId) return;
-      if (res && res.success === false) {
-        if (res.canceled || res.cancelled) {
-          m.state = STATES.CANCELLED;
-          m.message = 'Spotify sign-in cancelled.';
-          m.error = '';
-        } else {
-          m.state = STATES.ERROR;
-          m.error = res.error || 'Failed to start Spotify OAuth sign-in.';
-          m.message = '';
-        }
-        m.busy = false;
-        m.operationId = null;
-        renderAll();
-        return;
-      }
-      if (res && (res.connected === true || res.state === 'CONNECTED')) {
-        applySpotifyStatusPayload({ ...res, operationId: opId }, true);
-        return;
-      }
-      m.state = STATES.WAITING_FOR_CALLBACK;
-      m.message = 'Complete sign-in in your system browser and approve the callback to Eclipse (127.0.0.1).';
-      renderAll();
+      const res = await api.integrationConfirmCandidate({ pendingToken, candidateIndex });
+      if (cancelledOpIds.has(opId) || (m.operationId && m.operationId !== opId)) return;
+      applyProviderPayload('youtube', { ...(res || {}), operationId: opId }, true);
     } catch (err) {
-      if (m.operationId !== opId) return;
-      m.state = STATES.ERROR;
-      m.busy = false;
-      m.operationId = null;
-      m.error = (err && err.message) || 'Failed to start Spotify OAuth sign-in.';
-      m.message = '';
-      renderAll();
+      if (cancelledOpIds.has(opId) || (m.operationId && m.operationId !== opId)) return;
+      applyProviderPayload('youtube', {
+        operationId: opId,
+        state: STATES.FAILED,
+        errorMessage: (err && err.message) || 'Failed to confirm selected account.'
+      }, true);
     }
   }
 
-  async function cancelSpotifyFlow() {
-    const api = getApi();
-    const m = models.spotify;
-    rememberCancelledOp(m.operationId);
-    m.statusFetchSeq += 1;
-    m.operationId = null;
-    m.busy = false;
-    m.state = m.legacyWebSessionPreserved ? STATES.REAUTH_REQUIRED : STATES.CANCELLED;
-    m.error = '';
-    m.message = m.legacyWebSessionPreserved ? SPOTIFY_LEGACY_REAUTH_MSG : 'Spotify sign-in cancelled.';
-    renderAll();
-
-    if (api && typeof api.externalSessionCancelPairing === 'function') {
-      try { await api.externalSessionCancelPairing(); } catch (_) {}
-    }
-  }
-
-  async function disconnectSpotify() {
-    const api = getApi();
-    const m = models.spotify;
-    if (!api || typeof api.externalSessionLogout !== 'function') {
-      m.error = 'Disconnecting Spotify is unavailable in this environment.';
-      renderAll();
-      return;
-    }
-
-    try {
-      const res = await api.externalSessionLogout();
-      if (res && res.success === false) {
-        m.error = res.error || 'Failed to disconnect Spotify.';
-        renderAll();
-        notifyToast(m.error, 'error');
-        return;
-      }
-    } catch (err) {
-      m.error = (err && err.message) || 'Failed to disconnect Spotify.';
-      renderAll();
-      notifyToast(m.error, 'error');
-      return;
-    }
-
-    rememberCancelledOp(m.operationId);
-    m.statusFetchSeq += 1;
-    m.operationId = null;
-    m.state = m.clientIdConfigured ? STATES.READY : STATES.CONFIG_REQUIRED;
-    m.connected = false;
-    m.account = null;
-    m.reauthRequired = false;
-    m.legacyWebSessionPreserved = false;
-    m.busy = false;
-    m.error = '';
-    m.message = 'Spotify disconnected.';
-    renderAll();
-    dispatchStateChange('spotify');
-    notifyToast('Disconnected Spotify account.', 'info');
-  }
-
-  async function startSoundCloudConnect() {
-    const api = getApi();
-    const m = models.soundcloud;
-    if (!m.configured || m.state === STATES.CONFIG_REQUIRED) {
-      return;
-    }
-    if (!api || typeof api.soundcloudStartLogin !== 'function') {
-      m.state = STATES.ERROR;
-      m.error = 'SoundCloud login is unavailable in this environment.';
-      renderAll();
-      return;
-    }
-
-    const opId = createOperationId('soundcloud');
-    m.statusFetchSeq += 1;
-    m.operationId = opId;
-    m.state = STATES.OPENING_BROWSER;
-    m.busy = true;
-    m.error = '';
-    m.message = 'Opening SoundCloud sign-in in your system browser...';
-    renderAll();
-
-    try {
-      const res = await api.soundcloudStartLogin({ operationId: opId });
-      if (m.operationId !== opId) return;
-      applySoundCloudStatusPayload({ ...res, operationId: opId }, true);
-    } catch (err) {
-      if (m.operationId !== opId) return;
-      m.state = STATES.ERROR;
-      m.busy = false;
-      m.operationId = null;
-      m.error = (err && err.message) || 'Failed to start SoundCloud sign-in.';
-      m.message = '';
-      renderAll();
-    }
-  }
-
-  async function cancelSoundCloudFlow() {
-    const api = getApi();
-    const m = models.soundcloud;
-    rememberCancelledOp(m.operationId);
-    m.statusFetchSeq += 1;
-    m.operationId = null;
-    m.busy = false;
-    m.state = m.configured ? STATES.CANCELLED : STATES.CONFIG_REQUIRED;
-    m.error = '';
-    m.message = 'SoundCloud sign-in cancelled.';
-    renderAll();
-
-    if (api && typeof api.soundcloudCancelLogin === 'function') {
-      try { await api.soundcloudCancelLogin('user_cancelled'); } catch (_) {}
-    }
-  }
-
-  async function disconnectSoundCloud() {
-    const api = getApi();
-    const m = models.soundcloud;
-    if (!api || typeof api.soundcloudDisconnect !== 'function') {
-      m.error = 'Disconnecting SoundCloud is unavailable in this environment.';
-      renderAll();
-      return;
-    }
-
-    try {
-      const res = await api.soundcloudDisconnect();
-      if (res && res.success === false) {
-        m.error = res.error || 'Failed to disconnect SoundCloud.';
-        renderAll();
-        notifyToast(m.error, 'error');
-        return;
-      }
-    } catch (err) {
-      m.error = (err && err.message) || 'Failed to disconnect SoundCloud.';
-      renderAll();
-      notifyToast(m.error, 'error');
-      return;
-    }
-
-    rememberCancelledOp(m.operationId);
-    m.statusFetchSeq += 1;
-    m.operationId = null;
-    m.state = m.configured ? STATES.READY : STATES.CONFIG_REQUIRED;
-    m.connected = false;
-    m.account = null;
-    m.reauthRequired = false;
-    m.busy = false;
-    m.error = '';
-    m.message = 'SoundCloud disconnected.';
-    renderAll();
-    dispatchStateChange('soundcloud');
-    notifyToast('Disconnected SoundCloud account.', 'info');
-  }
-
-  function copyTextWithFeedback(btn, value) {
-    const clean = (value || '').trim();
-    if (!clean || clean === '--') return;
-    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') return;
-    navigator.clipboard.writeText(clean).then(() => {
-      if (!btn) return;
-      const orig = btn.textContent;
-      btn.textContent = 'Copied';
-      setTimeout(() => { btn.textContent = orig; }, 1200);
-    }).catch(() => {});
+  function syncTabOrientation() {
+    const d = dom();
+    if (!d.tabsBar) return;
+    d.tabsBar.setAttribute('aria-orientation', window.innerWidth <= 600 ? 'horizontal' : 'vertical');
   }
 
   function selectProvider(provider, focusTab) {
     if (!PROVIDERS.includes(provider)) provider = 'youtube';
     activeProvider = provider;
     const d = dom();
-    const tabMap = {
-      youtube: [d.tabYoutube, d.paneYoutube],
-      spotify: [d.tabSpotify, d.paneSpotify],
-      soundcloud: [d.tabSoundcloud, d.paneSoundcloud]
-    };
     for (const key of PROVIDERS) {
-      const [tab, pane] = tabMap[key];
+      const tab = d.tabs[key];
+      const pane = d.panes[key];
       const active = key === provider;
       if (tab) {
         tab.classList.toggle('active', active);
@@ -1700,12 +1231,13 @@
         tab.setAttribute('tabindex', active ? '0' : '-1');
         if (active && focusTab) tab.focus();
       }
-      setHidden(pane, !active);
+      if (pane) {
+        pane.classList.toggle('active', active);
+        pane.classList.toggle('hidden', !active);
+      }
     }
-    if (provider === 'youtube') {
-      refreshYoutubeProfiles();
-    } else if (provider === 'spotify') {
-      loadSpotifyConfig();
+    if (d.body) {
+      d.body.scrollTop = 0;
     }
   }
 
@@ -1715,25 +1247,21 @@
     if (!api) return;
     listenersAttached = true;
 
-    const ytmSub = api.onBrowserLoginPairingResult || api.onBrowserLoginResult;
-    if (typeof ytmSub === 'function') {
-      const unsub = ytmSub.call(api, (payload) => applyYoutubeStatusPayload(payload, true));
-      if (typeof unsub === 'function') unsubscribers.push(unsub);
-    }
-
-    if (typeof api.onExternalSessionResult === 'function') {
-      const unsub = api.onExternalSessionResult((payload) => applySpotifyStatusPayload(payload, true));
-      if (typeof unsub === 'function') unsubscribers.push(unsub);
-    }
-
-    if (typeof api.onExternalSessionState === 'function') {
-      const unsub = api.onExternalSessionState((payload) => applySpotifyStatusPayload(payload, true));
-      if (typeof unsub === 'function') unsubscribers.push(unsub);
-    }
-
-    if (typeof api.onSoundCloudState === 'function') {
-      const unsub = api.onSoundCloudState((payload) => applySoundCloudStatusPayload(payload, true));
-      if (typeof unsub === 'function') unsubscribers.push(unsub);
+    if (typeof api.onIntegrationState === 'function') {
+      const unsub = api.onIntegrationState((payload) => {
+        if (!payload || typeof payload !== 'object') return;
+        const provider = typeof payload.provider === 'string' ? payload.provider.trim().toLowerCase() : '';
+        if (PROVIDERS.includes(provider)) {
+          applyProviderPayload(provider, payload, true);
+        } else if (payload.youtube || payload.spotify || payload.soundcloud) {
+          for (const key of PROVIDERS) {
+            if (payload[key]) applyProviderPayload(key, payload[key], true);
+          }
+        }
+      });
+      if (typeof unsub === 'function') {
+        unsubscribers.push(unsub);
+      }
     }
   }
 
@@ -1744,13 +1272,21 @@
     ).filter((el) => el.offsetParent !== null && !el.closest('.hidden'));
   }
 
+  function isDialogOpen(dialog) {
+    return Boolean(dialog && (dialog.classList.contains('visible') || !dialog.classList.contains('hidden')));
+  }
+
   function handleGlobalKeydown(e) {
     const d = dom();
-    if (!d.dialog || !d.dialog.classList.contains('visible')) return;
+    if (!isDialogOpen(d.dialog)) return;
 
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      if (isActiveFlowState(models[activeProvider].state)) {
+        cancelProvider(activeProvider);
+      }
       close();
       return;
     }
@@ -1760,14 +1296,24 @@
       if (!focusables.length) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
+      const active = document.activeElement;
+      if (!d.dialog.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && active === first) {
         e.preventDefault();
         last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
+      } else if (!e.shiftKey && active === last) {
         e.preventDefault();
         first.focus();
       }
     }
+  }
+
+  function bindSettingsTrigger(btnEl, provider) {
+    if (!btnEl || btnEl.dataset.icBound === '1') return;
+    btnEl.dataset.icBound = '1';
+    btnEl.addEventListener('click', () => open(provider));
   }
 
   function attachDomListenersOnce() {
@@ -1780,23 +1326,31 @@
     if (d.btnRefreshAll) d.btnRefreshAll.addEventListener('click', () => refreshAll());
 
     d.dialog.addEventListener('click', (e) => {
-      // Backdrop click dismisses cleanly without marking connected or breaking active flows.
       if (e.target === d.dialog) close();
     });
 
-    document.addEventListener('keydown', handleGlobalKeydown);
+    document.addEventListener('keydown', handleGlobalKeydown, true);
 
-    if (d.tabYoutube) d.tabYoutube.addEventListener('click', () => selectProvider('youtube', false));
-    if (d.tabSpotify) d.tabSpotify.addEventListener('click', () => selectProvider('spotify', false));
-    if (d.tabSoundcloud) d.tabSoundcloud.addEventListener('click', () => selectProvider('soundcloud', false));
+    if (!resizeBound) {
+      resizeBound = true;
+      window.addEventListener('resize', syncTabOrientation);
+    }
+    syncTabOrientation();
+
+    for (const provider of PROVIDERS) {
+      const tab = d.tabs[provider];
+      if (tab) {
+        tab.addEventListener('click', () => selectProvider(provider, false));
+      }
+    }
 
     if (d.tabsBar) {
       d.tabsBar.addEventListener('keydown', (e) => {
         const idx = PROVIDERS.indexOf(activeProvider);
-        if (e.key === 'ArrowRight') {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
           e.preventDefault();
           selectProvider(PROVIDERS[(idx + 1) % PROVIDERS.length], true);
-        } else if (e.key === 'ArrowLeft') {
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
           e.preventDefault();
           selectProvider(PROVIDERS[(idx - 1 + PROVIDERS.length) % PROVIDERS.length], true);
         } else if (e.key === 'Home') {
@@ -1809,110 +1363,37 @@
       });
     }
 
-    // YouTube Music actions
-    if (d.ytmOpenBrowser) d.ytmOpenBrowser.addEventListener('click', openYoutubeSystemBrowser);
-    if (d.ytmStartPairing) d.ytmStartPairing.addEventListener('click', startYoutubePairing);
-    if (d.ytmCancelPairing) d.ytmCancelPairing.addEventListener('click', cancelYoutubeFlow);
-    if (d.ytmRetry) d.ytmRetry.addEventListener('click', startYoutubePairing);
-    if (d.ytmDisconnect) d.ytmDisconnect.addEventListener('click', disconnectYoutube);
-    if (d.ytmRefreshProfiles) d.ytmRefreshProfiles.addEventListener('click', refreshYoutubeProfiles);
-    if (d.ytmCopyPort) d.ytmCopyPort.addEventListener('click', () => copyTextWithFeedback(d.ytmCopyPort, d.ytmPairingPort ? d.ytmPairingPort.textContent : ''));
-    if (d.ytmCopyNonce) d.ytmCopyNonce.addEventListener('click', () => copyTextWithFeedback(d.ytmCopyNonce, d.ytmPairingNonce ? d.ytmPairingNonce.textContent : ''));
-    if (d.ytmCopyAll) {
-      d.ytmCopyAll.addEventListener('click', () => {
-        const port = d.ytmPairingPort ? d.ytmPairingPort.textContent.trim() : '';
-        const nonce = d.ytmPairingNonce ? d.ytmPairingNonce.textContent.trim() : '';
-        if (port && port !== '--' && nonce && nonce !== '--') {
-          copyTextWithFeedback(d.ytmCopyAll, `Port: ${port}\nNonce: ${nonce}`);
-        }
-      });
-    }
-    if (d.ytmExportExt) {
-      d.ytmExportExt.addEventListener('click', async () => {
-        const api = getApi();
-        if (!api || typeof api.browserLoginExportExtension !== 'function') return;
-        d.ytmExportExt.disabled = true;
-        try {
-          const res = await api.browserLoginExportExtension();
-          if (res && res.success) {
-            ytmExportedPath = res.filePath || res.path || 'exported';
-            setHidden(d.ytmRevealExt, false);
-            notifyToast('Eclipse Connect Extension exported.', 'success');
-          } else {
-            models.youtube.error = (res && res.error) || 'Failed to export extension.';
-            renderAll();
-          }
-        } catch (err) {
-          models.youtube.error = (err && err.message) || 'Failed to export extension.';
-          renderAll();
-        } finally {
-          d.ytmExportExt.disabled = false;
-        }
-      });
-    }
-    if (d.ytmRevealExt) {
-      d.ytmRevealExt.addEventListener('click', async () => {
-        const api = getApi();
-        if (api && typeof api.browserLoginRevealExportedExtension === 'function') {
-          try { await api.browserLoginRevealExportedExtension(); } catch (_) {}
-        }
-      });
-    }
-    const openExtMgr = async (browser) => {
-      const api = getApi();
-      if (api && typeof api.browserLoginOpenExtensionManager === 'function') {
-        try { await api.browserLoginOpenExtensionManager(browser); } catch (_) {}
-      }
+    const importBtnTargets = {
+      youtube: 'btn-open-ytm-import',
+      spotify: 'btn-open-spotify-import',
+      soundcloud: 'btn-open-sc-import'
     };
-    if (d.ytmOpenChromeExt) d.ytmOpenChromeExt.addEventListener('click', () => openExtMgr('chrome'));
-    if (d.ytmOpenEdgeExt) d.ytmOpenEdgeExt.addEventListener('click', () => openExtMgr('edge'));
-    if (d.ytmOpenBraveExt) d.ytmOpenBraveExt.addEventListener('click', () => openExtMgr('brave'));
-    if (d.ytmOpenImport) {
-      d.ytmOpenImport.addEventListener('click', () => {
-        close();
-        const btn = getEl('btn-open-ytm-import');
-        if (btn) btn.click();
-      });
-    }
 
-    // Spotify actions
-    if (d.spClientId) {
-      d.spClientId.addEventListener('input', () => {
-        spClientIdDirty = true;
-        models.spotify.error = '';
-        renderSpotify(d);
+    for (const provider of PROVIDERS) {
+      const pd = getProviderDom(provider);
+      if (pd.connect) pd.connect.addEventListener('click', () => connectProvider(provider));
+      if (pd.cancel) pd.cancel.addEventListener('click', () => cancelProvider(provider));
+      if (pd.disconnect) pd.disconnect.addEventListener('click', () => {
+        const activeId = models[provider].activeAccountId || (models[provider].account && models[provider].account.id) || undefined;
+        disconnectProvider(provider, activeId);
       });
+      if (pd.blockedRetry) pd.blockedRetry.addEventListener('click', () => connectProvider(provider));
+      if (pd.blockedClose) pd.blockedClose.addEventListener('click', close);
+      if (pd.openImport) {
+        pd.openImport.addEventListener('click', () => {
+          close();
+          const btn = getEl(importBtnTargets[provider]);
+          if (btn) btn.click();
+        });
+      }
+      bindSettingsTrigger(d.settings[provider].btn, provider);
     }
-    if (d.spSaveClientId) d.spSaveClientId.addEventListener('click', () => saveSpotifyClientId(false));
-    if (d.spConnect) d.spConnect.addEventListener('click', startSpotifyConnect);
-    if (d.spCancel) d.spCancel.addEventListener('click', cancelSpotifyFlow);
-    if (d.spRetry) d.spRetry.addEventListener('click', startSpotifyConnect);
-    if (d.spDisconnect) d.spDisconnect.addEventListener('click', disconnectSpotify);
-    if (d.spOpenImport) {
-      d.spOpenImport.addEventListener('click', () => {
-        close();
-        const btn = getEl('btn-open-spotify-import');
-        if (btn) btn.click();
-      });
-    }
+  }
 
-    // SoundCloud actions
-    if (d.scConnect) d.scConnect.addEventListener('click', startSoundCloudConnect);
-    if (d.scCancel) d.scCancel.addEventListener('click', cancelSoundCloudFlow);
-    if (d.scRetry) d.scRetry.addEventListener('click', startSoundCloudConnect);
-    if (d.scDisconnect) d.scDisconnect.addEventListener('click', disconnectSoundCloud);
-    if (d.scOpenImport) {
-      d.scOpenImport.addEventListener('click', () => {
-        close();
-        const btn = getEl('btn-open-sc-import');
-        if (btn) btn.click();
-      });
-    }
-
-    // Settings SoundCloud Connect button (YTM and Spotify hook up in import.js / app.js)
-    if (d.settingsScBtn) {
-      d.settingsScBtn.addEventListener('click', () => open('soundcloud'));
-    }
+  function clearOpenRafs() {
+    openRafToken += 1;
+    if (openRaf1) { cancelAnimationFrame(openRaf1); openRaf1 = 0; }
+    if (openRaf2) { cancelAnimationFrame(openRaf2); openRaf2 = 0; }
   }
 
   function open(provider) {
@@ -1920,35 +1401,115 @@
     attachIpcListenersOnce();
     const d = dom();
     if (!d.dialog) return;
+
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    clearOpenRafs();
+
     if (!d.dialog.classList.contains('visible')) {
       previouslyFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
+
+    syncTabOrientation();
     d.dialog.classList.remove('hidden');
-    d.dialog.classList.add('visible');
-    selectProvider(provider || activeProvider || 'youtube', true);
+    selectProvider(provider || activeProvider || 'youtube', false);
+
+    const finalizeOpenFocus = () => {
+      const activeTab = dom().tabs[activeProvider];
+      if (activeTab && typeof activeTab.focus === 'function') {
+        try { activeTab.focus(); } catch (_) {}
+      }
+    };
+
+    if (shouldSkipTransitions()) {
+      d.dialog.classList.add('visible');
+      finalizeOpenFocus();
+    } else {
+      const token = openRafToken;
+      openRaf1 = requestAnimationFrame(() => {
+        openRaf1 = 0;
+        if (token !== openRafToken) return;
+        openRaf2 = requestAnimationFrame(() => {
+          openRaf2 = 0;
+          if (token !== openRafToken) return;
+          d.dialog.classList.add('visible');
+          finalizeOpenFocus();
+        });
+      });
+    }
+
     refreshAll();
   }
 
   function close() {
     const d = dom();
     if (!d.dialog) return;
-    d.dialog.classList.remove('visible');
-    d.dialog.classList.add('hidden');
-    if (previouslyFocusedEl && typeof previouslyFocusedEl.focus === 'function') {
-      try { previouslyFocusedEl.focus(); } catch (_) {}
+
+    clearOpenRafs();
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
     }
-    previouslyFocusedEl = null;
+
+    d.dialog.classList.remove('visible');
+
+    const restoreFocus = () => {
+      if (previouslyFocusedEl && typeof previouslyFocusedEl.focus === 'function') {
+        try { previouslyFocusedEl.focus(); } catch (_) {}
+      }
+      previouslyFocusedEl = null;
+    };
+
+    if (shouldSkipTransitions()) {
+      d.dialog.classList.add('hidden');
+      restoreFocus();
+      return;
+    }
+
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
+      d.dialog.classList.add('hidden');
+      restoreFocus();
+    }, CLOSE_TRANSITION_MS);
   }
 
   function getState(provider) {
     if (provider && models[provider]) {
-      return { ...models[provider] };
+      return {
+        ...models[provider],
+        account: models[provider].account ? { ...models[provider].account } : null,
+        accounts: models[provider].accounts.map((a) => ({ ...a })),
+        candidates: models[provider].candidates.map((c) => ({ ...c }))
+      };
     }
     return {
-      youtube: { ...models.youtube },
-      spotify: { ...models.spotify },
-      soundcloud: { ...models.soundcloud }
+      youtube: getState('youtube'),
+      spotify: getState('spotify'),
+      soundcloud: getState('soundcloud')
     };
+  }
+
+  function destroy() {
+    clearOpenRafs();
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+    for (const unsub of unsubscribers) {
+      try { unsub(); } catch (_) {}
+    }
+    unsubscribers = [];
+    listenersAttached = false;
+    if (initialized) {
+      document.removeEventListener('keydown', handleGlobalKeydown, true);
+      initialized = false;
+    }
+    if (resizeBound) {
+      window.removeEventListener('resize', syncTabOrientation);
+      resizeBound = false;
+    }
   }
 
   function bootstrap() {
@@ -1964,7 +1525,9 @@
     close,
     refreshAll,
     getState,
-    selectProvider
+    selectProvider,
+    destroy,
+    _escapeHtml: escapeHtml
   };
 
   if (document.readyState === 'loading') {

@@ -413,7 +413,7 @@
   ];
 
   // Never read values from these controls or subtrees.
-  const SECRET_SELECTOR = 'input[type="password"], #proxy-list-container, #proxy-input-url, #input-listenbrainz-token, #lastfm-modal, #browser-login-dialog, #external-session-dialog';
+  const SECRET_SELECTOR = 'input[type="password"], #proxy-list-container, #proxy-input-url, #input-listenbrainz-token, #lastfm-modal, #integration-center-dialog';
 
   let registry = [];
   let countsByCat = new Map();

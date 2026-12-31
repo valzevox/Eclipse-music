@@ -1,249 +1,135 @@
-# Unified Integration Connection Center & Auth Architecture
+# Unified Session-Login & Integration Connection Center Architecture
 
-> **Scope:** Describes the live authentication, session vault, pairing, and IPC architecture for **YouTube Music**, **Spotify**, and **SoundCloud** in Eclipse PC. This document covers **account connection** (`Connect`) separately from **public playlist import** (`Import`).
+> **Scope:** Describes the active authentication, isolated popup session capture, encrypted multi-provider vault, IPC surface, and Audio FX-matched UI architecture for **YouTube Music**, **Spotify**, and **SoundCloud** in Eclipse PC. Account connection (**Connect**) is strictly decoupled from public playlist import (**Import**).
+>
+> **Zero external setup required:** Desktop users sign in directly inside Eclipse PC's isolated in-app popup for all three providers. No developer app registration, external browser extension pairing, local profile scanning, manual cookie pasting, or external OAuth broker configuration is required or exposed in the desktop UI.
 
 ## 1. Unified Integration Connection Center
 
-The renderer dialog (`#integration-center-dialog`, controller `src/renderer/modules/integration-center.js`, exposed as `window.IntegrationCenter`) manages all three provider connections under a single lifecycle contract.
+The renderer dialog (`#integration-center-dialog`, controller `src/renderer/modules/integration-center.js`, exposed as `window.IntegrationCenter`) manages **YouTube Music**, **Spotify**, and **SoundCloud** under one unified lifecycle and one primary **Connect** action per provider.
 
-### 1.1 12-State Model
+### 1.1 Canonical 9-State Model
 
-Both Main (`IntegrationState` in `src/main/browser-login/external-session-service.js`) and Renderer (`STATES` in `src/renderer/modules/integration-center.js`) share the same 12 canonical states:
+Both Main (`AuthState` in `src/main/browser-login/provider-auth-service.js`) and Renderer (`STATES` in `src/renderer/modules/integration-center.js`) share the exact same 9 canonical states:
 
-| State | Tone | Meaning |
-|---|---|---|
-| `DISCONNECTED` | `idle` | No active session stored or verified for the provider. |
-| `CONFIG_REQUIRED` | `warning` | Missing required public config (Spotify Client ID or SoundCloud broker URL). |
-| `READY` | `ready` | Prerequisite config is valid; user can start sign-in. |
-| `OPENING_BROWSER` | `pending` | Launching the user's external system browser. |
-| `WAITING_FOR_USER` | `pending` | Waiting for user action in an interactive sign-in window. |
-| `WAITING_FOR_CALLBACK` | `pending` | Loopback OAuth server is listening for `http://127.0.0.1:<port>/callback`. |
-| `PAIRING` | `pending` | Ephemeral loopback pairing server is waiting for Eclipse Connect extension POST. |
-| `VERIFYING` | `pending` | Validating received credentials or refreshing tokens against official APIs. |
-| `CONNECTED` | `connected` | Session is verified and active. |
-| `REAUTH_REQUIRED` | `warning` | Stored session expired, was revoked, or is a preserved legacy `sp_dc` web session. |
-| `CANCELLED` | `idle` | User cancelled or superseded an in-flight sign-in / pairing attempt. |
-| `ERROR` | `error` | Transient network/upstream error, rate limit, storage error, or verification failure. |
+| State | Meaning |
+|---|---|
+| `NOT_CONNECTED` | No active verified session for the provider. |
+| `OPENING` | Creating the isolated popup shell and ephemeral provider view. |
+| `WAITING_FOR_USER` | Popup is open and waiting for the user to complete sign-in. |
+| `VERIFYING` | Main process captured required session cookies and is validating the profile and persisting encrypted credentials. |
+| `CONNECTED` | Account verification succeeded, encrypted vault persistence succeeded (`persisted === true`), and the originating `operationId` remained active. |
+| `EXPIRED` | Stored session was rejected as expired or revoked; account metadata is kept non-destructively so the user can click **Reconnect**. |
+| `CANCELLED` | User cancelled, closed the popup, or superseded the attempt before completion. |
+| `FAILED` | Verification, persistence, or an unexpected error prevented connection without faking success. |
+| `NETWORK_BLOCKED` | Main-frame load failed, timed out (`SLOW_MS`), or rendered empty (`EMPTY_MS`); shows the locked retry notice. |
 
-In the renderer, `normalizeState()` maps provider-specific status aliases into this canonical set:
+### 1.2 `operationId` & Generation Fencing
 
-- `BLOCKED_CONFIG`, `NOT_CONFIGURED` -> `CONFIG_REQUIRED`
-- `UNPAIRED` -> `DISCONNECTED`
-- `READY_CONNECTED` -> `CONNECTED`
-- `SIGNING_IN` -> `WAITING_FOR_CALLBACK`
-- `EXPIRED` -> `REAUTH_REQUIRED`
-- `CANCELED` -> `CANCELLED`
+Every state transition, pushed event, and async completion is fenced against stale or out-of-order results:
 
-### 1.2 `operationId` Correlation & Stale-Event Rejection
-
-Concurrent sign-in starts, cancellations, and refreshes are fenced so stale async results never overwrite newer UI or Main state:
-
+- **Main (`src/main/browser-login/provider-auth-service.js`):**
+  - Assigns or validates a per-attempt `operationId` (`<provider>_<timestamp>_<16-hex>`) alongside a monotonic `_generation` counter per provider slot.
+  - Maintains a bounded `cancelledOpIds` history (`MAX_CANCELLED_OP_HISTORY = 256`).
+  - Ignores duplicate concurrent `connect()` calls for the same provider unless explicitly replacing the active attempt.
+  - Drops state updates and adapter persistence results if `operationId` is missing, mismatched, cancelled, or belongs to a superseded generation.
+  - Gates `CONNECTED` strictly on: popup capture -> defense-in-depth cookie/domain re-validation -> provider profile verification -> encrypted persistence (`persisted === true`) -> `operationId` still active.
 - **Renderer (`src/renderer/modules/integration-center.js`):**
-  - Generates per-action IDs via `createOperationId(provider)` (`<provider>-<timestamp>-<counter>-<random>`).
-  - Tracks cancelled IDs in `cancelledOpIds` (bounded FIFO set, `MAX_CANCELLED_OP_HISTORY = 40`).
-  - `isEventStale(provider, payload)` drops pushed events whose `operationId` is missing, present in `cancelledOpIds`, or does not match the current `models[provider].operationId`.
-  - Per-provider `statusFetchSeq` increments on user actions so late polling responses cannot clobber newer state.
-- **Main services:**
-  - `BrowserLoginService`, `ExternalSessionService`, and `SoundCloudAuthService` each maintain a monotonic `_generation` counter and `_activeOperationId`.
-  - Starting a new flow or cancelling increments `_generation`, tears down any active loopback server/timer/abort controller, and discards results from superseded generations.
+  - Maintains a single `onIntegrationState` IPC subscription, a bounded `cancelledOpIds` set (`MAX_CANCELLED_OP_HISTORY = 40`), and per-provider `statusFetchSeq` counters so late polling responses cannot overwrite newer live state.
+  - Mirrors live connection badges across all three Settings integration cards (`#btn-settings-connect-ytm`, `#btn-open-external-session`, `#btn-settings-connect-soundcloud`).
 
 ### 1.3 Separation of `Connect` vs Public `Import`
 
-Account connection and public playlist link import are intentionally decoupled:
-
-- **Connect (`#integration-center-dialog`):** Authenticates an account for personal library access and verification. No playlist URL import happens inside Connect.
-- **Public Import (separate modals):** Handled via dedicated UI triggers (`btn-open-ytm-import`, `btn-open-spotify-import`, `btn-open-sc-import`) that close the Connection Center and open the existing import modals. Public playlist links do not require account OAuth.
-- **Removed legacy server routes:** The backend server no longer exposes `/api/spotify-auth-start`, `/api/spotify-callback`, or `/api/spotify-library` (verified returning `404` in `test/smoke.test.js` and absent in `src/server/server.js` via `test/spotify-auth.test.js`). Legacy `/api/spotify-import` returns `410`.
+- **Connect (`#integration-center-dialog`):** Authenticates personal accounts for library sync and playback integration. Each provider tab shows its logo, status pill, active account, optional account switcher, optional Brand Account picker (YouTube Music only), and one primary action button (`Connect <Provider>`, `Reconnect <Provider>`, or `Try again`), plus `Cancel` / `Disconnect`.
+- **Public Import (separate modals):** Public link, file, JSON, and M3U import workflows remain accessible without logging in (`#spotify-import-modal` retains `link` and `file` tabs only; public SoundCloud and YouTube link imports stay independent of Connect).
 
 ---
 
-## 2. Provider Authentication Architecture
+## 2. Isolated Session-Login Popup Engine
 
-| Provider | Auth Protocol | Client Config | Credential Store | Main Service | API / Verifier | Current Status |
+`SessionLoginWindow` (`src/main/browser-login/session-login-window.js`) runs the sign-in flow for all three providers inside an Audio FX-styled modal shell wrapping an isolated Electron 41 `WebContentsView`.
+
+### 2.1 Window & Partition Isolation
+
+- **Outer shell window:** Frameless, transparent modal `BrowserWindow` parented to `mainWindow` (`min 480x420`, responsive up to `min(760, 94% parentW) x min(680, 88% parentH)`), loading `src/renderer/session-login-shell.html` with strict CSP (`default-src 'none'`, no external URLs, no inline event handlers) and zero-privilege `src/main/browser-login/session-login-shell-preload.js`.
+- **Shell preload bridge (`window.sessionLoginShell`):** Exposes only `cancel()`, `retry()`, `close()`, `reportSlotBounds(rect)`, and `onShellState(cb)`. Main verifies `event.sender === shellWin.webContents` on every shell IPC message. Zero raw cookies or tokens ever reach the shell HTML or renderer.
+- **Provider content view:** Runs inside an isolated `WebContentsView` with:
+  - **Zero preload script**
+  - `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`, `allowRunningInsecureContent: false`
+  - **Ephemeral in-memory partition:** `session.fromPartition('temp-session-login-<provider>-<ts>-<rand>', { cache: false })` — never `persist:` and never shared with the main window or other providers.
+  - Strict slot positioning inside `#login-content-slot`; hidden cleanly whenever `VERIFYING`, `CONNECTED`, `NETWORK_BLOCKED`, or `FAILED` overlays display so provider pages cannot bleed over glass overlays.
+- **Child OAuth popups:** `setWindowOpenHandler` allows third-party federated sign-in popups (Google, Apple, Facebook) only when matching the provider's HTTPS allowlist, opening stacked child `BrowserWindow` instances that share the **exact same ephemeral partition**, with zero preload, `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, and `webSecurity: true`. Child windows are destroyed automatically on parent close.
+- **Deterministic teardown:** On settle, cancel, close, or error, `SessionLoginWindow` clears all timers/polls, removes IPC/app/window listeners, destroys child popups, removes and closes the `WebContentsView`, destroys the shell window, and wipes the ephemeral session via `ses.clearStorageData()` and `ses.clearCache()`.
+- **Overlay continuity:** `keepOpenOnCapture` keeps the popup open through `VERIFYING`, then displays a brief `CONNECTED` confirmation (`CONNECTED_CLOSE_DELAY_MS = 700`) before closing automatically.
+
+### 2.2 Per-Provider Navigation & Cookie Contracts
+
+All host and cookie checks enforce **HTTPS-only**, exact hostname or leading-dot suffix matching (never `includes()` or `startsWith()`).
+
+| Provider | Start URL | Landing Check | Allowed Navigation Hosts (HTTPS) | Strict Cookie Domain Filter | Required Credentials | Capture Timing |
 |---|---|---|---|---|---|---|
-| **YouTube Music** | External system browser + Eclipse Connect MV3 loopback pairing (or Gecko opaque `profileId` cookie import) | None (pinned Chromium ext ID `dlpjpcmoblibaemmceehdaffmkkfkjne`) | `<dataDir>/ytm-accounts.enc` (separate from external vault) | `src/main/browser-login/browser-login-service.js` + `src/server/ytm-auth.js` | `POST http://127.0.0.1:38472/api/ytm/intercept-cookie` (`SAPISIDHASH`), `GET /api/ytm/auth-status`, `GET /api/ytm/accounts` | Supported (Chromium extension pairing; Firefox packaged builds limited — see §4 & §9) |
-| **Spotify** | Official OAuth 2.0 Authorization Code + PKCE (`S256`) via system browser + loopback callback | Public 32-char hex `spotifyClientId` in `<userData>/integration-config.json` | `<userData>/external-session.vault.json` under `providers.spotify` (v3) | `src/main/browser-login/external-session-service.js` + `src/main/browser-login/external-pkce-auth.js` | `src/main/browser-login/external-session-verifier.js` (`GET /v1/me`) + `src/main/browser-login/external-api-client.js` (`https://api.spotify.com/v1`) | Supported with user-supplied Client ID (legacy `sp_dc` read-only preserved as `REAUTH_REQUIRED`) |
-| **SoundCloud** | OAuth 2.1 + PKCE via confidential Eclipse OAuth broker server | `ECLIPSE_SOUNDCLOUD_BROKER_URL` or `soundcloudBrokerUrl` in `<userData>/integration-config.json` | `<userData>/external-session.vault.json` under `providers.soundcloud` (v3) | `src/main/external-session/soundcloud-auth-service.js` | `src/main/external-session/soundcloud-api-client.js` (`https://api.soundcloud.com`, `Authorization: OAuth <token>`) | **`BLOCKED_CONFIG`** until a broker server is deployed and configured (see §7) |
+| **YouTube Music** | `https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F` | Required (`music.youtube.com`, `www.youtube.com`, `m.youtube.com`) | `accounts.google.com`, `.google.com`, `accounts.youtube.com`, `music.youtube.com`, `www.youtube.com`, `m.youtube.com`, `.gstatic.com`, `.googleusercontent.com`, `.ggpht.com`, `youtube.com`, `.youtube.com` | `youtube.com`, `.youtube.com` (**never** `.google.com`) | (`SAPISID` or `__Secure-1PAPISID` or `__Secure-3PAPISID`) **AND** (`SID` or `__Secure-3PSID`) | On landing load + `1000ms` poll |
+| **Spotify** | `https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F` | Not required (cookie-gated) | `accounts.spotify.com`, `open.spotify.com`, `.spotify.com`, `.scdn.co`, `accounts.google.com`, `.google.com`, `.gstatic.com`, `appleid.apple.com`, `facebook.com`, `.facebook.com`, `.fbcdn.net` | `spotify.com`, `.spotify.com` | `sp_dc` (`secure: true`, `/^[A-Za-z0-9_\-]{20,1000}$/`) | On `did-finish-load` + `1000ms` poll |
+| **SoundCloud** | `https://soundcloud.com/signin` | Not required (cookie-gated) | `soundcloud.com`, `.soundcloud.com`, `.sndcdn.com`, `.soundcloud.cloud`, `accounts.google.com`, `.google.com`, `.gstatic.com`, `appleid.apple.com`, `facebook.com`, `.facebook.com`, `.fbcdn.net` | `soundcloud.com`, `.soundcloud.com` | `oauth_token` (`/^[A-Za-z0-9._\-]{16,4096}$/`) + optional `oauth_refresh_token` (`/^[^\s;,"]{16,4096}$/`) | On `did-finish-load` + `1000ms` poll; **delayed refresh wait** up to `5` ticks (`~5s`) if `oauth_token` arrives before `oauth_refresh_token` |
 
-Google Data OAuth (`<dataDir>/google-oauth.enc`) is stored and reported independently from `ytmConnected` (see §6).
+### 2.3 Network-Blocked Detection
 
----
+Aligned across Desktop and Mobile:
 
-## 3. Spotify OAuth PKCE Configuration
-
-### 3.1 Public Client ID (`integration-config.json`)
-
-Spotify PKCE uses a **public, non-secret** Client ID managed by `IntegrationConfig` (`src/main/browser-login/integration-config.js`):
-
-- **File path:** `<userData>/integration-config.json` (`DEFAULT_CONFIG_FILENAME = 'integration-config.json'`, `CONFIG_SCHEMA_VERSION = 1`).
-- **Validation:** `SPOTIFY_CLIENT_ID_RE = /^[a-f0-9]{32}$/i` (32-character hexadecimal string). Invalid values return `PKCE_CLIENT_ID_INVALID`.
-- **Write safety:** Atomic temp file (`mode: 0o600`) -> `fsyncSync` -> `chmodSync(0o600)` -> `renameSync`.
-- **Strict non-secret guard:** Only `ALLOWED_PUBLIC_KEYS` (`spotifyClientId`, `soundcloudBrokerUrl`) may be written. Keys matching `FORBIDDEN_SECRET_KEYS` (including `clientSecret`, `client_secret`, `accessToken`, `access_token`, `refreshToken`, `refresh_token`, `secret`, `token`, `cookie`, `cookies`, `spDc`, `sp_dc`, `password`, `apiKey`, `api_key`, `authorization`, `oauthToken`, `oauth_token`) throw `INTEGRATION_CONFIG_SECRET_FORBIDDEN`.
-- **IPC:** `external-session:get-config` and `external-session:set-client-id` (`src/main/preload.js` / `src/main/main.js`).
-
-### 3.2 Loopback Redirect URI Rules
-
-`ExternalPkceAuth` (`src/main/browser-login/external-pkce-auth.js`) starts a temporary local callback server bound strictly to `127.0.0.1`:
-
-- **Format:** `http://127.0.0.1:<ephemeral-port>/callback` (defaults to `port = 0` so the OS picks a free ephemeral port; configurable positive port returns `PKCE_PORT_IN_USE` on `EADDRINUSE`).
-- **Never `localhost`:** Both the listener bind address (`127.0.0.1`) and constructed `redirect_uri` use the explicit IPv4 loopback literal `127.0.0.1`, never `localhost`.
-- **Callback hardening:**
-  - Exact pathname match (`this.callbackPath`, default `/callback`); other paths return `404`.
-  - Duplicate `code` or `state` query parameters are rejected (`400`, `PKCE_DUPLICATE_PARAMS`).
-  - `state` is a 32-byte random base64url nonce verified with `crypto.timingSafeEqual` (`400`, `PKCE_STATE_MISMATCH`).
-  - Single-use callback: replays receive `409`.
-  - Callback timeout defaults to `180000` ms (`PKCE_TIMEOUT`).
-- **PKCE parameters:** 64-byte random base64url `codeVerifier`, SHA-256 `codeChallenge` (`code_challenge_method=S256`), HTTPS-only `authorizeUrl` (`https://accounts.spotify.com/authorize`) and `tokenUrl` (`https://accounts.spotify.com/api/token`).
-- **Token storage & refresh:** Only `refreshToken` (plus public metadata and `clientId`) is persisted in Vault v3 when a real 32-hex `clientId` is present; `accessToken` is kept in memory and refreshed via a single-flight lock (`_refreshPromise`, 30s expiry skew).
-
-### 3.3 Scope Separation
-
-Scoping follows least privilege in `src/main/browser-login/external-pkce-auth.js`:
-
-| Mode | Constant | Scopes Requested |
-|---|---|---|
-| Basic identity (default) | `DEFAULT_SCOPES` | `user-read-private` |
-| Opt-in library read (`#ic-sp-include-library`, `includeLibraryScopes: true`) | `DEFAULT_SCOPES` + `LIBRARY_SCOPES` (`LIBRARY_EXPORT_SCOPES` alias) | `user-read-private`, `user-library-read`, `playlist-read-private` |
-
-Playback/control scopes in `DISALLOWED_PLAYBACK_SCOPES` are unconditionally stripped even if passed by callers:
-
-- `streaming`
-- `user-read-playback-state`
-- `user-modify-playback-state`
-- `user-read-currently-playing`
-- `app-remote-control`
+- `SLOW_MS = 20000` (20s from navigation start; cancelled once navigation becomes visible/commits).
+- `EMPTY_MS = 12000` (12s after `did-finish-load`; checks for non-empty `document.body.innerText` or `iframe,input,button`).
+- Main-frame `did-fail-load` (`isMainFrame === true`, ignoring `ERR_ABORTED` code `-3`).
+- Once triggered, `failed` locks the notice so browser error pages cannot hide it until the user explicitly clicks **Try again**.
+- Exact user-facing message:
+  > `<Provider> can't be reached on this network. Some internet providers block it. Switch to another network or turn on a VPN, then try again.`
+- Buttons: **Try again** and **Close**. Closing while blocked returns `unreachable: true`.
 
 ---
 
-## 4. YouTube Music Browser Handoff & Eclipse Connect Pairing
+## 3. Provider Verification, Session Refresh & API Clients
 
-### 4.1 External System-Browser Handoff
+### 3.1 YouTube Music
 
-YouTube Music sign-in never opens an embedded Electron cookie-harvesting window. `BrowserLoginService.getSystemBrowserTargetUrl()` resolves `SYSTEM_BROWSER_TARGET_URLS[BrowserLoginTarget.YOUTUBE]` (`src/main/browser-login/browser-login-targets.js`) to:
+- **Adapter wiring (`src/main/main.js`):** Filters cookies strictly to `youtube.com` / `.youtube.com` and serializes via `buildCookieHeader()` (`src/main/browser-login/browser-cookie-record.js`), posting to the local backend `POST http://127.0.0.1:<serverPort>/api/ytm/intercept-cookie`.
+- **Brand Account disambiguation:** When the backend responds `409` with multiple account candidates, the adapter returns `pendingToken` and `pendingCandidates` (sanitized `{ index, displayName, handle, avatarUrl }`). The UI renders the Brand Account picker and completes selection via `integration:confirm-candidate` (`POST /api/ytm/confirm-candidate`).
+- **Logout flag & persistence:** Accounts persist in `<dataDir>/ytm-accounts.enc`. `YT_LOGOUT_FLAG` (`<dataDir>/.yt-logged-out`) is unlinked **only** after verified sign-in or candidate confirmation.
+- **Google Data OAuth separation:** `queryYouTubeAuthStatus()` reports `googleDataOAuth: { hasRefreshToken }` (legacy `<dataDir>/google-oauth.enc`) separately as a read-only indicator. It **never** sets `ytmConnected = true`; `ytmConnected` is strictly `true` only when `/api/ytm/auth-status` returns `READY_CONNECTED`. Disconnecting YouTube Music calls `executeYouTubeLogout()` and removes legacy `<dataDir>/google-oauth.enc`.
 
-- `https://music.youtube.com/`
+### 3.2 Spotify (`ExternalSessionService` + `ExternalWebClient`)
 
-This URL is launched in the user's default system browser via `shell.openExternal`.
+- **Service (`src/main/browser-login/external-session-service.js`):** Manages multi-account `web_session` (`sp_dc`) records under `providers.spotify` in Vault v3 (`{ activeAccountId, accounts: [{ id, authType: 'web_session', mode: 'web', spDc, account: { id, displayName, avatarUrl }, expired, lastVerifiedAt }] }`). Zero `safeStorage` access in the constructor; `initialize()` runs strictly after `app.whenReady()`.
+- **Verification & error split:** `verifyAndSaveWebSession()` marks `CONNECTED` only after profile verification succeeds, `isCurrentOperation()` returns `true`, and `vault.saveProvider()` returns `persisted: true`. `verifyActiveSession()` transitions to `EXPIRED` (keeping the account record for reconnect) on `401`/`403`/`EXPIRED`/`SIGNED_OUT`/`isAnonymous !== false`, while `429`/`5xx`/network errors yield `TEMP_REFUSAL` and preserve the encrypted session intact.
+- **Web client (`src/main/browser-login/external-web-client.js`):**
+  - Strictly isolated to the main process (`src/server/server.js` remains free of `api-partner.spotify.com`).
+  - Enforces `sp_dc` validation (`/^[A-Za-z0-9_\-]{20,1000}$/`) and strict HTTPS + host/path validation on bootstrap, CDN chunk, token, client-token, and Pathfinder GraphQL endpoints.
+  - Preserves `outerUri` (`_uri`) and drops non-track entries (such as episodes) in `normalizePathfinderTrack()`.
+  - Steps pagination via `offset += pageSize` with `seen` deduplication (`MAX_PAGES = 40`, `PLAYLIST_PAGE_SIZE = 343`, `LIBRARY_PAGE_SIZE = 50`, caps `200` playlists / `500` liked tracks / `5000` playlist tracks).
+  - Retries once on `401` session refresh; uses 3 attempts with exponential backoff (`400ms`, `800ms`) returning `TEMP_REFUSAL` on `429`/`5xx`.
+  - `cachePath` (`<userData>/external-web-queries.json`) stores **only** verified 64-hex persisted query hashes via atomic writes (never `sp_dc` or tokens).
+  - `getSavedAlbums()` returns `[]` for interface compatibility.
+  - **External dependency note:** Zero-configuration Spotify web-session token exchange relies on the web player's persisted-query contract and fetches an unpinned third-party TOTP secret dictionary (`code.thetadev.de/ThetaDev/spotify-secrets`, 5s timeout) with a hardcoded v61 fallback. See [unified-session-login-audit.md](../reports/unified-session-login-audit.md) for the full risk note.
 
-### 4.2 Eclipse Connect MV3 Extension
+### 3.3 SoundCloud (`SoundCloudSessionService` + `SoundCloudSessionApi`)
 
-Manifest: `src/extensions/eclipse-connect/manifest.json` (Manifest V3, version `1.0.2`), packaged to `dist/extension/eclipse-connect.zip` by `npm run build:extension` (`predist` hook and release CI).
-
-- **Permissions:**
-  - `optional_permissions`: `["cookies"]`
-  - `host_permissions`: `["*://*.youtube.com/*", "*://*.google.com/*"]`
-  - `optional_host_permissions`: `["http://127.0.0.1/*", "https://open.spotify.com/*", "https://accounts.spotify.com/*", "https://spotify.com/*"]`
-- **Privacy:** Reads cookies only when the user explicitly clicks **Connect to Eclipse**; does not store cookies in `chrome.storage` or on disk.
-
-### 4.3 Loopback Pairing Server Security
-
-`BrowserPairingServer` (`src/main/browser-login/browser-pairing-server.js`) binds to `127.0.0.1:0` and handles `POST /api/extension/pair`:
-
-- **Loopback socket & `Host` checks:** Accepts only `127.0.0.1`, `::1`, or `::ffff:127.0.0.1` remote addresses and `Host` headers matching `127.0.0.1:<port>` or `localhost:<port>`.
-- **Single-use pairing nonce:** 32-byte random hex (`64` hex chars) passed via `X-Eclipse-Nonce` and verified with `crypto.timingSafeEqual`.
-- **Expiration & replay protection:** Default `timeoutMs = 120000` (2 minutes); single-use `consumed` flag rejects replays with `PAIRING_REPLAYED`.
-- **Abuse limits:** `MAX_BODY_BYTES = 512 * 1024`, `maxRedeemAttempts = 5` invalid-nonce lockout (HTTP `429` + auto-close), and IP rate limit of `20` requests per `60000` ms window.
-- **CORS:** `OPTIONS` preflight returns `204` only for validated origins, allowing `POST, OPTIONS` and headers `Content-Type, X-Eclipse-Nonce`.
-- **Verification & redaction:** `BrowserLoginService.authenticateWithRecords()` requires `SAPISID`, `__Secure-1PAPISID`, or `__Secure-3PAPISID` to sign `SAPISIDHASH` (rejecting `LOGIN_INFO`-only payloads), forwards records to `http://127.0.0.1:38472/api/ytm/intercept-cookie`, and redacts cookie values from rejection messages.
-
-### 4.4 Pinned Chromium Extension ID & Firefox Packaged Limitation
-
-- **Pinned Chromium ID:** `DEFAULT_TRUSTED_CHROME_EXTENSION_ID = 'dlpjpcmoblibaemmceehdaffmkkfkjne'` (`src/main/browser-login/browser-login-targets.js`).
-- **Key provenance:** Derived via SHA-256 of the **public** RSA-2048 SubjectPublicKeyInfo (`key` field) in `src/extensions/eclipse-connect/manifest.json` (private signing key discarded; no private material is stored in the repository).
-- **Origin enforcement (`isValidOrigin()`):**
-  - Packaged builds (`app.isPackaged === true`): Main passes `allowedExtensionIds: [DEFAULT_TRUSTED_CHROME_EXTENSION_ID]`. Arbitrary `chrome-extension://` or `moz-extension://` origins are rejected (`ORIGIN_REJECTED`), and `Origin: null` is always denied.
-  - Development builds (`isPackaged === false`): `allowNullOriginInDev` defaults to `true`, and unconfigured allowlists permit syntactically valid extension origins for local testing.
-- **Firefox limitation:** Firefox assigns a random per-install UUID in `moz-extension://<uuid>/` origins that cannot be statically pinned via `gecko.id`. Consequently, packaged builds do **not** wildcard-allow `moz-extension://` origins; extension pairing in packaged builds is supported only on Chromium-based browsers (Chrome, Edge, Brave) carrying the pinned ID. Non-extension Gecko profiles with readable cookie stores (`type === 'gecko' && !requiresExtension`) remain importable via opaque `profileId`.
-
----
-
-## 5. Browser-Profile Opaque `profileId` Security
-
-`BrowserProfileRepository` (`src/main/browser-login/browser-profile-repository.js`) prevents raw filesystem profile paths from ever crossing IPC to the renderer:
-
-- **Main-only path map:** `_internalProfiles` (`Map`) holds raw `profilePath` records solely in Main memory.
-- **Opaque IDs:** Each discovery pass generates `prof_<discoveryEpoch>_<index>_<24-hex-chars>` (`createOpaqueProfileId`).
-- **Sanitized IPC projection:** `getProfiles()` returns only `{ profileId, target, browser, type, profileName, displayName, label, isDefault, requiresExtension, status }`.
-- **Fail-closed IPC validation:** `browser-login:import-profile` (`src/main/main.js:2428-2438`) rejects non-object payloads, arrays, or any payload containing `'profilePath'`. `BrowserLoginService.importFromProfileId()` and `BrowserProfileRepository.importSelectedProfile()` also reject raw objects and stale/unknown `profileId` values.
-- **Target isolation & cancellation:** Switching targets increments `_discoveryEpoch`, clears `_internalProfiles`, and aborts any in-flight import via `AbortController`.
-- **Internal method guard:** `BrowserLoginService.importFromGeckoProfile(profilePath)` is marked `@internal` for tests only and must never be wired to IPC handlers.
+- **Service (`src/main/external-session/soundcloud-session-service.js`):** Manages multi-account sessions under `providers.soundcloud` in Vault v3 (`{ activeAccountId, accounts: [{ id, authType: 'session', token, refresh, until, me: { id, displayName, username, avatarUrl }, expired, lastVerifiedAt }] }`). Requires zero external server configuration and never exposes secrets or tokens in `getStatus()`.
+- **JWT skew-safe expiry & single-flight refresh:**
+  - `computeTokenUntil()` derives local lifetime from `Number(claims.exp) - Number(claims.iat)` added to local `nowMs`, avoiding system clock-skew false expiries.
+  - Per-account single-flight refresh map (`_refreshJobs`) triggers when `(until - nowMs < 300000 && refresh)` or on a refused token.
+  - Calls `POST https://secure.soundcloud.com/oauth/token` (`application/x-www-form-urlencoded`, public `client_id` + `grant_type=refresh_token` + `refresh_token`, **no confidential `client_secret`**).
+  - Persists rotated `{ token, refresh, until }` via `vault.saveProvider('soundcloud', ...)` **before** returning the refreshed token.
+  - **Strict error split:** Only HTTP `400`/`401` produce `{ code: 'AUTH' }` and set `expired: true` (retaining the account record for reconnect). HTTP `403`, `429`, `5xx`, and network errors preserve the encrypted refresh token untouched.
+- **API client (`src/main/external-session/soundcloud-session-api.js`):**
+  - Strictly pins every request and every `next_href` pagination URL to `https://api-v2.soundcloud.com` (rejects HTTP, non-default ports, lookalike hosts, and forbidden credential query params `oauth_token`, `access_token`, `refresh_token`, `client_secret`).
+  - Always sends `Authorization: OAuth <token>` (never `Bearer`, never `?oauth_token=`).
+  - Caches public web `client_id` scraped from `https://soundcloud.com` (`a-v2.sndcdn.com/assets/*.js`) for `6h` (injectable for offline tests).
+  - On `401`, resets `client_id` and retries once; a second `401` throws `AUTH`. On `403`, resets `client_id` and retries once; a second `403` throws a generic non-`AUTH` error. `429`/`5xx`/network errors throw immediately as transient/rate-limited.
+  - Paginated methods (`MAX_PAGES = 30`, `limit = 50`, `seen` dedup): `getMe`, `getLikedTracks` (cap `500`), `getPlayHistory` (cap `100`), `getPlaylists` (cap `200`), `getAlbums` (cap `200`), `getPlaylistTracks` (batches incomplete stubs via `/tracks?ids=`, cap `5000`).
 
 ---
 
-## 6. IPC Security, `safeStorage` Ordering & Google Data OAuth Separation
+## 4. Vault v3 Storage & Post-`app.whenReady()` Ordering
 
-### 6.1 IPC Sender Validation
-
-Every IPC handler in the integration surface (`google-*`, `browser-login:*`, `external-session:*`, `soundcloud:*`, `integration:get-all-statuses`) begins with `isValidMainWindowIpcSender(event)` (`src/main/main.js:2145-2153`), which verifies:
-
-1. `event` and `mainWindow` exist and `!mainWindow.isDestroyed()`.
-2. `mainWindow.webContents` exists and `!wc.isDestroyed()`.
-3. `event.sender === wc`.
-4. `event.senderFrame === wc.mainFrame` (blocks subframes / iframes).
-
-Rejected calls return `{ success: false, error: 'UNAUTHORIZED_IPC_SENDER' }`.
-
-### 6.2 Post-`app.whenReady()` `safeStorage` Initialization
-
-Electron's `safeStorage.isEncryptionAvailable()` must never be called before `app.whenReady()`:
-
-- The `ExternalSessionService` constructor (`src/main/browser-login/external-session-service.js`) does not query `safeStorage` or read `external-session.vault.json`.
-- Both `externalSessionService.initialize()` and `soundCloudAuthService.initialize()` are deferred inside `app.whenReady().then(...)` (`src/main/main.js:3720-3733`).
-- On Linux, `ExternalSessionVault.checkStorageAvailability()` checks `safeStorage.getSelectedStorageBackend()` and refuses `basic_text`, returning `UNSUPPORTED_STORAGE` rather than writing plaintext credentials.
-
-### 6.3 `googleDataOAuth.hasRefreshToken` vs `ytmConnected`
-
-In `queryYouTubeAuthStatus()` and `integration:get-all-statuses` (`src/main/main.js:3068-3179`):
-
-- `googleDataOAuth: { hasRefreshToken }` reflects only whether `<dataDir>/google-oauth.enc` contains a non-empty refresh token.
-- `ytmConnected` (with legacy alias `loggedIn`) is strictly `true` only when backend `GET http://127.0.0.1:<serverPort>/api/ytm/auth-status` returns `status === 'READY_CONNECTED'`.
-- A valid `googleDataOAuth.hasRefreshToken` **never** sets `ytmConnected = true`.
-- Backend states `LOADING`, `SECURE_STORAGE_UNAVAILABLE`, `MASTER_KEY_RECOVERY_REQUIRED`, and `CORRUPTED_OR_RECOVERY_REQUIRED` keep `ytmConnected: false` and preserve their exact status/code instead of collapsing into `READY_SIGNED_OUT`.
-
----
-
-## 7. SoundCloud OAuth 2.1 Broker Requirements & `BLOCKED_CONFIG`
-
-Full server specification: [soundcloud-broker-contract.md](./soundcloud-broker-contract.md).
-
-### 7.1 Current Deployment Status
-
-No Eclipse-hosted SoundCloud OAuth broker server is currently deployed or bundled. Because SoundCloud OAuth 2.1 + PKCE requires a confidential `client_secret` for both token exchange and single-use refresh rotation, Eclipse PC refuses to embed a client secret, scrape web `client_id` values, or fall back to WebView cookies.
-
-When unconfigured, `SoundCloudAuthService.getStatus()` (`src/main/external-session/soundcloud-auth-service.js`) fails closed with:
-
-- `state`: `CONFIG_REQUIRED`
-- `status`: `BLOCKED_CONFIG`
-- `connected`: `false`
-- `configured`: `false`
-- `reason`: `SOUNDCLOUD_BROKER_NOT_CONFIGURED`
-
-### 7.2 Broker Resolution & Transport Rules
-
-Resolution order in `SoundCloudAuthService._resolveBrokerInfo()`:
-
-1. Explicit `brokerUrl` constructor option
-2. `process.env.ECLIPSE_SOUNDCLOUD_BROKER_URL`
-3. `integrationConfig.getSoundCloudBrokerUrl()` (`<userData>/integration-config.json`)
-
-> **Implementation note:** `src/main/external-session/soundcloud-auth-service.js:116` accepts `https://`, `http://127.0.0.1`, and `http://[::1]` (for local test brokers), while `src/main/browser-login/integration-config.js:105` currently accepts `https://` and `http://127.0.0.1` only. Both reject `http://localhost`, embedded credentials, query strings, and fragments (`SOUNDCLOUD_BROKER_URL_INVALID`). There is currently no `soundcloud:set-broker-url` IPC handler in `src/main/main.js`; operators configure the URL via `ECLIPSE_SOUNDCLOUD_BROKER_URL` or `integration-config.json`.
-
-Required broker endpoints (detailed in [soundcloud-broker-contract.md](./soundcloud-broker-contract.md)):
-
-- `GET /v1/oauth/soundcloud/config` (public `clientId`, HTTPS `secure.soundcloud.com` `authorizeUrl`, optional `scope`; never returns secrets)
-- `POST /v1/oauth/soundcloud/exchange` (PKCE code exchange with server-side `SOUNDCLOUD_CLIENT_SECRET`, strict `http://127.0.0.1:<port>/callback` allowlist)
-- `POST /v1/oauth/soundcloud/refresh` (rotates single-use `refreshToken` under SHA-256 lock and in-flight deduplication; client persists rotated token via `vault.saveProvider('soundcloud', ...)` before returning)
-- `POST /v1/oauth/soundcloud/revoke` (optional best-effort revoke on disconnect; local `'soundcloud'` deletion always proceeds)
-
-All SoundCloud API requests target `https://api.soundcloud.com` with `Authorization: OAuth <access_token>` (never `Bearer` or `?oauth_token=`).
-
----
-
-## 8. Vault v3 Schema & Safe Migration
-
-`ExternalSessionVault` (`src/main/browser-login/external-session-vault.js`) persists encrypted non-YTM provider sessions in `<userData>/external-session.vault.json`.
-
-### 8.1 v3 Envelope Structure
+`ExternalSessionVault` (`src/main/browser-login/external-session-vault.js`) encrypts **Spotify** and **SoundCloud** records under `<userData>/external-session.vault.json`:
 
 ```json
 {
@@ -253,85 +139,71 @@ All SoundCloud API requests target `https://api.soundcloud.com` with `Authorizat
 }
 ```
 
-- **Schema constant:** `VAULT_SCHEMA_VERSION = 3`, `DEFAULT_PROVIDER_ID = 'spotify'`.
-- **Provider isolation:** `'spotify'` and `'soundcloud'` are stored as sibling keys inside `providers` (`PROVIDER_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/`; prototype-pollution keys `__proto__`, `constructor`, `prototype` are rejected). `saveProvider()` performs read-modify-write preserving siblings; `deleteProvider()` removes only the requested key and unlinks the vault file only when zero providers remain (failing closed on `UNSUPPORTED_STORAGE`).
-- **Atomic writes:** Temp file (`0o600`) -> `fsyncSync` -> `chmodSync(0o600)` -> `renameSync`.
-- **Separate stores:**
-  - YouTube Music accounts: `<dataDir>/ytm-accounts.enc` (managed by `src/server/ytm-auth.js`; never stored in `external-session.vault.json`).
-  - Google Data OAuth: `<dataDir>/google-oauth.enc` (managed by `src/main/main.js`).
-
-### 8.2 Non-Destructive v1 / v2 -> v3 Migration
-
-When `_readAllProviders()` loads a `schemaVersion: 1` or `2` envelope:
-
-1. Decrypts the single-provider payload and wraps it under `providers.spotify`.
-2. `sanitizeMigratedRecord()` deletes any legacy `clientSecret` field.
-3. For `schemaVersion === 1` records that contain a `clientId`, removes stale `accessToken` and `expiresAt` so the client refreshes cleanly via PKCE.
-4. Writes the upgraded v3 envelope atomically. If writing fails, the **original v1/v2 file is preserved untouched on disk** and the vault returns the in-memory migrated data with a `storageWarning`.
-
-### 8.3 Legacy `sp_dc` Preservation & Corrupt-File Quarantine
-
-- **Legacy `sp_dc` (`authType: 'web_session'`):** Preserved inside `providers.spotify` and never silently deleted on startup or `verifyCurrentSession()`. `ExternalSessionVerifier.verifyCookieSession()` validates cookie structure locally without calling private web-token endpoints (note: `DEFAULT_WEB_TOKEN_URL` remains an unused constant in `external-session-verifier.js:17`). `ExternalSessionService` reports:
-  - `state`: `REAUTH_REQUIRED`
-  - `sessionStatus`: `UNVERIFIED_WEB_SESSION` (or `INVALID_COOKIE`)
-  - `webSessionStatus`: `'spotify_web_session_unverified'`
-  - `legacyWebSessionPreserved`: `true`
-  - Calling personal API methods throws `REAUTH_REQUIRED` until the user reconnects with Spotify OAuth PKCE or explicitly disconnects.
-- **Transient vs confirmed errors:** `NETWORK_UNAVAILABLE`, `RATE_LIMITED`, and `TEMP_REFUSAL` keep encrypted refresh tokens intact; only confirmed rejection/expiry (`400`/`401`/`invalid_grant`) clears dead PKCE tokens and transitions to `REAUTH_REQUIRED`.
-- **Corruption handling:** Unparseable envelopes, decryption failures, or missing `providers` objects are renamed to `<vaultPath>.corrupt.<timestamp>` (`CORRUPTED`) rather than silently overwritten.
+- **Fail-closed encryption:** Zero plaintext or Base64 fallback. Refuses persistence on Linux when `safeStorage.getSelectedStorageBackend() === 'basic_text'` (`VaultStatus.UNSUPPORTED_STORAGE`). Checks non-empty ciphertext before committing.
+- **Atomic writes:** Temp file (`0o600`) -> `fsync` -> `chmod(0o600)` -> `rename`.
+- **Provider isolation:** `PROVIDER_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/`; prototype-pollution keys (`__proto__`, `constructor`, `prototype`) rejected. Disconnecting `'spotify'` never touches `'soundcloud'` and vice versa.
+- **Non-destructive migration:** Legacy v1, v2, and single-record v3 Spotify records migrate into `{ activeAccountId, accounts: [...], legacyMigrated: true }` (preserving existing `spDc` with `needsVerification: true` so nothing is claimed `CONNECTED` until verified). Legacy records lacking `spDc` remain non-destructively flagged for re-authentication. Sibling provider records remain untouched.
+- **Corrupt-file quarantine:** Corrupt or undecryptable vault files are quarantined (never silently wiped to empty state). `saveProvider()` refuses to overwrite a corrupt vault file unless quarantine rename succeeded.
+- **Post-ready ordering:** Neither `ExternalSessionService` nor `SoundCloudSessionService` touches `safeStorage` in its constructor. Both initialize strictly inside `app.whenReady().then(...)` (`src/main/main.js:3151-3156`), with `soundCloudSessionService.initialize()` called after `externalSessionService.initialize()`.
+- **Separate stores:** YouTube Music accounts remain in `<dataDir>/ytm-accounts.enc`, and legacy Google Data OAuth metadata remains in `<dataDir>/google-oauth.enc`.
 
 ---
 
-## 9. Known Provider Limitations
+## 5. IPC & Preload Surface
 
-- **Spotify:**
-  - Users must create and enter their own 32-char hex Spotify Developer Client ID and register `http://127.0.0.1:<port>/callback` (or verify loopback redirect behavior) for PKCE sign-in.
-  - Playback/control scopes are explicitly disallowed; integration covers identity and opt-in library/playlist read only.
-  - WebView / `sp_dc` cookie login is not supported for verified account auth.
-- **SoundCloud:**
-  - Account connection stays `BLOCKED_CONFIG` until an operator deploys a compliant OAuth 2.1 broker and configures `ECLIPSE_SOUNDCLOUD_BROKER_URL` or `soundcloudBrokerUrl`.
-  - No UI input or IPC setter exists yet for `soundcloudBrokerUrl` in `src/main/main.js`.
-  - `integration-config.json` accepts `http://127.0.0.1` (not `http://[::1]`) for local test brokers.
-- **YouTube Music:**
-  - Packaged builds pin Chromium extension ID `dlpjpcmoblibaemmceehdaffmkkfkjne`; Firefox random per-install `moz-extension://` UUIDs cannot be statically pinned in packaged builds.
-  - Manual unpacked extension loading requires Developer Mode in Chrome/Edge/Brave (`dist/extension/eclipse-connect.zip`).
-- **OS Keyring (Linux):**
-  - When Electron reports `safeStorage.getSelectedStorageBackend() === 'basic_text'`, `ExternalSessionVault` refuses disk persistence (`UNSUPPORTED_STORAGE`).
+Every handler in `src/main/main.js` begins with `isValidMainWindowIpcSender(event)` (`src/main/main.js:1990`), verifying `event.sender === mainWindow.webContents` and `event.senderFrame === mainWindow.webContents.mainFrame`. Rejected calls return `{ success: false, error: 'UNAUTHORIZED_IPC_SENDER' }`.
 
----
+### 5.1 Unified Integration IPC
 
-## 10. Verification & Test Commands
-
-Run from the repository root:
-
-```powershell
-# Full test suite (matches package.json "test" script)
-npm test
-
-# Targeted integration, auth, vault, and pairing suites
-node --test test/browser-login.test.js test/external-pairing.test.js test/external-vault-ipc.test.js test/spotify-auth.test.js test/smoke.test.js
-node --test test/google-oauth.test.js test/google-auth-compat.test.js test/ytm-auth.test.js test/ytm-auth-verification.test.js test/ytm-sapisid-auth.test.js
-
-# Build Eclipse Connect MV3 extension bundle (outputs dist/extension/eclipse-connect.zip)
-npm run build:extension
-```
-
----
-
-## 11. Troubleshooting Guide
-
-| Symptom / Code | Likely Cause | Fix |
+| IPC Channel | Preload Method | Purpose |
 |---|---|---|
-| Spotify `PKCE_CLIENT_ID_INVALID` / `CONFIG_REQUIRED` | Missing or non-32-hex Client ID | Enter your public 32-character hexadecimal Client ID in the Integration Center Spotify pane and save. |
-| Spotify callback fails / redirect mismatch | Dashboard registered `localhost` instead of `127.0.0.1` or wrong path | Ensure the redirect URI uses `http://127.0.0.1:<port>/callback` (never `localhost`). |
-| Spotify `REAUTH_REQUIRED` + `UNVERIFIED_WEB_SESSION` | Legacy `sp_dc` cookie migrated from v1/v2 vault | Click **Reconnect with Spotify** to sign in via official OAuth PKCE, or **Disconnect** to remove the preserved cookie. |
-| `INTEGRATION_CONFIG_SECRET_FORBIDDEN` | Attempted to write a secret/token/cookie field into `integration-config.json` | Store only `spotifyClientId` and `soundcloudBrokerUrl` in `integration-config.json`; secrets belong in OS-encrypted vaults or server-side brokers. |
-| SoundCloud `BLOCKED_CONFIG` / `SOUNDCLOUD_BROKER_NOT_CONFIGURED` | No OAuth broker configured (expected default) | Deploy a broker matching [soundcloud-broker-contract.md](./soundcloud-broker-contract.md) and set `ECLIPSE_SOUNDCLOUD_BROKER_URL` or `soundcloudBrokerUrl`. |
-| SoundCloud `SOUNDCLOUD_BROKER_URL_INVALID` | Used `http://localhost`, non-loopback `http://`, credentials, query, or fragment | Use `https://<host>` (or `http://127.0.0.1:<port>` for local testing). |
-| YTM pairing `ORIGIN_REJECTED` (HTTP `403`) | Packaged build received an extension origin other than `dlpjpcmoblibaemmceehdaffmkkfkjne` (including Firefox `moz-extension://`) | Load the official Eclipse Connect extension unpacked from `dist/extension/eclipse-connect.zip` in Chrome/Edge/Brave, or use Gecko `profileId` import on supported Firefox profiles. |
-| YTM pairing `401` / `429` / `PAIRING_EXPIRED` | Wrong or expired `X-Eclipse-Nonce`, or 5 failed attempts triggered lockout | Cancel and start a new pairing session (120s TTL) and copy the fresh port + 64-char hex nonce. |
-| YTM `NO_YOUTUBE_COOKIES` (missing `SAPISID`) | Payload contained `LOGIN_INFO` without `SAPISID` / `__Secure-1PAPISID` / `__Secure-3PAPISID` | Re-authenticate on `https://music.youtube.com/` in your browser before pairing again. |
-| `ytmConnected: false` while `googleDataOAuth.hasRefreshToken: true` | Expected separation — Google Data OAuth does not authenticate YouTube Music InnerTube | Complete YTM pairing or profile import separately via the YouTube Music tab. |
-| `UNSUPPORTED_STORAGE` (Linux) | `safeStorage` fell back to `basic_text` | Enable and unlock a desktop keyring backend (Secret Service / KWallet) and restart Eclipse. |
-| `CORRUPTED` vault status | `external-session.vault.json` could not be parsed/decrypted | Inspect or remove the quarantined `external-session.vault.json.corrupt.<timestamp>` file, then reconnect affected providers. |
-| `UNAUTHORIZED_IPC_SENDER` | IPC call originated outside `mainWindow.webContents.mainFrame` | Ensure calls come only from the top-level Eclipse renderer window via `preload.js`. |
+| `integration:connect` | `integrationConnect({ provider, operationId })` | Starts popup sign-in for `youtube`, `spotify`, or `soundcloud`. |
+| `integration:cancel` | `integrationCancel({ provider, operationId })` | Cancels an active attempt and fences late callbacks. |
+| `integration:disconnect` | `integrationDisconnect({ provider, accountId })` | Removes one account or disconnects only the target provider. |
+| `integration:switch-account` | `integrationSwitchAccount({ provider, accountId })` | Switches the active account for the target provider. |
+| `integration:confirm-candidate` | `integrationConfirmCandidate({ pendingToken, candidateIndex })` | Confirms a YouTube Music Brand Account candidate (`try/catch` + integer validation). |
+| `integration:get-status` | `integrationGetStatus(provider)` | Returns live popup state during active flows, else sanitized provider status. |
+| `integration:get-all-statuses` | `integrationGetAllStatuses()` | Returns sanitized status snapshots for all three providers. |
+| `integration:state` (push) | `onIntegrationState(cb)` | Pushes sanitized state transitions; returns an unsubscribe function. |
+
+### 5.2 Kept Library & Status IPCs
+
+- **YouTube Music:** `google-auth-status`, `google-account-info`, `google-logout`, `google-import-library`, `cancel-library-sync`, `ytm-playlist-tracks-page`, `ytm-public-album`
+- **Spotify:** `external-session:get-status`, `external-session:logout`, `external-session:get-profile`, `external-session:get-playlists`, `external-session:get-liked-tracks`, `external-session:get-saved-albums` (`externalFetchSavedAlbums` alias), `external-session:get-playlist-items`
+- **SoundCloud:** `soundcloud:get-status`, `soundcloud:disconnect`, `soundcloud:get-liked-tracks`, `soundcloud:get-liked-playlists`, `soundcloud:get-user-albums`, `soundcloud:get-user-uploads` (returns `NOT_SUPPORTED`), `soundcloud:get-user-playlists`, `soundcloud:get-play-history`, `soundcloud:get-playlist-items`
+
+All IPC responses and pushed events strictly exclude raw cookies, `sp_dc`, `oauth_token`, `oauth_refresh_token`, and any secret fields.
+
+---
+
+## 6. Audio FX Modal Design & Accessibility Contract
+
+`#integration-center-dialog` and `src/renderer/session-login-shell.html` match Eclipse's Audio FX Dark Neon Glassmorphism system:
+
+- **Scrim:** `rgba(5, 7, 13, 0.72)`, `backdrop-filter: blur(8px)`, `z-index: 99999`.
+- **Card / shell:** `min(760px, 94vw) x min(620px, 88vh)`, `border-radius: 26px`, `rgba(14, 16, 24, 0.94)`, `border: 1px solid rgba(255, 255, 255, 0.10)`, `backdrop-filter: blur(22px) saturate(1.2)`, `box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55)`.
+- **Navigation & scroll:** Vertical `152px` pill rail (`44px` height, `border-radius: 999px`, active = solid `var(--md-sys-color-primary)`) collapsing to horizontal pills under `@media (max-width: 600px)` (icon-only `<= 460px`), header `24px` weight `500` (`-0.5px` tracking), single `.ic-body` scroll owner (`5px` scrollbar), inner cards styled with `.fx-section` / `.fx-card` tokens.
+- **Performance & exemptions:** Double-`rAF` open + `200ms` exit transition skipped under `prefers-reduced-motion`, `body.perf`, `body.unfocused`, `body.app-paused`, `body.hidden-window`, and `html.eclipse-governor-paused`; matching pause/unfocused CSS exemptions prevent stuck opacity or clipped dialogs.
+- **Accessibility:** `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, `role="tablist"` / `tab` / `tabpanel`, roving `tabindex` + Arrow/Home/End keys, responsive `aria-orientation`, capture-phase `Escape` cancel/close, focus-recapturing `Tab` trap, focus restoration, `aria-live="polite"`, and `role="alert"`.
+- **Secret-panel guard:** `src/renderer/modules/settings-shell.js:416` sets `SECRET_SELECTOR` to `#integration-center-dialog`.
+
+---
+
+## 7. Packaging Compatibility Note (`eclipse-connect`)
+
+`src/extensions/eclipse-connect/` and the `build:extension` script in `package.json` are **not** used by Eclipse PC's desktop sign-in flow and are not referenced by `src/main/` or `src/renderer/`. They remain in the repository solely so `.github/workflows/release-gate.yml` (Linux/macOS bundle verification and release asset checks) continues passing without altering release-gate packaging expectations.
+
+---
+
+## 8. Troubleshooting
+
+| Symptom / State | Cause | Resolution |
+|---|---|---|
+| `NETWORK_BLOCKED` in popup or dialog | Main-frame load failed, timed out (`20s`), or stayed empty (`12s`), commonly due to ISP blocking or offline network. | Switch networks or enable a VPN, then click **Try again**. |
+| `EXPIRED` on a connected provider | Stored session was rejected (`401` / `403` / `isAnonymous` for Spotify; `400` / `401` for SoundCloud). Account metadata stays visible. | Click **Reconnect <Provider>** to refresh credentials in the popup. |
+| `TEMP_REFUSAL` / transient failure | Upstream returned `429`, `5xx`, or a network timeout. Encrypted session tokens are preserved intact. | Wait briefly and retry; do not disconnect unless switching accounts. |
+| `CANCELLED` | Popup was closed or superseded before verification completed. | Click **Connect <Provider>** again when ready. |
+| `UNSUPPORTED_STORAGE` (Linux) | Electron `safeStorage` selected `basic_text`. Eclipse refuses plaintext disk persistence. | Unlock a system keyring backend (Secret Service / KWallet) and restart Eclipse. |
+| `CORRUPTED` vault | `external-session.vault.json` could not be parsed or decrypted. Eclipse quarantines the file rather than wiping it silently. | Inspect or remove the quarantined corrupt copy, then reconnect affected providers. |
+| `ytmConnected: false` with legacy Google Data indicator | Expected separation: legacy `<dataDir>/google-oauth.enc` does not authenticate YouTube Music sessions. | Click **Connect YouTube Music** in the Connection Center. |
+| `UNAUTHORIZED_IPC_SENDER` | IPC call did not originate from `mainWindow.webContents.mainFrame`. | Ensure calls go only through the top-level renderer preload bridge. |

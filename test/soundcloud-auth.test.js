@@ -5,23 +5,27 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
-const crypto = require('node:crypto');
 
 const {
-  SoundCloudApiClient,
-  validateSoundCloudApiUrl
-} = require('../src/main/external-session/soundcloud-api-client');
+  SoundCloudSessionApi,
+  scTokenFrom,
+  scRefreshFrom,
+  validateSoundCloudV2Url,
+  validateAssetScriptUrl,
+  API_HOST,
+  MAX_PAGES,
+  TRACK_BATCH_SIZE
+} = require('../src/main/external-session/soundcloud-session-api');
 const {
-  SoundCloudAuthService,
-  SoundCloudAuthState,
-  SoundCloudAuthStatus,
-  BROKER_NOT_CONFIGURED_MESSAGE,
-  normalizeAndValidateBrokerUrl
-} = require('../src/main/external-session/soundcloud-auth-service');
+  SoundCloudSessionService,
+  SoundCloudSessionState,
+  computeTokenUntil,
+  SOUNDCLOUD_TOKEN_URL
+} = require('../src/main/external-session/soundcloud-session-service');
 const {
   ExternalSessionVault,
-  VAULT_SCHEMA_VERSION
+  VAULT_SCHEMA_VERSION,
+  VaultStatus
 } = require('../src/main/browser-login/external-session-vault');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -30,11 +34,11 @@ function makeTempDir(prefix = 'eclipse-sc-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function createMockSafeStorage() {
-  const prefix = Buffer.from('SCENCv1:');
+function createMockSafeStorage({ available = true, backend = 'gnome_libsecret' } = {}) {
+  const prefix = Buffer.from('SCENCv3:');
   return {
-    isEncryptionAvailable: () => true,
-    getSelectedStorageBackend: () => 'gnome_libsecret',
+    isEncryptionAvailable: () => available,
+    getSelectedStorageBackend: () => backend,
     encryptString: (plaintext) => Buffer.concat([prefix, Buffer.from(String(plaintext), 'utf8')]),
     decryptString: (buf) => {
       const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
@@ -46,604 +50,437 @@ function createMockSafeStorage() {
   };
 }
 
-function httpGet(url) {
-  return new Promise((resolve, reject) => {
-    http.get(url, { agent: false }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
-      res.on('error', reject);
-    }).on('error', reject);
-  });
-}
-
-function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch (err) {
-        reject(err);
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
-function createMockBrokerServer(handlers = {}) {
-  const calls = [];
-  const server = http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-    const body = req.method === 'POST' ? await readJsonBody(req) : null;
-    calls.push({ method: req.method, path: reqUrl.pathname, body });
-
-    const sendJson = (status, payload, headers = {}) => {
-      res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
-      res.end(JSON.stringify(payload));
-    };
-
-    try {
-      if (req.method === 'GET' && reqUrl.pathname === '/v1/oauth/soundcloud/config') {
-        if (handlers.onConfig) return handlers.onConfig(req, res, sendJson);
-        return sendJson(200, {
-          clientId: 'sc-public-client-id-123',
-          authorizeUrl: 'https://secure.soundcloud.com/authorize',
-          scope: 'non-expiring'
-        });
-      }
-      if (req.method === 'POST' && reqUrl.pathname === '/v1/oauth/soundcloud/exchange') {
-        if (handlers.onExchange) return handlers.onExchange(body, req, res, sendJson);
-        return sendJson(200, {
-          accessToken: 'sc-access-1',
-          refreshToken: 'sc-refresh-1',
-          expiresIn: 3600,
-          scope: 'non-expiring'
-        });
-      }
-      if (req.method === 'POST' && reqUrl.pathname === '/v1/oauth/soundcloud/refresh') {
-        if (handlers.onRefresh) return handlers.onRefresh(body, req, res, sendJson);
-        return sendJson(200, {
-          accessToken: 'sc-access-2',
-          refreshToken: 'sc-refresh-2',
-          expiresIn: 3600,
-          scope: 'non-expiring'
-        });
-      }
-      if (req.method === 'POST' && reqUrl.pathname === '/v1/oauth/soundcloud/revoke') {
-        if (handlers.onRevoke) return handlers.onRevoke(body, req, res, sendJson);
-        return sendJson(200, { revoked: true });
-      }
-      return sendJson(404, { error: 'not_found' });
-    } catch (err) {
-      return sendJson(500, { error: err.message });
-    }
-  });
-
-  return {
-    calls,
-    async start() {
-      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-      const addr = server.address();
-      return `http://127.0.0.1:${addr.port}`;
-    },
-    async close() {
-      await new Promise((resolve) => server.close(() => resolve()));
-    }
-  };
+function makeJwt(payload) {
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(payload)}.${'s'.repeat(24)}`;
 }
 
 function collectSourceFiles(dirPath, out = []) {
   if (!fs.existsSync(dirPath)) return out;
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
     const full = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      collectSourceFiles(full, out);
-    } else if (/\.(js|mjs|cjs|json|html|ts)$/i.test(entry.name)) {
-      out.push(full);
-    }
+    if (entry.isDirectory()) collectSourceFiles(full, out);
+    else if (/\.(js|mjs|cjs|json|html|ts)$/i.test(entry.name)) out.push(full);
   }
   return out;
 }
 
 // ============================================================================
-// 1. Missing / Invalid Broker Config & Zero Embedded Secrets
+// 1. Security Scan & Zero BLOCKED_CONFIG
 // ============================================================================
 
-test('SoundCloudAuthService: missing or invalid broker config fails closed with BLOCKED_CONFIG / CONFIG_REQUIRED', async () => {
-  const savedEnv = process.env.ECLIPSE_SOUNDCLOUD_BROKER_URL;
-  delete process.env.ECLIPSE_SOUNDCLOUD_BROKER_URL;
-  try {
-    const svc = new SoundCloudAuthService({});
-    const status = svc.getStatus();
-    assert.equal(status.provider, 'soundcloud');
-    assert.equal(status.state, SoundCloudAuthState.CONFIG_REQUIRED);
-    assert.equal(status.status, SoundCloudAuthStatus.BLOCKED_CONFIG);
-    assert.equal(status.connected, false);
-    assert.equal(status.configured, false);
-    assert.equal(status.reason, 'SOUNDCLOUD_BROKER_NOT_CONFIGURED');
-    assert.equal(status.message, BROKER_NOT_CONFIGURED_MESSAGE);
-
-    await assert.rejects(
-      () => svc.startLogin(),
-      (err) => err.code === 'BLOCKED_CONFIG' && err.state === 'CONFIG_REQUIRED' && err.reason === 'SOUNDCLOUD_BROKER_NOT_CONFIGURED'
-    );
-
-    // Reject insecure or malformed broker URLs
-    for (const badUrl of [
-      'http://broker.example.com',
-      'http://localhost:8080',
-      'https://user:pass@broker.example.com',
-      'https://broker.example.com?token=abc',
-      'not-a-url'
-    ]) {
-      const check = normalizeAndValidateBrokerUrl(badUrl);
-      assert.equal(check.valid, false, `Expected invalid broker URL: ${badUrl}`);
-      assert.equal(check.reason, 'SOUNDCLOUD_BROKER_URL_INVALID');
-    }
-
-    const invalidSvc = new SoundCloudAuthService({ brokerUrl: 'http://localhost:9000' });
-    const invalidStatus = invalidSvc.getStatus();
-    assert.equal(invalidStatus.status, SoundCloudAuthStatus.BLOCKED_CONFIG);
-    assert.equal(invalidStatus.state, SoundCloudAuthState.CONFIG_REQUIRED);
-    assert.equal(invalidStatus.connected, false);
-    assert.equal(invalidStatus.reason, 'SOUNDCLOUD_BROKER_URL_INVALID');
-
-    // Valid HTTPS and loopback IPv4/IPv6 HTTP accepted
-    assert.equal(normalizeAndValidateBrokerUrl('https://oauth.eclipse.example/').valid, true);
-    assert.equal(normalizeAndValidateBrokerUrl('http://127.0.0.1:8787/').valid, true);
-    assert.equal(normalizeAndValidateBrokerUrl('http://[::1]:8787').valid, true);
-  } finally {
-    if (savedEnv === undefined) delete process.env.ECLIPSE_SOUNDCLOUD_BROKER_URL;
-    else process.env.ECLIPSE_SOUNDCLOUD_BROKER_URL = savedEnv;
-  }
-});
-
-test('Security scan: src/ and src/extensions/ contain zero embedded SoundCloud client_secret values', () => {
-  const files = [
-    ...collectSourceFiles(path.join(ROOT_DIR, 'src'))
-  ];
+test('Security scan: src/ contains zero embedded SoundCloud client_secret values and zero BLOCKED_CONFIG broker gating', () => {
+  const files = collectSourceFiles(path.join(ROOT_DIR, 'src'));
   assert.ok(files.length > 0);
 
   const secretLiteralRe = /(?:soundcloud[_-]?client[_-]?secret|client_secret|clientSecret)\s*[:=]\s*['"`][A-Za-z0-9._\-]{8,}['"`]/i;
   const envFallbackRe = /SOUNDCLOUD_CLIENT_SECRET\s*\|\|\s*['"`][^'"`]+['"`]/i;
-  const hits = [];
+  const secretHits = [];
+  const blockedHits = [];
 
   for (const file of files) {
     const content = fs.readFileSync(file, 'utf8');
+    const rel = path.relative(ROOT_DIR, file).replace(/\\/g, '/');
     const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (secretLiteralRe.test(line) || envFallbackRe.test(line)) {
-        hits.push(`${path.relative(ROOT_DIR, file)}:${i + 1}`);
+        secretHits.push(`${rel}:${i + 1}`);
+      }
+      if (line.includes('BLOCKED_CONFIG') || line.includes('ECLIPSE_SOUNDCLOUD_BROKER_URL')) {
+        blockedHits.push(`${rel}:${i + 1}`);
       }
     }
   }
 
-  assert.deepEqual(hits, [], `Found potential embedded client_secret literals at: ${hits.join(', ')}`);
+  assert.deepEqual(secretHits, [], `Found potential embedded client_secret literals: ${secretHits.join(', ')}`);
+  assert.deepEqual(blockedHits, [], `Found obsolete broker BLOCKED_CONFIG references: ${blockedHits.join(', ')}`);
 });
 
 // ============================================================================
-// 2. Mock Loopback Broker: PKCE S256, Neutral Callback HTML, Exchange & Vault v3
+// 2. SoundCloudSessionApi: api-v2 Pinning, OAuth Header, next_href, MAX_PAGES, 401/403 Retry
 // ============================================================================
 
-test('SoundCloudAuthService: loopback broker PKCE S256 login, state guard, neutral callback HTML, OAuth header, and Vault v3 persistence', async () => {
-  const tmpDir = makeTempDir();
-  const vaultPath = path.join(tmpDir, 'external-session.vault.json');
-  const safeStorage = createMockSafeStorage();
-  const vault = new ExternalSessionVault({ vaultPath, safeStorage, platform: 'win32' });
-  const broker = createMockBrokerServer();
-  const brokerUrl = await broker.start();
+test('SoundCloudSessionApi: pins api-v2, sends Authorization OAuth (zero Bearer), rejects off-host next_href, and enforces MAX_PAGES=30', async () => {
+  assert.equal(API_HOST, 'api-v2.soundcloud.com');
+  assert.equal(MAX_PAGES, 30);
 
-  const apiAuthHeaders = [];
-  const apiClient = new SoundCloudApiClient({
-    fetchImpl: async (url, init) => {
-      apiAuthHeaders.push({ url, authorization: init.headers.Authorization });
-      return {
-        ok: true,
-        status: 200,
-        headers: new Headers(),
-        json: async () => ({
-          id: 4242,
-          urn: 'soundcloud:users:4242',
-          username: 'eclipse_sc_user',
-          full_name: 'SC Listener',
-          avatar_url: 'https://i1.sndcdn.com/avatars-ok.jpg'
-        })
-      };
-    }
-  });
+  // Token/refresh normalization
+  assert.equal(scTokenFrom('oauth_token="OAuth%202-999-abcDEF0123456789"'), '2-999-abcDEF0123456789');
+  assert.equal(scTokenFrom('short'), null);
+  assert.equal(scRefreshFrom('refresh_valid_token_0123456789'), 'refresh_valid_token_0123456789');
+  assert.equal(scRefreshFrom('bad token;with;semi'), null);
 
-  const svc = new SoundCloudAuthService({
-    vault,
-    brokerUrl,
-    apiClient,
-    callbackTimeoutMs: 5000
-  });
+  // Strict asset script URL allowlist
+  assert.equal(validateAssetScriptUrl('https://a-v2.sndcdn.com/assets/app-123.js'), 'https://a-v2.sndcdn.com/assets/app-123.js');
+  assert.equal(validateAssetScriptUrl('https://evil-soundcloud.com/assets/app.js'), null);
+  assert.equal(validateAssetScriptUrl('http://a-v2.sndcdn.com/assets/app.js'), null);
 
-  try {
-    // 1. State mismatch rejects before broker /exchange
-    await assert.rejects(
-      () => svc.startLogin({
-        operationId: 'sc-bad-state',
-        onAuthUrl: async (authUrl) => {
-          const parsed = new URL(authUrl);
-          const redirectUri = parsed.searchParams.get('redirect_uri');
-          const res = await httpGet(`${redirectUri}?code=bad-code&state=wrong-state`);
-          assert.equal(res.status, 400);
-        }
-      }),
-      (err) => err.code === 'PKCE_STATE_MISMATCH'
-    );
-    assert.equal(broker.calls.some((c) => c.path.endsWith('/exchange')), false);
-
-    // 2. Duplicate callback params reject before broker /exchange
-    await assert.rejects(
-      () => svc.startLogin({
-        operationId: 'sc-dup-params',
-        onAuthUrl: async (authUrl) => {
-          const parsed = new URL(authUrl);
-          const redirectUri = parsed.searchParams.get('redirect_uri');
-          const state = parsed.searchParams.get('state');
-          const res = await httpGet(`${redirectUri}?code=a&code=b&state=${encodeURIComponent(state)}`);
-          assert.equal(res.status, 400);
-        }
-      }),
-      (err) => err.code === 'PKCE_DUPLICATE_PARAMS'
-    );
-    assert.equal(broker.calls.some((c) => c.path.endsWith('/exchange')), false);
-
-    // 3. Full valid PKCE S256 login flow
-    let capturedAuthUrl = null;
-    let callbackHtml = '';
-    const connected = await svc.startLogin({
-      operationId: 'sc-login-ok',
-      onAuthUrl: async (authUrl) => {
-        capturedAuthUrl = new URL(authUrl);
-        assert.equal(capturedAuthUrl.searchParams.get('code_challenge_method'), 'S256');
-        const redirectUri = capturedAuthUrl.searchParams.get('redirect_uri');
-        assert.match(redirectUri, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
-        const state = capturedAuthUrl.searchParams.get('state');
-        const res = await httpGet(`${redirectUri}?code=sc-auth-code-99&state=${encodeURIComponent(state)}`);
-        assert.equal(res.status, 200);
-        callbackHtml = res.body;
-      }
-    });
-
-    // Callback HTML must stay neutral (never claim Connected before token verification)
-    assert.match(callbackHtml, /Authorization code received/i);
-    assert.match(callbackHtml, /Verifying your SoundCloud session/i);
-    assert.doesNotMatch(callbackHtml, /Connected successfully/i);
-
-    // Verify broker /exchange contract and PKCE S256 challenge match
-    const exchangeCall = broker.calls.find((c) => c.path === '/v1/oauth/soundcloud/exchange');
-    assert.ok(exchangeCall);
-    assert.equal(exchangeCall.body.code, 'sc-auth-code-99');
-    assert.match(exchangeCall.body.redirectUri, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
-    const derivedChallenge = crypto
-      .createHash('sha256')
-      .update(exchangeCall.body.codeVerifier, 'ascii')
-      .digest('base64')
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/g, '');
-    assert.equal(derivedChallenge, capturedAuthUrl.searchParams.get('code_challenge'));
-
-    // Verify GET /me used Authorization: OAuth <token>, never Bearer
-    assert.equal(apiAuthHeaders.length, 1);
-    assert.equal(apiAuthHeaders[0].url, 'https://api.soundcloud.com/me');
-    assert.equal(apiAuthHeaders[0].authorization, 'OAuth sc-access-1');
-    assert.equal(apiAuthHeaders[0].authorization.startsWith('Bearer '), false);
-
-    // Verify status sanitized and Vault v3 persisted under providers.soundcloud
-    assert.equal(connected.connected, true);
-    assert.equal(connected.state, SoundCloudAuthState.CONNECTED);
-    assert.equal(connected.account.displayName, 'SC Listener');
-    assert.equal(JSON.stringify(connected).includes('sc-access-1'), false);
-    assert.equal(JSON.stringify(connected).includes('sc-refresh-1'), false);
-
-    const envelope = JSON.parse(fs.readFileSync(vaultPath, 'utf8'));
-    assert.equal(envelope.schemaVersion, VAULT_SCHEMA_VERSION);
-    assert.equal(vault.getProvider('soundcloud').data.refreshToken, 'sc-refresh-1');
-  } finally {
-    svc.dispose();
-    await broker.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+  // Off-host / non-HTTPS / port / embedded cred / query-token URLs rejected
+  for (const badUrl of [
+    'http://api-v2.soundcloud.com/me',
+    'https://api.soundcloud.com/me',
+    'https://api-v2.soundcloud.com.evil.com/me',
+    'https://evil-soundcloud.com/me',
+    'https://api-v2.soundcloud.com:8443/me',
+    'https://user:pass@api-v2.soundcloud.com/me',
+    'https://api-v2.soundcloud.com/me?oauth_token=leak',
+    'https://api-v2.soundcloud.com/me?access_token=leak',
+    'https://api-v2.soundcloud.com/me?refresh_token=leak',
+    'https://api-v2.soundcloud.com/me?client_secret=leak'
+  ]) {
+    assert.throws(() => validateSoundCloudV2Url(badUrl), (err) => err.code === 'INVALID_API_URL', `Should reject ${badUrl}`);
   }
-});
 
-// ============================================================================
-// 3. Single-Flight Refresh Rotation, 400/401 Reauth, 429/5xx/Network Preservation
-// ============================================================================
-
-test('SoundCloudAuthService: single-flight /refresh persists rotated refreshToken BEFORE returning and preserves state across transient vs auth errors', async () => {
-  const tmpDir = makeTempDir();
-  const vaultPath = path.join(tmpDir, 'external-session.vault.json');
-  const safeStorage = createMockSafeStorage();
-  const vault = new ExternalSessionVault({ vaultPath, safeStorage, platform: 'win32' });
-
-  let refreshMode = 'rotate';
-  let refreshCount = 0;
-  const events = [];
-
-  const origSaveProvider = vault.saveProvider.bind(vault);
-  vault.saveProvider = (providerId, record) => {
-    events.push(`save:${providerId}:${record.refreshToken || 'null'}:${Boolean(record.reauthRequired)}`);
-    return origSaveProvider(providerId, record);
-  };
-
-  const broker = createMockBrokerServer({
-    onRefresh: async (body, _req, _res, sendJson) => {
-      refreshCount += 1;
-      await new Promise((r) => setTimeout(r, 20));
-      if (refreshMode === 'rotate') {
-        assert.equal(body.refreshToken, 'sc-refresh-init');
-        return sendJson(200, {
-          accessToken: 'sc-access-rotated',
-          refreshToken: 'sc-refresh-rotated',
-          expiresIn: 3600,
-          scope: 'non-expiring'
-        });
-      }
-      if (refreshMode === '429') {
-        return sendJson(429, { error: 'rate_limit' }, { 'retry-after': '5' });
-      }
-      if (refreshMode === '503') {
-        return sendJson(503, { error: 'unavailable' });
-      }
-      if (refreshMode === '401') {
-        return sendJson(401, { error: 'invalid_grant' });
-      }
-      if (refreshMode === '400') {
-        return sendJson(400, { error: 'invalid_grant' });
-      }
-      return sendJson(500, { error: 'unexpected' });
-    }
-  });
-  const brokerUrl = await broker.start();
-
-  vault.saveProvider('soundcloud', {
-    provider: 'soundcloud',
-    authType: 'broker_pkce',
-    accessToken: 'sc-access-init',
-    refreshToken: 'sc-refresh-init',
-    tokenType: 'OAuth',
-    scope: 'non-expiring',
-    expiresAt: Date.now() - 1000,
-    account: { id: '99', username: 'sc_tester', displayName: 'SC Tester' },
-    reauthRequired: false
-  });
-
-  const svc = new SoundCloudAuthService({ vault, brokerUrl });
-  svc.initialize();
-
-  try {
-    // 1. Concurrent refresh calls share one single-flight HTTP request and persist BEFORE returning
-    const [r1, r2, r3] = await Promise.all([
-      svc.refreshAccessToken().then((res) => { events.push(`return:${res.accessToken}`); return res; }),
-      svc.refreshAccessToken().then((res) => { events.push(`return:${res.accessToken}`); return res; }),
-      svc.refreshAccessToken().then((res) => { events.push(`return:${res.accessToken}`); return res; })
-    ]);
-    assert.equal(refreshCount, 1);
-    assert.equal(r1.accessToken, 'sc-access-rotated');
-    assert.equal(r2.rotated, true);
-    assert.equal(r3.accessToken, 'sc-access-rotated');
-    const saveIdx = events.indexOf('save:soundcloud:sc-refresh-rotated:false');
-    const firstReturnIdx = events.findIndex((e) => e.startsWith('return:'));
-    assert.ok(saveIdx !== -1 && saveIdx < firstReturnIdx, `Expected save before return, got ${events.join(', ')}`);
-    assert.equal(vault.getProvider('soundcloud').data.refreshToken, 'sc-refresh-rotated');
-
-    // 2. 429 rate limit preserves encrypted refresh token
-    refreshMode = '429';
-    await assert.rejects(
-      () => svc.refreshAccessToken(),
-      (err) => err.code === 'RATE_LIMITED' && err.isTransient === true && err.retryAfterMs === 5000
-    );
-    assert.equal(vault.getProvider('soundcloud').data.refreshToken, 'sc-refresh-rotated');
-
-    // 3. 5xx error preserves encrypted refresh token
-    refreshMode = '503';
-    await assert.rejects(
-      () => svc.refreshAccessToken(),
-      (err) => err.code === 'TRANSIENT_ERROR' && err.isTransient === true
-    );
-    assert.equal(vault.getProvider('soundcloud').data.refreshToken, 'sc-refresh-rotated');
-
-    // 4. Network error preserves encrypted refresh token
-    const offlineSvc = new SoundCloudAuthService({
-      vault,
-      brokerUrl,
-      fetchImpl: async () => { throw new Error('ECONNREFUSED'); }
-    });
-    offlineSvc.initialize();
-    await assert.rejects(
-      () => offlineSvc.refreshAccessToken(),
-      (err) => err.code === 'TRANSIENT_ERROR' && err.isTransient === true
-    );
-    assert.equal(vault.getProvider('soundcloud').data.refreshToken, 'sc-refresh-rotated');
-
-    // 5. HTTP 401 marks REAUTH_REQUIRED, clears dead tokens, preserves account record
-    refreshMode = '401';
-    await assert.rejects(
-      () => svc.refreshAccessToken(),
-      (err) => err.code === 'REAUTH_REQUIRED' && err.httpStatus === 401
-    );
-    const reauthRecord = vault.getProvider('soundcloud').data;
-    assert.equal(reauthRecord.reauthRequired, true);
-    assert.equal(reauthRecord.accessToken, null);
-    assert.equal(reauthRecord.refreshToken, null);
-    assert.equal(reauthRecord.account.displayName, 'SC Tester');
-    assert.equal(svc.getStatus().state, SoundCloudAuthState.REAUTH_REQUIRED);
-    assert.equal(svc.getStatus().connected, false);
-
-    // 6. HTTP 400 also marks REAUTH_REQUIRED preserving account record
-    vault.saveProvider('soundcloud', {
-      provider: 'soundcloud',
-      authType: 'broker_pkce',
-      accessToken: 'sc-access-again',
-      refreshToken: 'sc-refresh-again',
-      tokenType: 'OAuth',
-      expiresAt: Date.now() - 1000,
-      account: { id: '99', username: 'sc_tester', displayName: 'SC Tester' },
-      reauthRequired: false
-    });
-    const svc400 = new SoundCloudAuthService({ vault, brokerUrl });
-    svc400.initialize();
-    refreshMode = '400';
-    await assert.rejects(
-      () => svc400.refreshAccessToken(),
-      (err) => err.code === 'REAUTH_REQUIRED' && err.httpStatus === 400
-    );
-    assert.equal(vault.getProvider('soundcloud').data.reauthRequired, true);
-    assert.equal(vault.getProvider('soundcloud').data.account.username, 'sc_tester');
-  } finally {
-    svc.dispose();
-    await broker.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-// ============================================================================
-// 4. SoundCloudApiClient: OAuth Header, All 4 Collections & next_href Allowlist
-// ============================================================================
-
-test('SoundCloudApiClient: enforces Authorization OAuth, calls all 4 collection endpoints, and rejects unsafe next_href URLs', async () => {
   const seen = [];
-  const client = new SoundCloudApiClient({
+  const token = '2-111111-222222-validTokenValue';
+  const api = new SoundCloudSessionApi({
+    getClientId: async () => 'publicClientId123456',
     fetchImpl: async (url, init) => {
-      seen.push({ url, auth: init.headers.Authorization, redirect: init.redirect });
+      seen.push({ url: String(url), auth: init.headers.Authorization, redirect: init.redirect });
       const parsed = new URL(url);
       if (parsed.pathname === '/me') {
-        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ id: 1, username: 'tester' }) };
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ id: 42, username: 'tester' }) };
       }
-      if (parsed.pathname === '/me/likes/tracks') {
+      if (parsed.pathname === '/users/42/track_likes') {
+        const cursor = Number(parsed.searchParams.get('cursor') || '0');
         return {
           ok: true,
           status: 200,
           headers: new Headers(),
           json: async () => ({
-            collection: [{ id: 101 }],
-            next_href: 'https://api.soundcloud.com/me/likes/tracks?linked_partitioning=true&cursor=page2'
+            collection: [{ track: { id: 1000 + cursor, title: `Track ${cursor}` } }],
+            next_href: `https://api-v2.soundcloud.com/users/42/track_likes?cursor=${cursor + 1}`
           })
         };
       }
-      if (parsed.pathname === '/me/likes/playlists') {
-        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ collection: [{ id: 201 }], next_href: null }) };
-      }
-      if (parsed.pathname === '/me/tracks') {
-        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ collection: [{ id: 301 }], next_href: null }) };
-      }
-      if (parsed.pathname === '/me/playlists') {
-        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ collection: [{ id: 401 }], next_href: null }) };
-      }
-      throw new Error(`Unexpected path: ${parsed.pathname}`);
+      throw new Error(`Unexpected URL: ${url}`);
     }
   });
 
-  await client.getMe('sc-tok-xyz');
-  const likedTracks = await client.getLikedTracks('sc-tok-xyz');
-  const likedPlaylists = await client.getLikedPlaylists('sc-tok-xyz');
-  const uploads = await client.getUserUploads('sc-tok-xyz');
-  const playlists = await client.getUserPlaylists('sc-tok-xyz');
+  const me = await api.getMe(token);
+  assert.equal(me.id, 42);
 
-  assert.equal(likedTracks.items.length, 1);
-  assert.equal(likedTracks.nextHref, 'https://api.soundcloud.com/me/likes/tracks?linked_partitioning=true&cursor=page2');
-  assert.equal(likedPlaylists.items[0].id, 201);
-  assert.equal(uploads.items[0].id, 301);
-  assert.equal(playlists.items[0].id, 401);
+  // MAX_PAGES=30 stops runaway next_href loops
+  const likes = await api.getLikedTracks(token, 42, { maxItems: 500 });
+  assert.equal(likes.length, 30);
 
-  assert.equal(seen.length, 5);
   for (const req of seen) {
-    assert.equal(req.auth, 'OAuth sc-tok-xyz');
+    assert.equal(new URL(req.url).hostname, 'api-v2.soundcloud.com');
+    assert.equal(req.auth, `OAuth ${token}`);
     assert.equal(req.auth.startsWith('Bearer '), false);
     assert.equal(req.redirect, 'error');
   }
-  assert.ok(seen.some((r) => r.url.includes('/me/likes/tracks?linked_partitioning=true')));
-  assert.ok(seen.some((r) => r.url.includes('/me/likes/playlists?linked_partitioning=true')));
-  assert.ok(seen.some((r) => r.url.includes('/me/tracks?linked_partitioning=true')));
-  assert.ok(seen.some((r) => r.url.includes('/me/playlists?linked_partitioning=true')));
 
-  // Off-host / non-HTTPS / non-443 / embedded credentials / query-token next_href rejected
-  for (const badHref of [
-    'http://api.soundcloud.com/me/likes/tracks',
-    'https://evil.example.com/me/likes/tracks',
-    'https://api.soundcloud.com:8443/me/likes/tracks',
-    'https://user:pass@api.soundcloud.com/me/likes/tracks',
-    'https://api.soundcloud.com/me/likes/tracks?oauth_token=leak',
-    'https://api.soundcloud.com/me/likes/tracks?access_token=leak'
-  ]) {
-    assert.throws(() => validateSoundCloudApiUrl(badHref), (err) => err.code === 'INVALID_API_URL');
-    await assert.rejects(() => client.fetchPage(badHref, 'sc-tok-xyz'), (err) => err.code === 'INVALID_API_URL');
-  }
-
-  // Server returning poisoned off-host next_href is rejected immediately
-  const poisonedClient = new SoundCloudApiClient({
+  // Poisoned off-host next_href rejected immediately
+  const poisoned = new SoundCloudSessionApi({
+    getClientId: async () => 'publicClientId123456',
     fetchImpl: async () => ({
       ok: true,
       status: 200,
       headers: new Headers(),
-      json: async () => ({ collection: [], next_href: 'https://attacker.example/steal-token' })
+      json: async () => ({ collection: [{ id: 1 }], next_href: 'https://evil-soundcloud.com/steal' })
     })
   });
-  await assert.rejects(() => poisonedClient.getLikedTracks('sc-tok-xyz'), (err) => err.code === 'INVALID_API_URL');
+  await assert.rejects(() => poisoned.getLikedTracks(token, 42), (err) => err.code === 'INVALID_API_URL');
+});
+
+test('SoundCloudSessionApi: 401 and 403 retry once with forced client_id refresh, 429/5xx classify transient, and playlist tracks batch hydrate', async () => {
+  const token = '2-999999-888888-retryTokenValue';
+  let cidSeq = 0;
+  let resets = 0;
+  const getClientId = async ({ force } = {}) => {
+    if (force) cidSeq += 1;
+    return `clientIdForceSeq00${cidSeq}`;
+  };
+  const resetClientId = () => { resets += 1; };
+
+  // 401 retries once and succeeds
+  let attempt401 = 0;
+  const api401 = new SoundCloudSessionApi({
+    getClientId,
+    resetClientId,
+    fetchImpl: async () => {
+      attempt401 += 1;
+      if (attempt401 === 1) return { ok: false, status: 401, headers: new Headers() };
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ id: 1 }) };
+    }
+  });
+  assert.equal((await api401.getMe(token)).id, 1);
+  assert.equal(attempt401, 2);
+  assert.equal(resets, 1);
+
+  // 403 retries once and throws API_ERROR if still 403
+  let attempt403 = 0;
+  const api403 = new SoundCloudSessionApi({
+    getClientId,
+    resetClientId,
+    fetchImpl: async () => {
+      attempt403 += 1;
+      return { ok: false, status: 403, headers: new Headers() };
+    }
+  });
+  await assert.rejects(() => api403.getMe(token), (err) => err.code === 'API_ERROR' && err.status === 403);
+  assert.equal(attempt403, 2);
+
+  // 429 returns RATE_LIMITED with retryAfterMs
+  const api429 = new SoundCloudSessionApi({
+    getClientId,
+    fetchImpl: async () => ({ ok: false, status: 429, headers: new Headers({ 'retry-after': '7' }) })
+  });
+  await assert.rejects(
+    () => api429.getMe(token),
+    (err) => err.code === 'RATE_LIMITED' && err.isTransient === true && err.retryAfterMs === 7000
+  );
+
+  // 503 returns TRANSIENT_ERROR
+  const api503 = new SoundCloudSessionApi({
+    getClientId,
+    fetchImpl: async () => ({ ok: false, status: 503, headers: new Headers() })
+  });
+  await assert.rejects(() => api503.getMe(token), (err) => err.code === 'TRANSIENT_ERROR' && err.isTransient === true);
+
+  // Playlist hydration batches missing IDs in TRACK_BATCH_SIZE chunks
+  assert.equal(TRACK_BATCH_SIZE, 50);
+  const batchUrls = [];
+  const stubs = Array.from({ length: 55 }, (_, i) => ({ id: 100 + i }));
+  const apiPl = new SoundCloudSessionApi({
+    getClientId,
+    fetchImpl: async (url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/playlists/77') {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ id: 77, tracks: stubs }) };
+      }
+      if (parsed.pathname === '/tracks') {
+        batchUrls.push(parsed.searchParams.get('ids').split(',').length);
+        const ids = parsed.searchParams.get('ids').split(',').map(Number);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ids.map((id) => ({ id, title: `Hydrated ${id}`, user: { username: 'u' }, duration: 1000 }))
+        };
+      }
+      throw new Error(`Unexpected ${parsed.pathname}`);
+    }
+  });
+  const hydrated = await apiPl.getPlaylistTracks(token, 77);
+  assert.equal(hydrated.length, 55);
+  assert.equal(hydrated[54].title, 'Hydrated 154');
+  assert.deepEqual(batchUrls, [50, 5]);
 });
 
 // ============================================================================
-// 5. Cancel & Disconnect Provider Isolation ('soundcloud' vs 'spotify')
+// 3. SoundCloudSessionService: JWT exp-iat, Single-Flight Rotation, Errors, Multi-Account
 // ============================================================================
 
-test('SoundCloudAuthService: cancelLogin and disconnect isolate soundcloud from spotify in Vault v3', async () => {
-  const tmpDir = makeTempDir();
+test('SoundCloudSessionService: JWT exp-iat is clock-skew-safe, single-flight refresh persists BEFORE return, and 400/401 vs 429/5xx/network behave accurately', async () => {
+  // Even with timestamps far in the past/future relative to local clock, life = exp - iat.
+  const skewToken = makeJwt({ iat: 1000, exp: 4600, client_id: 'jwtPublicClientId1234' });
+  const nowMs = 1_800_000_000_000;
+  assert.equal(computeTokenUntil(skewToken, nowMs), nowMs + 3600 * 1000);
+  assert.equal(computeTokenUntil(makeJwt({ iat: 5000, exp: 4000 }), nowMs), undefined);
+  assert.equal(computeTokenUntil('not-a-jwt', nowMs), undefined);
+
+  const tmpDir = makeTempDir('eclipse-sc-svc-');
   const vaultPath = path.join(tmpDir, 'external-session.vault.json');
   const safeStorage = createMockSafeStorage();
   const vault = new ExternalSessionVault({ vaultPath, safeStorage, platform: 'win32' });
-  const broker = createMockBrokerServer();
-  const brokerUrl = await broker.start();
+  // Seed sibling Spotify record to prove strict provider isolation.
+  vault.saveProvider('spotify', { activeAccountId: 'sp-keep', accounts: [{ id: 'sp-keep', spDc: 'sp-dc-must-stay-untouched' }] });
 
-  vault.saveProvider('spotify', {
-    authType: 'pkce',
-    connectionMethod: 'pkce',
-    clientId: 'a'.repeat(32),
-    refreshToken: 'spotify-must-survive'
-  });
-  vault.saveProvider('soundcloud', {
-    provider: 'soundcloud',
-    authType: 'broker_pkce',
-    accessToken: 'sc-access-bye',
-    refreshToken: 'sc-refresh-bye',
-    tokenType: 'OAuth',
-    expiresAt: Date.now() + 3600_000,
-    account: { id: '55', username: 'sc_user', displayName: 'SC User' },
-    reauthRequired: false
-  });
+  const events = [];
+  const origSave = vault.saveProvider.bind(vault);
+  vault.saveProvider = (providerId, record) => {
+    const first = record && record.accounts && record.accounts[0];
+    events.push(`save:${providerId}:${first ? first.refresh : 'none'}:${first ? Boolean(first.expired) : false}`);
+    return origSave(providerId, record);
+  };
 
-  const svc = new SoundCloudAuthService({ vault, brokerUrl, callbackTimeoutMs: 5000 });
-  svc.initialize();
+  let refreshMode = 'rotate';
+  let refreshCalls = 0;
+  const expiredInitToken = makeJwt({ iat: 1000, exp: 1120, client_id: 'jwtPublicClientId1234' }); // 120s life < 300s earlyRefreshMs
+  const rotatedAccessToken = makeJwt({ iat: 2000, exp: 5600, client_id: 'jwtPublicClientId1234' });
+  const refreshInit = 'sc-refresh-init-0123456789';
+  const refreshRotated = 'sc-refresh-rotated-9876543210';
+
+  const svc = new SoundCloudSessionService({
+    vault,
+    nowFn: () => nowMs,
+    apiClient: {
+      getClientId: async () => 'jwtPublicClientId1234',
+      getMe: async (tok) => {
+        if (tok === 'bad-tok') throw Object.assign(new Error('auth'), { code: 'AUTH', status: 401 });
+        return { id: 101, username: 'sc_alpha', full_name: 'SC Alpha', avatar_url: 'https://i1.sndcdn.com/a.jpg' };
+      }
+    },
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), SOUNDCLOUD_TOKEN_URL);
+      assert.equal(init.method, 'POST');
+      assert.equal(init.redirect, 'error');
+      const params = new URLSearchParams(init.body);
+      assert.equal(params.get('grant_type'), 'refresh_token');
+      assert.equal(params.get('client_id'), 'jwtPublicClientId1234');
+      refreshCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      if (refreshMode === 'rotate') {
+        assert.equal(params.get('refresh_token'), refreshInit);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ access_token: rotatedAccessToken, refresh_token: refreshRotated })
+        };
+      }
+      if (refreshMode === '429') return { ok: false, status: 429, headers: new Headers({ 'retry-after': '4' }) };
+      if (refreshMode === '503') return { ok: false, status: 503, headers: new Headers() };
+      if (refreshMode === 'network') throw new Error('ECONNRESET');
+      if (refreshMode === '401') return { ok: false, status: 401, headers: new Headers() };
+      if (refreshMode === '400') return { ok: false, status: 400, headers: new Headers() };
+      throw new Error(`Unexpected mode: ${refreshMode}`);
+    }
+  });
 
   try {
-    // Cancel active login leaves soundcloud cleanly cancelled or connected without touching spotify
-    const loginPromise = svc.startLogin({
-      operationId: 'sc-cancel-me',
-      onAuthUrl: () => {
-        svc.cancelLogin('USER_CANCELLED');
-      }
-    });
-    await assert.rejects(loginPromise, (err) => err.code === 'USER_CANCELLED');
-    assert.equal(vault.getProvider('spotify').data.refreshToken, 'spotify-must-survive');
+    // Save session (status leaks zero secrets)
+    const saved = await svc.verifyAndSaveSession({ token: expiredInitToken, refresh: refreshInit });
+    assert.equal(saved.connected, true);
+    assert.equal(saved.state, SoundCloudSessionState.CONNECTED);
+    assert.equal(saved.activeAccountId, '101');
+    const serialized = JSON.stringify(saved);
+    assert.equal(serialized.includes(expiredInitToken), false);
+    assert.equal(serialized.includes(refreshInit), false);
+    assert.equal(serialized.includes(vaultPath), false);
 
-    // Disconnect revokes best-effort and deletes ONLY soundcloud
-    const afterDisconnect = await svc.disconnect();
-    assert.equal(afterDisconnect.connected, false);
-    assert.equal(afterDisconnect.state, SoundCloudAuthState.DISCONNECTED);
-    assert.equal(broker.calls.some((c) => c.path === '/v1/oauth/soundcloud/revoke'), true);
-    assert.equal(vault.getProvider('soundcloud').data, null);
-    assert.equal(vault.getProvider('spotify').data.refreshToken, 'spotify-must-survive');
-    assert.equal(fs.existsSync(vaultPath), true);
+    // Single-flight refresh persists rotated refresh token BEFORE returning
+    events.length = 0;
+    const [t1, t2, t3] = await Promise.all([
+      svc.run('101', (tok) => { events.push(`run:${tok === rotatedAccessToken}`); return tok; }),
+      svc.run('101', (tok) => { events.push(`run:${tok === rotatedAccessToken}`); return tok; }),
+      svc.run('101', (tok) => { events.push(`run:${tok === rotatedAccessToken}`); return tok; })
+    ]);
+    assert.equal(refreshCalls, 1);
+    assert.equal(t1, rotatedAccessToken);
+    assert.equal(t2, rotatedAccessToken);
+    assert.equal(t3, rotatedAccessToken);
+    const saveIdx = events.indexOf(`save:soundcloud:${refreshRotated}:false`);
+    const firstRunIdx = events.findIndex((e) => e.startsWith('run:'));
+    assert.ok(saveIdx !== -1 && saveIdx < firstRunIdx, `Expected save before return, got ${events.join(', ')}`);
+    assert.equal(vault.getProvider('soundcloud').data.accounts[0].refresh, refreshRotated);
+
+    // Force refresh trigger by passing AUTH error into run()
+    const forceRefresh = async () => {
+      let called = 0;
+      await svc.run('101', async () => {
+        called += 1;
+        if (called === 1) throw Object.assign(new Error('expired'), { code: 'AUTH', status: 401 });
+        return 'ok';
+      });
+    };
+
+    // 429 preserves encrypted refresh token
+    refreshMode = '429';
+    await assert.rejects(forceRefresh, (err) => err.code === 'RATE_LIMITED' && err.isTransient === true && err.retryAfterMs === 4000);
+    assert.equal(vault.getProvider('soundcloud').data.accounts[0].refresh, refreshRotated);
+    assert.equal(svc.getStatus().expired, false);
+
+    // 503 preserves encrypted refresh token
+    refreshMode = '503';
+    await assert.rejects(forceRefresh, (err) => err.code === 'TRANSIENT_ERROR' && err.isTransient === true);
+    assert.equal(vault.getProvider('soundcloud').data.accounts[0].refresh, refreshRotated);
+    assert.equal(svc.getStatus().expired, false);
+
+    // Network error preserves encrypted refresh token
+    refreshMode = 'network';
+    await assert.rejects(forceRefresh, (err) => err.code === 'TRANSIENT_ERROR' && err.isTransient === true);
+    assert.equal(vault.getProvider('soundcloud').data.accounts[0].refresh, refreshRotated);
+    assert.equal(svc.getStatus().expired, false);
+
+    // 401 marks EXPIRED
+    refreshMode = '401';
+    await assert.rejects(forceRefresh, (err) => err.code === 'AUTH' && err.status === 401);
+    assert.equal(svc.getStatus().state, SoundCloudSessionState.EXPIRED);
+    assert.equal(svc.getStatus().connected, false);
+    assert.equal(vault.getProvider('soundcloud').data.accounts[0].expired, true);
+
+    // Re-seed and test 400 -> EXPIRED
+    await svc.verifyAndSaveSession({ token: expiredInitToken, refresh: refreshInit });
+    refreshMode = '400';
+    await assert.rejects(forceRefresh, (err) => err.code === 'AUTH' && err.status === 400);
+    assert.equal(svc.getStatus().state, SoundCloudSessionState.EXPIRED);
+    assert.equal(vault.getProvider('soundcloud').data.accounts[0].expired, true);
+
+    // Spotify sibling stayed untouched through all operations
+    assert.equal(vault.getProvider('spotify').data.accounts[0].spDc, 'sp-dc-must-stay-untouched');
   } finally {
     svc.dispose();
-    await broker.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('SoundCloudSessionService: multi-account switch/remove, isolation from spotify, and fail-closed on unavailable storage', async () => {
+  const tmpDir = makeTempDir('eclipse-sc-multi-');
+  const vaultPath = path.join(tmpDir, 'external-session.vault.json');
+  const safeStorage = createMockSafeStorage();
+  const vault = new ExternalSessionVault({ vaultPath, safeStorage, platform: 'win32' });
+  vault.saveProvider('spotify', { activeAccountId: 'sp-1', accounts: [{ id: 'sp-1', spDc: 'sp-isolated-cookie' }] });
+
+  const tokA = '2-101-tokenAlphaValidValue';
+  const tokB = '2-202-tokenBravoValidValue';
+  const svc = new SoundCloudSessionService({
+    vault,
+    apiClient: {
+      getMe: async (tok) => (tok === tokA
+        ? { id: 101, username: 'alpha', full_name: 'Alpha User' }
+        : { id: 202, username: 'bravo', full_name: 'Bravo User' })
+    }
+  });
+
+  try {
+    await svc.verifyAndSaveSession({ token: tokA, refresh: 'ref-alpha-0123456789' });
+    const afterB = await svc.verifyAndSaveSession({ token: tokB, refresh: 'ref-bravo-0123456789' });
+    assert.equal(afterB.activeAccountId, '202');
+    assert.equal(afterB.accounts.length, 2);
+
+    const switched = svc.switchAccount('101');
+    assert.equal(switched.activeAccountId, '101');
+    assert.equal(switched.connected, true);
+
+    const removed101 = svc.removeAccount('101');
+    assert.equal(removed101.activeAccountId, '202');
+    assert.equal(removed101.accounts.length, 1);
+
+    const disconnected = svc.disconnect();
+    assert.equal(disconnected.connected, false);
+    assert.equal(disconnected.state, SoundCloudSessionState.NOT_CONNECTED);
+    assert.equal(vault.getProvider('soundcloud').data, null);
+    assert.equal(vault.getProvider('spotify').data.accounts[0].spDc, 'sp-isolated-cookie');
+    assert.equal(fs.existsSync(vaultPath), true);
+
+    // Unavailable safeStorage fails closed
+    const badPath = path.join(tmpDir, 'bad-vault.json');
+    const badVault = new ExternalSessionVault({ vaultPath: badPath, safeStorage: createMockSafeStorage({ available: false }), platform: 'win32' });
+    const badSvc = new SoundCloudSessionService({
+      vault: badVault,
+      apiClient: { getMe: async () => ({ id: 303, username: 'c', full_name: 'C' }) }
+    });
+    await assert.rejects(
+      () => badSvc.verifyAndSaveSession({ token: tokA, refresh: 'ref-fail-0123456789' }),
+      (err) => err.code === 'VAULT_PERSIST_FAILED'
+    );
+    assert.equal(fs.existsSync(badPath), false);
+    assert.equal(badVault.getProvider('soundcloud').status, VaultStatus.EMPTY);
+
+    // Corrupt vault initializes to FAILED
+    fs.writeFileSync(badPath, '{bad-json', 'utf8');
+    const corruptVault = new ExternalSessionVault({ vaultPath: badPath, safeStorage, platform: 'win32' });
+    const corruptSvc = new SoundCloudSessionService({ vault: corruptVault });
+    const corruptStatus = corruptSvc.initialize();
+    assert.equal(corruptStatus.state, SoundCloudSessionState.FAILED);
+    assert.equal(corruptStatus.connected, false);
+    assert.equal(corruptStatus.errorCode, VaultStatus.CORRUPTED);
+  } finally {
+    svc.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

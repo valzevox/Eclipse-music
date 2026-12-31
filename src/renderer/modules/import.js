@@ -307,72 +307,52 @@ const spFileInput = document.getElementById('sp-file-input');
 const spFileInfo = document.getElementById('sp-file-info');
 const spChkLikes = document.getElementById('sp-chk-likes');
 const spChkPlaylists = document.getElementById('sp-chk-playlists');
-const spClientIdInput = document.getElementById('sp-client-id');
-const btnSpLogin = document.getElementById('btn-sp-login');
-const spRedirectUri = document.getElementById('sp-redirect-uri');
-const spLoginStatus = document.getElementById('sp-login-status');
-const spChkLikes2 = document.getElementById('sp-chk-likes-2');
-const spChkPlaylists2 = document.getElementById('sp-chk-playlists-2');
+let googleConnected = false;
+let googleAuthErrorState = null;
+let activeYtmAccountId = 'default';
 let currentSpotifyImportMode = 'link';
 let parsedSpotifyExport = { likes: [], playlists: [] };
-let spLoginPollTimer = null;
 let spotifyConnected = false;
 function getSpotifyHeaders() {
-  const tok = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
+  const tok = (window.electronAPI && window.electronAPI.serverToken) || (typeof state !== 'undefined' && state && state.serverToken) || '';
   return { 'X-Eclipse-Token': tok };
 }
 const spotifyHeaders = getSpotifyHeaders();
 
-function applyExternalSessionStatusToImport(res) {
-  const statusObj = (res && res.status) || res || {};
-  const stateVal = (res && res.state) || '';
+function applySpotifyStatusSnapshot(res) {
+  const statusObj = (res && res.status && typeof res.status === 'object') ? res.status : (res || {});
   spotifyConnected = statusObj.connected === true;
-  if (spLoginStatus) {
-    if (spotifyConnected) {
-      spLoginStatus.textContent = 'Connected';
-      spLoginStatus.style.color = 'var(--md-sys-color-primary, #6750A4)';
-    } else if (stateVal === 'pairing' || statusObj.sessionStatus === 'PAIRING') {
-      spLoginStatus.textContent = 'Pairing';
-      spLoginStatus.style.color = 'var(--md-sys-color-on-surface-variant)';
-    } else if (statusObj.errorCode === 'EXPIRED' || statusObj.sessionStatus === 'EXPIRED' || stateVal === 'expired') {
-      spLoginStatus.textContent = 'Expired / Invalid session';
-      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-    } else if (statusObj.errorCode === 'NETWORK_UNAVAILABLE') {
-      spLoginStatus.textContent = 'Network unavailable';
-      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-    } else if (statusObj.errorCode === 'SECURE_STORAGE_UNAVAILABLE') {
-      spLoginStatus.textContent = 'Secure storage unavailable';
-      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-    } else if (statusObj.error || (res && res.error)) {
-      spLoginStatus.textContent = statusObj.error || res.error;
-      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-    } else {
-      spLoginStatus.textContent = 'Not connected';
-      spLoginStatus.style.color = 'var(--md-sys-color-outline)';
-    }
-  }
-  if (currentSpotifyImportMode === 'login' && btnConfirmSpotifyImport && btnConfirmSpotifyImport.dataset.action !== 'done') {
-    btnConfirmSpotifyImport.disabled = !spotifyConnected;
-  }
 }
 
 async function checkSpotifyAuthStatus() {
   try {
     const api = window.electronAPI;
-    if (!api || typeof api.externalSessionGetStatus !== 'function') {
-      applyExternalSessionStatusToImport({ connected: false });
+    if (api && typeof api.integrationGetStatus === 'function') {
+      const res = await api.integrationGetStatus('spotify');
+      applySpotifyStatusSnapshot(res);
       return;
     }
-    const res = await api.externalSessionGetStatus();
-    applyExternalSessionStatusToImport(res);
+    if (api && typeof api.externalSessionGetStatus === 'function') {
+      const res = await api.externalSessionGetStatus();
+      applySpotifyStatusSnapshot(res);
+      return;
+    }
+    applySpotifyStatusSnapshot({ connected: false });
   } catch (e) {}
 }
 
-if (window.electronAPI && typeof window.electronAPI.onExternalSessionResult === 'function') {
-  window.electronAPI.onExternalSessionResult((payload) => {
-    applyExternalSessionStatusToImport(payload);
-  });
-}
+window.addEventListener('eclipse:integration-state-change', (ev) => {
+  const detail = ev && ev.detail;
+  if (!detail || typeof detail !== 'object') return;
+  if (detail.provider === 'spotify') {
+    applySpotifyStatusSnapshot(detail);
+  } else if (detail.provider === 'youtube') {
+    googleConnected = detail.connected === true;
+    if (typeof updateGoogleAuthUI === 'function') {
+      updateGoogleAuthUI({ loading: false });
+    }
+  }
+});
 checkSpotifyAuthStatus();
 
 function classifyImportError(provider, statusOrError, body) {
@@ -448,7 +428,7 @@ function clearImportError(containerEl) {
 }
 
 function setSpotifyImportMode(mode) {
-  currentSpotifyImportMode = mode || 'link';
+  currentSpotifyImportMode = mode === 'file' ? 'file' : 'link';
   if (spModesContainer) {
     spModesContainer.querySelectorAll('button').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.mode === currentSpotifyImportMode);
@@ -465,12 +445,8 @@ function setSpotifyImportMode(mode) {
     spotifyStatus.textContent = '';
     spotifyStatus.style.color = '';
   }
-  if (currentSpotifyImportMode === 'login') {
-    checkSpotifyAuthStatus();
-  } else {
-    if (btnConfirmSpotifyImport && btnConfirmSpotifyImport.dataset.action !== 'done') {
-      btnConfirmSpotifyImport.disabled = false;
-    }
+  if (btnConfirmSpotifyImport && btnConfirmSpotifyImport.dataset.action !== 'done') {
+    btnConfirmSpotifyImport.disabled = false;
   }
 }
 
@@ -479,42 +455,6 @@ if (spModesContainer) {
     btn.addEventListener('click', () => {
       setSpotifyImportMode(btn.dataset.mode);
     });
-  });
-}
-
-if (spClientIdInput) {
-  const api = window.electronAPI;
-  if (api && typeof api.externalSessionGetConfig === 'function') {
-    api.externalSessionGetConfig().then((cfg) => {
-      if (cfg && typeof cfg.clientId === 'string' && spClientIdInput) {
-        spClientIdInput.value = cfg.clientId;
-      }
-    }).catch(() => {});
-  }
-  if (btnSpLogin) {
-    btnSpLogin.disabled = false;
-  }
-  spClientIdInput.addEventListener('change', () => {
-    const val = spClientIdInput.value.trim();
-    if ((!val || /^[a-f0-9]{32}$/i.test(val)) && window.electronAPI && typeof window.electronAPI.externalSessionSetClientId === 'function') {
-      window.electronAPI.externalSessionSetClientId(val).catch(() => {});
-    }
-  });
-}
-
-if (btnSpLogin) {
-  btnSpLogin.addEventListener('click', async () => {
-    const clientId = spClientIdInput ? spClientIdInput.value.trim() : '';
-    if (clientId && /^[a-f0-9]{32}$/i.test(clientId) && window.electronAPI && typeof window.electronAPI.externalSessionSetClientId === 'function') {
-      try { await window.electronAPI.externalSessionSetClientId(clientId); } catch (_) {}
-    }
-    closeSpotifyImportModal();
-    if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
-      window.IntegrationCenter.open('spotify');
-    } else if (spLoginStatus) {
-      spLoginStatus.textContent = 'Integration Center is unavailable.';
-      spLoginStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-    }
   });
 }
 
@@ -584,28 +524,13 @@ if (spotifyTargetTrigger && spotifyTargetDropdown) {
 
 function openSpotifyImportModal() {
   if (!spotifyModal) return;
-  if (spLoginPollTimer) { clearInterval(spLoginPollTimer); spLoginPollTimer = null; }
   setSpotifyImportMode('link');
   parsedSpotifyExport = { likes: [], playlists: [] };
   if (spFileInput) spFileInput.value = '';
   if (spFileInfo) spFileInfo.textContent = 'No files selected';
   if (spChkLikes) { spChkLikes.checked = true; spChkLikes.disabled = false; }
   if (spChkPlaylists) { spChkPlaylists.checked = true; spChkPlaylists.disabled = false; }
-  if (spChkLikes2) { spChkLikes2.checked = true; spChkLikes2.disabled = false; }
-  if (spChkPlaylists2) { spChkPlaylists2.checked = true; spChkPlaylists2.disabled = false; }
   if (btnSpPickFiles) btnSpPickFiles.disabled = false;
-  if (btnSpLogin) btnSpLogin.disabled = false;
-  if (spRedirectUri) spRedirectUri.textContent = 'http://127.0.0.1:<ephemeral-port>/callback';
-  if (window.electronAPI && typeof window.electronAPI.externalSessionGetConfig === 'function') {
-    window.electronAPI.externalSessionGetConfig().then((cfg) => {
-      if (cfg && typeof cfg.clientId === 'string' && spClientIdInput) {
-        spClientIdInput.value = cfg.clientId;
-      }
-      if (cfg && typeof cfg.redirectUriHint === 'string' && spRedirectUri) {
-        spRedirectUri.textContent = cfg.redirectUriHint;
-      }
-    }).catch(() => {});
-  }
   if (spotifyImportUrl) {
     spotifyImportUrl.value = '';
     spotifyImportUrl.disabled = false;
@@ -665,7 +590,6 @@ function openSpotifyImportModal() {
 }
 
 function closeSpotifyImportModal() {
-  if (spLoginPollTimer) { clearInterval(spLoginPollTimer); spLoginPollTimer = null; }
   if (spotifyModal) closeModal(spotifyModal);
 }
 
@@ -727,11 +651,8 @@ async function runSpotifyImport({ likes = [], playlists = [], skippedPlaylists =
     if (btnConfirmSpotifyImport) btnConfirmSpotifyImport.disabled = false;
     if (btnCancelSpotifyImport) btnCancelSpotifyImport.disabled = false;
     if (btnSpPickFiles) btnSpPickFiles.disabled = false;
-    if (btnSpLogin) btnSpLogin.disabled = false;
     if (spChkLikes) spChkLikes.disabled = false;
     if (spChkPlaylists) spChkPlaylists.disabled = false;
-    if (spChkLikes2) spChkLikes2.disabled = false;
-    if (spChkPlaylists2) spChkPlaylists2.disabled = false;
     if (hasBusy && typeof endBusy === 'function') endBusy('import');
   }
 }
@@ -763,28 +684,22 @@ async function handleSpotifyFileImport() {
 }
 
 async function handleSpotifyLoginImport() {
-  const doLikes = !!(spChkLikes2 && spChkLikes2.checked);
-  const doPlaylists = !!(spChkPlaylists2 && spChkPlaylists2.checked);
-
-  if (!doLikes && !doPlaylists) {
-    if (spotifyStatus) {
-      spotifyStatus.textContent = 'Select at least Liked songs or Playlists';
-      spotifyStatus.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-      spotifyStatus.classList.remove('hidden');
-    }
-    return;
-  }
+  const doLikes = true;
+  const doPlaylists = true;
 
   const api = window.electronAPI;
   let isConnected = false;
-  if (api && typeof api.externalSessionGetStatus === 'function') {
+  if (api && typeof api.integrationGetStatus === 'function') {
+    try {
+      const statusRes = await api.integrationGetStatus('spotify');
+      applySpotifyStatusSnapshot(statusRes);
+      isConnected = spotifyConnected;
+    } catch (_) {}
+  } else if (api && typeof api.externalSessionGetStatus === 'function') {
     try {
       const statusRes = await api.externalSessionGetStatus();
-      const statusObj = (statusRes && statusRes.status) || statusRes || {};
-      isConnected = statusObj.connected === true;
-      if (typeof applyExternalSessionStatusToImport === 'function') {
-        applyExternalSessionStatusToImport(statusRes);
-      }
+      applySpotifyStatusSnapshot(statusRes);
+      isConnected = spotifyConnected;
     } catch (_) {}
   } else if (typeof spotifyConnected === 'boolean') {
     isConnected = spotifyConnected;
@@ -884,7 +799,7 @@ async function handleSpotifyImportAction() {
   clearImportError(spotifyLinkError);
   closeSpotifyImportModal();
   if (typeof showToast === 'function') {
-    showToast('Spotify link import has been retired. Open Settings → Integrations → Spotify to connect with official Spotify OAuth PKCE, or use the Export files tab.', 'info');
+    showToast('Spotify link import is unavailable. Open Settings → Integrations → Spotify to connect your account, or use the Export files tab.', 'info');
   }
   if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
     window.IntegrationCenter.open('spotify');
@@ -1382,7 +1297,6 @@ const linkImportUrl = document.getElementById('link-import-url');
 const linkImportStatus = document.getElementById('link-import-status');
 const linkImportError = document.getElementById('link-import-error');
 
-let googleConnected = false;
 let currentLinkImportMode = 'link';
 let currentLinkImportPlatform = 'youtube';
 
@@ -1398,8 +1312,6 @@ const linkImportProgressWrap = document.getElementById('link-import-progress-wra
 const linkImportProgressLabel = document.getElementById('link-import-progress-label');
 const linkImportWavyContainer = document.getElementById('link-import-wavy-container');
 const linkImportBtnText = document.getElementById('link-import-btn-text');
-
-let googleAuthErrorState = null;
 
 async function checkGoogleAuthStatus(attempt = 0) {
   let isLoading = false;
@@ -1498,7 +1410,7 @@ function updateGoogleAuthUI(opts = {}) {
       googleLoginStatus.style.color = 'var(--md-sys-color-outline)';
     }
   }
-  if (settingsYtmAccountStatus) {
+  if (settingsYtmAccountStatus && !window.IntegrationCenter) {
     if (isLoading) {
       settingsYtmAccountStatus.textContent = typeof t === 'function' ? t('Checking...') : 'Checking...';
       settingsYtmAccountStatus.style.color = 'var(--md-sys-color-outline)';
@@ -1513,30 +1425,9 @@ function updateGoogleAuthUI(opts = {}) {
       settingsYtmAccountStatus.style.color = 'var(--md-sys-color-outline)';
     }
   }
-  if (btnSettingsConnectYtm) {
+  if (btnSettingsConnectYtm && !window.IntegrationCenter) {
     btnSettingsConnectYtm.textContent = googleConnected ? (typeof t === 'function' ? t('Manage') : 'Manage') : (typeof t === 'function' ? t('Connect') : 'Connect');
     btnSettingsConnectYtm.disabled = false;
-  }
-  const inappYtmStatus = document.getElementById('inapp-ytm-status');
-  const btnInappYtmSignin = document.getElementById('btn-inapp-ytm-signin');
-  const btnInappYtmLogout = document.getElementById('btn-inapp-ytm-logout');
-  if (inappYtmStatus) {
-    if (isLoading) {
-      inappYtmStatus.textContent = typeof t === 'function' ? t('Checking...') : 'Checking...';
-      inappYtmStatus.style.color = 'var(--md-sys-color-outline)';
-    } else if (errorLabel) {
-      inappYtmStatus.textContent = errorLabel;
-      inappYtmStatus.style.color = '#ef5350';
-    } else {
-      inappYtmStatus.textContent = googleConnected ? (typeof t === 'function' ? t('Connected') : 'Connected') : (typeof t === 'function' ? t('Not connected') : 'Not connected');
-      inappYtmStatus.style.color = googleConnected ? '#4caf50' : 'var(--md-sys-color-outline)';
-    }
-  }
-  if (btnInappYtmSignin) {
-    btnInappYtmSignin.textContent = googleConnected ? 'Switch Account' : 'Sign in with Google';
-  }
-  if (btnInappYtmLogout) {
-    btnInappYtmLogout.classList.toggle('hidden', !googleConnected);
   }
   if (btnGoogleLogin) {
     btnGoogleLogin.classList.toggle('hidden', !!googleConnected);
@@ -1633,444 +1524,6 @@ if (linkModesContainer) {
     });
   });
 }
-
-// Browser Login & Extension Pairing Dialog (Native Architecture)
-const browserLoginDialog = document.getElementById('browser-login-dialog');
-const btnCloseBrowserLogin = document.getElementById('btn-close-browser-login');
-const btnRefreshBrowserProfiles = document.getElementById('btn-refresh-browser-profiles');
-const browserProfilesList = document.getElementById('browser-profiles-list');
-
-// Stage 1 Elements
-const btnExportExtension = document.getElementById('btn-export-extension');
-const btnOpenExtensionFolder = document.getElementById('btn-open-extension-folder');
-const btnReexportExtension = document.getElementById('btn-reexport-extension');
-const extensionSavedPathBox = document.getElementById('extension-saved-path-box');
-const extensionSavedPath = document.getElementById('extension-saved-path');
-
-// Stage 2 Elements
-const btnOpenChromeExt = document.getElementById('btn-open-chrome-ext');
-const btnOpenEdgeExt = document.getElementById('btn-open-edge-ext');
-const btnOpenBraveExt = document.getElementById('btn-open-brave-ext');
-const chkExtExtracted = document.getElementById('chk-ext-extracted');
-const chkExtLoaded = document.getElementById('chk-ext-loaded');
-const chkExtPinned = document.getElementById('chk-ext-pinned');
-
-// Stage 3 Elements
-const chkYtmSignedin = document.getElementById('chk-ytm-signedin');
-const btnStartExtensionPairing = document.getElementById('btn-start-extension-pairing');
-const btnCancelExtensionPairing = document.getElementById('btn-cancel-extension-pairing');
-const extensionPairingInfo = document.getElementById('extension-pairing-info');
-const extensionPairingBadge = document.getElementById('extension-pairing-badge');
-const pairingPortVal = document.getElementById('pairing-port-val');
-const pairingNonceVal = document.getElementById('pairing-nonce-val');
-const btnCopyPairingPort = document.getElementById('btn-copy-pairing-port');
-const btnCopyPairingNonce = document.getElementById('btn-copy-pairing-nonce');
-const btnCopyAllDetails = document.getElementById('btn-copy-all-details');
-const pairingCountdownVal = document.getElementById('pairing-countdown-val');
-
-const browserLoginError = document.getElementById('browser-login-error');
-const browserLoginModes = document.getElementById('browser-login-modes');
-const tabLoginInapp = document.getElementById('tab-login-inapp');
-const tabLoginProfiles = document.getElementById('tab-login-profiles');
-const tabLoginExtension = document.getElementById('tab-login-extension');
-const tabLoginCookie = document.getElementById('tab-login-cookie');
-const paneLoginInapp = document.getElementById('pane-login-inapp');
-const paneLoginProfiles = document.getElementById('pane-login-profiles');
-const paneLoginExtension = document.getElementById('pane-login-extension');
-const paneLoginCookie = document.getElementById('pane-login-cookie');
-
-let extensionSavedFilePath = '';
-let pairingCountdownInterval = null;
-let activePairingExpiresAt = null;
-
-if (!browserLoginDialog) {
-  console.error('[BrowserLogin] Critical initialization error: #browser-login-dialog not found in DOM');
-}
-
-function switchBrowserLoginTab(mode) {
-  const targetMode = mode || 'inapp';
-  if (browserLoginModes) {
-    browserLoginModes.querySelectorAll('button[data-mode]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.mode === targetMode);
-    });
-  }
-  if (browserLoginDialog) {
-    browserLoginDialog.querySelectorAll('.browser-login-pane[data-mode]').forEach((pane) => {
-      pane.classList.toggle('hidden', pane.dataset.mode !== targetMode);
-    });
-  }
-  if (browserLoginError) {
-    browserLoginError.classList.add('hidden');
-  }
-  if (targetMode === 'profiles') {
-    refreshBrowserProfilesUI();
-  }
-}
-
-if (tabLoginInapp) tabLoginInapp.addEventListener('click', () => switchBrowserLoginTab('inapp'));
-if (tabLoginProfiles) tabLoginProfiles.addEventListener('click', () => switchBrowserLoginTab('profiles'));
-if (tabLoginExtension) tabLoginExtension.addEventListener('click', () => switchBrowserLoginTab('extension'));
-if (tabLoginCookie) tabLoginCookie.addEventListener('click', () => switchBrowserLoginTab('cookie'));
-
-function openBrowserLoginModal(initialMode = 'inapp') {
-  if (!browserLoginDialog) {
-    console.error('[BrowserLogin] Cannot open Browser Login modal: #browser-login-dialog element is missing');
-    if (typeof showToast === 'function') {
-      showToast('Browser Login dialog markup is missing or failed to initialize', 'error');
-    }
-    return;
-  }
-  browserLoginDialog.classList.remove('hidden');
-  browserLoginDialog.classList.add('visible');
-  switchBrowserLoginTab(initialMode);
-  updateGoogleAuthUI();
-}
-
-function closeBrowserLoginModal() {
-  if (!browserLoginDialog) return;
-  browserLoginDialog.classList.remove('visible');
-  browserLoginDialog.classList.add('hidden');
-  stopPairingCountdown();
-  if (window.electronAPI && window.electronAPI.browserLoginCancelPairing) {
-    window.electronAPI.browserLoginCancelPairing().catch(() => {});
-  }
-  resetPairingUI();
-}
-
-function stopPairingCountdown() {
-  if (pairingCountdownInterval) {
-    clearInterval(pairingCountdownInterval);
-    pairingCountdownInterval = null;
-  }
-  activePairingExpiresAt = null;
-}
-
-function updateStartPairingState() {
-  const isStage2Confirmed = !!(chkExtExtracted && chkExtExtracted.checked && chkExtLoaded && chkExtLoaded.checked && chkExtPinned && chkExtPinned.checked);
-  const isStage3Ready = !!(chkYtmSignedin && chkYtmSignedin.checked);
-  const canStart = isStage2Confirmed && isStage3Ready;
-  if (btnStartExtensionPairing && !pairingCountdownInterval) {
-    btnStartExtensionPairing.disabled = !canStart;
-  }
-}
-
-[chkExtExtracted, chkExtLoaded, chkExtPinned, chkYtmSignedin].forEach((chk) => {
-  if (chk) chk.addEventListener('change', updateStartPairingState);
-});
-
-function resetPairingUI() {
-  stopPairingCountdown();
-  if (extensionPairingInfo) extensionPairingInfo.classList.add('hidden');
-  if (btnStartExtensionPairing) {
-    btnStartExtensionPairing.classList.remove('hidden');
-    updateStartPairingState();
-  }
-  if (btnCancelExtensionPairing) btnCancelExtensionPairing.classList.add('hidden');
-  if (extensionPairingBadge) {
-    extensionPairingBadge.textContent = 'Ready';
-    extensionPairingBadge.className = 'pairing-badge';
-  }
-  if (pairingPortVal) pairingPortVal.textContent = '--';
-  if (pairingNonceVal) {
-    pairingNonceVal.textContent = '--';
-    pairingNonceVal.title = '';
-  }
-  if (pairingCountdownVal) pairingCountdownVal.textContent = '120';
-  if (browserLoginError) {
-    browserLoginError.textContent = '';
-    browserLoginError.classList.add('hidden');
-  }
-}
-
-async function handleExportExtension() {
-  if (!window.electronAPI || !window.electronAPI.browserLoginExportExtension) {
-    showBrowserLoginError('Export extension IPC not supported in this runtime');
-    return;
-  }
-  if (btnExportExtension) btnExportExtension.disabled = true;
-  try {
-    const res = await window.electronAPI.browserLoginExportExtension();
-    if (res && res.success && res.filePath) {
-      extensionSavedFilePath = res.filePath;
-      if (extensionSavedPath) {
-        extensionSavedPath.textContent = res.filePath;
-        extensionSavedPath.title = res.filePath;
-      }
-      if (extensionSavedPathBox) extensionSavedPathBox.classList.remove('hidden');
-      if (btnExportExtension) btnExportExtension.classList.add('hidden');
-      if (btnOpenExtensionFolder) btnOpenExtensionFolder.classList.remove('hidden');
-      if (btnReexportExtension) btnReexportExtension.classList.remove('hidden');
-      if (typeof showToast === 'function') {
-        showToast('Companion extension package saved', 'success');
-      }
-    } else if (res && res.canceled) {
-      // user canceled save dialog
-    } else {
-      showBrowserLoginError((res && res.error) || 'Failed to export companion extension');
-    }
-  } catch (err) {
-    showBrowserLoginError(err.message || 'Error exporting companion extension');
-  } finally {
-    if (btnExportExtension) btnExportExtension.disabled = false;
-  }
-}
-
-if (btnExportExtension) btnExportExtension.addEventListener('click', handleExportExtension);
-if (btnReexportExtension) btnReexportExtension.addEventListener('click', handleExportExtension);
-if (btnOpenExtensionFolder) {
-  btnOpenExtensionFolder.addEventListener('click', async () => {
-    if (window.electronAPI && window.electronAPI.browserLoginRevealExportedExtension) {
-      const res = await window.electronAPI.browserLoginRevealExportedExtension();
-      if (res && !res.success) {
-        showBrowserLoginError(res.error || 'Exported extension file no longer exists. Please download it again.');
-        if (typeof showToast === 'function') {
-          showToast(res.error || 'Exported extension file no longer exists. Please download it again.', 'error');
-        }
-      }
-    } else if (window.electronAPI && window.electronAPI.showItemInFolder && extensionSavedFilePath) {
-      window.electronAPI.showItemInFolder(extensionSavedFilePath);
-    }
-  });
-}
-
-async function openExtensionManager(browserType) {
-  if (window.electronAPI && window.electronAPI.browserLoginOpenExtensionManager) {
-    const res = await window.electronAPI.browserLoginOpenExtensionManager(browserType);
-    if (res && !res.success && res.error) {
-      showBrowserLoginError(res.error);
-    }
-  } else if (window.electronAPI && window.electronAPI.openExternal) {
-    const urls = {
-      chrome: 'chrome://extensions',
-      edge: 'edge://extensions',
-      brave: 'brave://extensions'
-    };
-    window.electronAPI.openExternal(urls[browserType] || 'chrome://extensions');
-  }
-}
-
-if (btnOpenChromeExt) btnOpenChromeExt.addEventListener('click', () => openExtensionManager('chrome'));
-if (btnOpenEdgeExt) btnOpenEdgeExt.addEventListener('click', () => openExtensionManager('edge'));
-if (btnOpenBraveExt) btnOpenBraveExt.addEventListener('click', () => openExtensionManager('brave'));
-
-async function refreshBrowserProfilesUI() {
-  if (!browserProfilesList) return;
-  browserProfilesList.innerHTML = '<div class="browser-profiles-empty">Discovering browser profiles...</div>';
-  try {
-    if (window.electronAPI && window.electronAPI.browserLoginGetProfiles) {
-      const res = await window.electronAPI.browserLoginGetProfiles();
-      if (res && res.success && Array.isArray(res.profiles) && res.profiles.length > 0) {
-        browserProfilesList.innerHTML = '';
-        for (const p of res.profiles) {
-          const card = document.createElement('div');
-          card.className = 'browser-profile-item';
-          const info = document.createElement('div');
-          const statusClass = p.status === 'COOKIES_FOUND' ? 'browser-profile-status found' : 'browser-profile-status muted';
-          const statusText = p.requiresExtension ? 'Extension pairing available' : (p.status === 'COOKIES_FOUND' ? 'YouTube session detected' : p.status);
-          const esc = (v) => String(v == null ? '' : v)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-          const safeBrowser = esc(p.browser || 'Browser');
-          const safeProfileName = esc(p.profileName || p.displayName || 'Profile');
-          const safeStatusText = esc(statusText);
-          info.innerHTML = `<div class="browser-profile-name">${safeBrowser} <span class="browser-profile-sub">(${safeProfileName})</span></div>
-            <div class="${statusClass}">${safeStatusText}</div>`;
-          card.appendChild(info);
-
-          const btnConnect = document.createElement('button');
-          btnConnect.className = 'btn-outline-pill';
-          btnConnect.style.cssText = 'padding: 5px 12px; font-size: 11px;';
-          btnConnect.textContent = p.requiresExtension ? 'Pair via Extension' : 'Connect';
-          btnConnect.addEventListener('click', async () => {
-            if (p.requiresExtension) {
-              switchBrowserLoginTab('extension');
-              if (typeof showToast === 'function') {
-                showToast('Please complete the installation steps and confirm all prerequisites before pairing.', 'info');
-              }
-              const stageSetup = document.getElementById('stage-browser-setup');
-              if (stageSetup) {
-                const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-                try {
-                  stageSetup.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'center' });
-                } catch (_) {}
-                stageSetup.classList.add('stage-highlight');
-                setTimeout(() => {
-                  stageSetup.classList.remove('stage-highlight');
-                }, 1800);
-              }
-            } else {
-              btnConnect.disabled = true;
-              btnConnect.textContent = 'Connecting...';
-              try {
-                const impRes = await window.electronAPI.browserLoginImportProfile({ profileId: p.profileId });
-                if (impRes && impRes.success) {
-                  onLoginSuccess(impRes.account);
-                } else {
-                  showBrowserLoginError(impRes.error || 'Failed to import session from profile');
-                  btnConnect.disabled = false;
-                  btnConnect.textContent = 'Connect';
-                }
-              } catch (e) {
-                showBrowserLoginError(e.message);
-                btnConnect.disabled = false;
-                btnConnect.textContent = 'Connect';
-              }
-            }
-          });
-          card.appendChild(btnConnect);
-          browserProfilesList.appendChild(card);
-        }
-      } else {
-        browserProfilesList.innerHTML = '<div class="browser-profiles-empty">No Gecko profiles (Firefox/Zen) found. Switch to the <strong>Extension Pairing</strong> tab for Chrome, Edge, and Brave.</div>';
-      }
-    }
-  } catch (e) {
-    const safeErr = String((e && e.message) || e || 'Unknown error')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-    browserProfilesList.innerHTML = `<div class="browser-login-error-box">Discovery error: ${safeErr}</div>`;
-  }
-}
-
-function startPairingTimer(expiresAt) {
-  stopPairingCountdown();
-  activePairingExpiresAt = typeof expiresAt === 'number' && expiresAt > Date.now() ? expiresAt : (Date.now() + 120000);
-  const update = () => {
-    const now = Date.now();
-    const remainingSeconds = Math.max(0, Math.ceil((activePairingExpiresAt - now) / 1000));
-    if (pairingCountdownVal) {
-      pairingCountdownVal.textContent = remainingSeconds;
-    }
-    if (remainingSeconds <= 0) {
-      stopPairingCountdown();
-      if (extensionPairingBadge) {
-        extensionPairingBadge.textContent = 'Expired';
-        extensionPairingBadge.className = 'pairing-badge expired';
-      }
-      if (btnStartExtensionPairing) {
-        btnStartExtensionPairing.classList.remove('hidden');
-        updateStartPairingState();
-      }
-      if (btnCancelExtensionPairing) {
-        btnCancelExtensionPairing.classList.add('hidden');
-      }
-      showBrowserLoginError('Pairing session expired after 120s. Please start pairing again.');
-      if (window.electronAPI && window.electronAPI.browserLoginCancelPairing) {
-        window.electronAPI.browserLoginCancelPairing().catch(() => {});
-      }
-    }
-  };
-  update();
-  pairingCountdownInterval = setInterval(update, 1000);
-}
-
-async function startExtensionPairingFlow() {
-  // Re-validate all four prerequisites at every entry point
-  const isStage2Confirmed = !!(chkExtExtracted && chkExtExtracted.checked && chkExtLoaded && chkExtLoaded.checked && chkExtPinned && chkExtPinned.checked);
-  const isStage3Ready = !!(chkYtmSignedin && chkYtmSignedin.checked);
-  if (!isStage2Confirmed || !isStage3Ready) {
-    switchBrowserLoginTab('extension');
-    const missingMsg = !isStage2Confirmed
-      ? 'Please extract, load, and pin Eclipse Connect, then check all confirmations in Stage 2.'
-      : 'Please sign into YouTube Music in your browser profile and check the confirmation in Stage 3.';
-    showBrowserLoginError(missingMsg);
-    if (typeof showToast === 'function') {
-      showToast(missingMsg, 'warning');
-    }
-    updateStartPairingState();
-    return;
-  }
-
-  resetPairingUI();
-  if (btnStartExtensionPairing) {
-    btnStartExtensionPairing.disabled = true;
-    btnStartExtensionPairing.classList.add('hidden');
-  }
-  if (btnCancelExtensionPairing) btnCancelExtensionPairing.classList.remove('hidden');
-
-  try {
-    if (window.electronAPI && window.electronAPI.browserLoginStartPairing) {
-      const res = await window.electronAPI.browserLoginStartPairing();
-      if (res && res.success) {
-        // Show Listening badge only after server starts successfully
-        if (extensionPairingBadge) {
-          extensionPairingBadge.textContent = 'Listening...';
-          extensionPairingBadge.className = 'pairing-badge listening';
-        }
-        if (pairingPortVal) pairingPortVal.textContent = res.port;
-        if (pairingNonceVal) {
-          pairingNonceVal.textContent = res.nonce;
-          pairingNonceVal.title = res.nonce;
-        }
-        if (extensionPairingInfo) extensionPairingInfo.classList.remove('hidden');
-        startPairingTimer(res.expiresAt);
-      } else {
-        showBrowserLoginError(res.error || 'Could not start pairing server');
-        resetPairingUI();
-      }
-    }
-  } catch (e) {
-    showBrowserLoginError(e.message);
-    resetPairingUI();
-  }
-}
-
-function showBrowserLoginError(msg, details = null) {
-  if (!browserLoginError) return;
-  browserLoginError.innerHTML = '';
-
-  const msgEl = document.createElement('div');
-  msgEl.className = 'browser-login-error-msg';
-  msgEl.textContent = msg;
-  browserLoginError.appendChild(msgEl);
-
-  if (details && typeof details === 'object') {
-    const diagEl = document.createElement('div');
-    diagEl.className = 'browser-login-error-diagnostics';
-    diagEl.style.marginTop = '8px';
-    diagEl.style.padding = '8px';
-    diagEl.style.background = 'rgba(0, 0, 0, 0.4)';
-    diagEl.style.borderRadius = '6px';
-    diagEl.style.fontSize = '11px';
-    diagEl.style.fontFamily = 'monospace';
-    diagEl.style.wordBreak = 'break-all';
-
-    const summaryParts = [];
-    if (details.upstreamStatus) summaryParts.push('Status: ' + details.upstreamStatus);
-    if (details.upstreamDiagnostic) {
-      if (details.upstreamDiagnostic.code) summaryParts.push('Code: ' + details.upstreamDiagnostic.code);
-      if (details.upstreamDiagnostic.status) summaryParts.push('StatusText: ' + details.upstreamDiagnostic.status);
-      if (details.upstreamDiagnostic.reason) summaryParts.push('Reason: ' + details.upstreamDiagnostic.reason);
-      if (Array.isArray(details.upstreamDiagnostic.reasons) && details.upstreamDiagnostic.reasons.length > 0) {
-        const r0 = details.upstreamDiagnostic.reasons[0];
-        summaryParts.push('Reason: ' + (r0.reason || 'unknown') + (r0.location ? ' (' + r0.location + ')' : ''));
-      }
-      if (details.upstreamDiagnostic.message) summaryParts.push('Msg: ' + details.upstreamDiagnostic.message);
-    }
-    if (details.requestFingerprint) {
-      const fp = details.requestFingerprint;
-      summaryParts.push('Cred: ' + (fp.selectedCredentialName || 'NONE') + '@' + (fp.selectedCredentialDomain || 'UNKNOWN') + ' (' + (fp.selectedCredentialScope || 'unknown') + ')');
-      summaryParts.push('ExactInCookie: ' + Boolean(fp.isCredentialInCookieHeader));
-      summaryParts.push('YtSapisidPresent: ' + Boolean(fp.hasYouTubeSapisidInCookieHeader));
-      summaryParts.push('ClientVer: ' + (fp.clientVersion || 'unknown'));
-      summaryParts.push('OutgoingCookies: [' + (fp.outgoingCookieNames || []).join(', ') + ']');
-    }
-    if (details.diagnosticReadError) summaryParts.push('DiagReadErr: ' + details.diagnosticReadError);
-    diagEl.textContent = summaryParts.join(' | ') || JSON.stringify(details);
-    browserLoginError.appendChild(diagEl);
-  }
-
-  browserLoginError.classList.remove('hidden');
-}
-
-
-let activeYtmAccountId = 'default';
 
 const globalPreloadManager = (window.EclipsePreloadManager && typeof window.EclipsePreloadManager === 'function')
   ? new window.EclipsePreloadManager({
@@ -2462,384 +1915,19 @@ async function _autoSyncYtmLibraryOnLoginImpl(account, opts) {
   }
 }
 
-function onLoginSuccess(account) {
-  stopPairingCountdown();
-  googleConnected = true;
-  updateGoogleAuthUI();
-  if (googleLoginStatus) {
-    googleLoginStatus.textContent = account && account.name ? `Connected: ${account.name}` : 'Connected';
-  }
-  if (settingsYtmAccountStatus) {
-    settingsYtmAccountStatus.textContent = account && account.name ? `Connected: ${account.name}` : 'Connected';
-    settingsYtmAccountStatus.style.color = '#4caf50';
-  }
-  if (typeof showToast === 'function') {
-    showToast(account && account.name ? `Đã kết nối YouTube Music: ${account.name}` : 'Đã kết nối YouTube Music', 'success');
-  }
-  closeBrowserLoginModal();
-  // Fetch user library metadata without auto-confirming or clicking import
-  autoSyncYtmLibraryOnLogin(account);
-  if (state.serverPort) {
-    fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/library`).catch(() => {});
-  }
-}
-
-// Expose pairing controller for automated test verification
-if (typeof window !== 'undefined') {
-  window.__eclipsePairingController = {
-    updateStartPairingState,
-    startPairingTimer,
-    stopPairingCountdown,
-    resetPairingUI
-  };
-}
-
-if (btnCloseBrowserLogin) btnCloseBrowserLogin.addEventListener('click', closeBrowserLoginModal);
-if (browserLoginDialog) {
-  browserLoginDialog.addEventListener('click', (e) => {
-    if (e.target === browserLoginDialog) closeBrowserLoginModal();
-  });
-}
-if (btnRefreshBrowserProfiles) btnRefreshBrowserProfiles.addEventListener('click', refreshBrowserProfilesUI);
-if (btnStartExtensionPairing) btnStartExtensionPairing.addEventListener('click', startExtensionPairingFlow);
-if (btnCancelExtensionPairing) btnCancelExtensionPairing.addEventListener('click', () => {
-  stopPairingCountdown();
-  if (window.electronAPI && window.electronAPI.browserLoginCancelPairing) {
-    window.electronAPI.browserLoginCancelPairing().catch(() => {});
-  }
-  resetPairingUI();
-});
-
-if (btnCopyPairingPort && pairingPortVal) {
-  btnCopyPairingPort.addEventListener('click', () => {
-    const port = pairingPortVal.textContent;
-    if (port && port !== '--') {
-      navigator.clipboard.writeText(port).then(() => {
-        btnCopyPairingPort.textContent = 'Copied!';
-        if (typeof showToast === 'function') showToast('Pairing Port copied to clipboard', 'success');
-        setTimeout(() => { btnCopyPairingPort.textContent = 'Copy Port'; }, 2000);
-      }).catch(() => {});
-    }
-  });
-}
-
-if (btnCopyPairingNonce && pairingNonceVal) {
-  btnCopyPairingNonce.addEventListener('click', () => {
-    const nonce = pairingNonceVal.textContent;
-    if (nonce && nonce !== '--') {
-      navigator.clipboard.writeText(nonce).then(() => {
-        btnCopyPairingNonce.textContent = 'Copied!';
-        if (typeof showToast === 'function') showToast('Pairing Nonce copied to clipboard', 'success');
-        setTimeout(() => { btnCopyPairingNonce.textContent = 'Copy Nonce'; }, 2000);
-      }).catch(() => {});
-    }
-  });
-}
-
-if (btnCopyAllDetails && pairingPortVal && pairingNonceVal) {
-  btnCopyAllDetails.addEventListener('click', () => {
-    const port = pairingPortVal.textContent;
-    const nonce = pairingNonceVal.textContent;
-    if (port && port !== '--' && nonce && nonce !== '--') {
-      const text = `Port: ${port}\nNonce: ${nonce}`;
-      navigator.clipboard.writeText(text).then(() => {
-        btnCopyAllDetails.textContent = 'All Details Copied!';
-        if (typeof showToast === 'function') showToast('Pairing Port & Nonce copied to clipboard', 'success');
-        setTimeout(() => { btnCopyAllDetails.textContent = 'Copy All Details'; }, 2000);
-      }).catch(() => {});
-    }
-  });
-}
-
-if (window.electronAPI && window.electronAPI.onBrowserLoginPairingResult) {
-  window.electronAPI.onBrowserLoginPairingResult((result) => {
-    if (result && result.success) {
-      onLoginSuccess(result.account);
-    } else if (result && result.details && Array.isArray(result.details.candidates) && result.details.candidates.length > 1) {
-      showCandidateSelectionModal(result.details.candidates, result.details.pendingToken);
-    } else {
-      showBrowserLoginError(result.error || result.reason || 'Pairing was rejected or timed out', result.details || null);
-      resetPairingUI();
-    }
-  });
-
-function showCandidateSelectionModal(candidates, pendingToken) {
-  if (!browserLoginError) return;
-  browserLoginError.innerHTML = '';
-
-  const titleEl = document.createElement('div');
-  titleEl.className = 'browser-login-candidate-title';
-  titleEl.style.fontWeight = 'bold';
-  titleEl.style.marginBottom = '8px';
-  titleEl.textContent = 'Phát hiện nhiều tài khoản. Vui lòng chọn tài khoản muốn kết nối:';
-  browserLoginError.appendChild(titleEl);
-
-  const listEl = document.createElement('div');
-  listEl.className = 'browser-login-candidate-list';
-  listEl.style.display = 'flex';
-  listEl.style.flexDirection = 'column';
-  listEl.style.gap = '6px';
-
-  for (const c of candidates) {
-    const itemBtn = document.createElement('button');
-    itemBtn.type = 'button';
-    itemBtn.className = 'btn-candidate-select';
-    itemBtn.style.display = 'flex';
-    itemBtn.style.alignItems = 'center';
-    itemBtn.style.gap = '8px';
-    itemBtn.style.padding = '8px 12px';
-    itemBtn.style.background = 'rgba(255, 255, 255, 0.08)';
-    itemBtn.style.border = '1px solid rgba(255, 255, 255, 0.15)';
-    itemBtn.style.borderRadius = '8px';
-    itemBtn.style.color = '#fff';
-    itemBtn.style.cursor = 'pointer';
-    itemBtn.style.textAlign = 'left';
-
-    if (c.avatarUrl) {
-      const img = document.createElement('img');
-      img.src = c.avatarUrl;
-      img.style.width = '24px';
-      img.style.height = '24px';
-      img.style.borderRadius = '50%';
-      itemBtn.appendChild(img);
-    }
-
-    const infoSpan = document.createElement('span');
-    infoSpan.textContent = (c.name || 'User') + (c.handle ? ' (' + c.handle + ')' : '') + (c.pageId ? ' [Channel]' : ' [Google Account]');
-    itemBtn.appendChild(infoSpan);
-
-    itemBtn.addEventListener('click', async () => {
-      itemBtn.disabled = true;
-      itemBtn.style.opacity = '0.5';
-
-      // Secure confirmation via single-use pending selection session
-      if (pendingToken && window.electronAPI && typeof window.electronAPI.browserLoginConfirmCandidate === 'function') {
-        try {
-          const confirmRes = await window.electronAPI.browserLoginConfirmCandidate(pendingToken, c.index);
-          if (confirmRes && confirmRes.success && confirmRes.account) {
-            onLoginSuccess(confirmRes.account);
-            return;
-          } else {
-            showBrowserLoginError(confirmRes?.error || 'Lựa chọn tài khoản thất bại', null);
-            return;
-          }
-        } catch (err) {
-          showBrowserLoginError(err.message || 'Lỗi kết nối xác nhận tài khoản', null);
-          return;
-        }
-      }
-
-      // Direct backend call fallback if electronAPI helper unavailable
-      if (pendingToken && state.serverPort) {
-        try {
-          const resp = await fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/confirm-candidate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pendingToken, candidateIndex: c.index })
-          });
-          const data = await resp.json();
-          if (data && data.success && data.account) {
-            onLoginSuccess(data.account);
-            return;
-          } else {
-            showBrowserLoginError(data?.error || 'Lựa chọn tài khoản thất bại', null);
-            return;
-          }
-        } catch (err) {
-          showBrowserLoginError(err.message || 'Lỗi kết nối xác nhận tài khoản', null);
-          return;
-        }
-      }
-
-      showBrowserLoginError('Không tìm thấy phiên lựa chọn tài khoản hợp lệ. Vui lòng thử lại.', null);
-    });
-
-    listEl.appendChild(itemBtn);
-  }
-
-  browserLoginError.appendChild(listEl);
-  browserLoginError.classList.remove('hidden');
-}
-}
-
 if (btnGoogleLogin) {
   btnGoogleLogin.addEventListener('click', () => {
-    openBrowserLoginModal();
+    if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
+      window.IntegrationCenter.open('youtube');
+    }
   });
 }
 
-if (btnSettingsConnectYtm) {
+if (btnSettingsConnectYtm && btnSettingsConnectYtm.dataset.icBound !== '1') {
+  btnSettingsConnectYtm.dataset.icBound = '1';
   btnSettingsConnectYtm.addEventListener('click', () => {
     if (window.IntegrationCenter && typeof window.IntegrationCenter.open === 'function') {
       window.IntegrationCenter.open('youtube');
-      return;
-    }
-    openBrowserLoginModal('inapp');
-  });
-}
-
-const btnInappYtmSignin = document.getElementById('btn-inapp-ytm-signin');
-const btnInappYtmBrowserFallback = document.getElementById('btn-inapp-ytm-browser-fallback');
-const btnInappYtmLogout = document.getElementById('btn-inapp-ytm-logout');
-const modalYtmCookieInput = document.getElementById('modal-ytm-cookie-input');
-const btnModalYtmCookieApply = document.getElementById('btn-modal-ytm-cookie-apply');
-const modalYtmCookieMsg = document.getElementById('modal-ytm-cookie-msg');
-
-if (btnInappYtmSignin) {
-  btnInappYtmSignin.addEventListener('click', async () => {
-    if (!window.electronAPI || typeof window.electronAPI.googleLogin !== 'function') {
-      showBrowserLoginError('In-app sign-in is unavailable in this environment.');
-      return;
-    }
-    btnInappYtmSignin.disabled = true;
-    const prevText = btnInappYtmSignin.textContent;
-    btnInappYtmSignin.textContent = 'Signing in...';
-    try {
-      const res = await window.electronAPI.googleLogin();
-      if (res && res.success) {
-        onLoginSuccess(res.user || res.account || null);
-      } else if (res && res.needsAccountSelection && res.pendingToken && Array.isArray(res.candidates)) {
-        showCandidateSelectionModal(res.candidates, res.pendingToken);
-      } else if (res && res.cancelled) {
-        if (typeof showToast === 'function') showToast('Google sign-in cancelled', 'info');
-      } else if (res) {
-        showBrowserLoginError((res && res.error) || 'Google sign-in did not complete.');
-      }
-    } catch (err) {
-      showBrowserLoginError((err && err.message) || 'Google sign-in failed.');
-    } finally {
-      btnInappYtmSignin.disabled = false;
-      btnInappYtmSignin.textContent = prevText;
-      updateGoogleAuthUI();
-    }
-  });
-}
-
-if (btnInappYtmBrowserFallback) {
-  btnInappYtmBrowserFallback.addEventListener('click', () => {
-    const url = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com';
-    if (window.electronAPI && typeof window.electronAPI.openExternal === 'function') {
-      window.electronAPI.openExternal(url);
-    } else {
-      window.open(url, '_blank');
-    }
-    if (typeof showToast === 'function') showToast('Opened Google sign-in in your browser.', 'info');
-  });
-}
-
-if (btnInappYtmLogout) {
-  btnInappYtmLogout.addEventListener('click', async () => {
-    if (!window.electronAPI || typeof window.electronAPI.googleLogout !== 'function') return;
-    btnInappYtmLogout.disabled = true;
-    try {
-      await window.electronAPI.googleLogout();
-      googleConnected = false;
-      updateGoogleAuthUI();
-      if (typeof showToast === 'function') showToast('Disconnected YouTube Music account.', 'info');
-    } catch (_) {} finally {
-      btnInappYtmLogout.disabled = false;
-    }
-  });
-}
-
-if (btnModalYtmCookieApply && modalYtmCookieInput) {
-  btnModalYtmCookieApply.addEventListener('click', async () => {
-    const val = (modalYtmCookieInput.value || '').trim();
-    if (!val) {
-      if (modalYtmCookieMsg) {
-        modalYtmCookieMsg.textContent = 'Please paste a cookie header first.';
-        modalYtmCookieMsg.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-      }
-      return;
-    }
-    if (modalYtmCookieMsg) {
-      modalYtmCookieMsg.textContent = 'Verifying cookie...';
-      modalYtmCookieMsg.style.color = 'var(--md-sys-color-outline)';
-    }
-    btnModalYtmCookieApply.disabled = true;
-    try {
-      if (window.electronAPI && typeof window.electronAPI.googleImportCookieText === 'function') {
-        const res = await window.electronAPI.googleImportCookieText(val);
-        if (res && res.success && res.loggedIn) {
-          modalYtmCookieInput.value = '';
-          if (modalYtmCookieMsg) {
-            modalYtmCookieMsg.textContent = 'Connected!';
-            modalYtmCookieMsg.style.color = '#4caf50';
-          }
-          onLoginSuccess(res.user || res.account || null);
-        } else {
-          if (modalYtmCookieMsg) {
-            modalYtmCookieMsg.textContent = (res && res.error) || 'Invalid cookie (missing SAPISID).';
-            modalYtmCookieMsg.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-          }
-        }
-      }
-    } catch (err) {
-      if (modalYtmCookieMsg) {
-        modalYtmCookieMsg.textContent = (err && err.message) || 'Failed to apply cookie.';
-        modalYtmCookieMsg.style.color = 'var(--md-sys-color-error, #ba1a1a)';
-      }
-    } finally {
-      btnModalYtmCookieApply.disabled = false;
-    }
-  });
-}
-
-const btnGoogleCookieToggle = document.getElementById("btn-google-cookie-toggle");
-const googleCookieBox = document.getElementById("google-cookie-box");
-const googleCookieInput = document.getElementById("google-cookie-input");
-const btnGoogleCookieApply = document.getElementById("btn-google-cookie-apply");
-const googleCookieMsg = document.getElementById("google-cookie-msg");
-
-if (btnGoogleCookieToggle && googleCookieBox) {
-  btnGoogleCookieToggle.addEventListener("click", () => {
-    googleCookieBox.classList.toggle("hidden");
-    if (!googleCookieBox.classList.contains("hidden") && googleCookieInput) {
-      googleCookieInput.focus();
-    }
-  });
-}
-
-if (btnGoogleCookieApply && googleCookieInput) {
-  btnGoogleCookieApply.addEventListener("click", async () => {
-    const val = (googleCookieInput.value || "").trim();
-    if (!val) {
-      if (googleCookieMsg) { googleCookieMsg.textContent = "Vui lòng dán cookie"; googleCookieMsg.style.color = "var(--md-sys-color-error, #ba1a1a)"; }
-      return;
-    }
-    if (googleCookieMsg) { googleCookieMsg.textContent = "Đang kiểm tra..."; googleCookieMsg.style.color = "var(--md-sys-color-outline)"; }
-    btnGoogleCookieApply.disabled = true;
-    try {
-      if (window.electronAPI && window.electronAPI.googleImportCookieText) {
-        const res = await window.electronAPI.googleImportCookieText(val);
-        if (res && res.success && res.loggedIn) {
-          googleConnected = true;
-          if (googleCookieMsg) { googleCookieMsg.textContent = "Đã kết nối thành công!"; googleCookieMsg.style.color = "var(--md-sys-color-primary, #6750A4)"; }
-          if (googleCookieBox) googleCookieBox.classList.add("hidden");
-          googleCookieInput.value = "";
-        } else {
-          if (googleCookieMsg) { googleCookieMsg.textContent = (res && res.error) || "Cookie không hợp lệ (thiếu SAPISID)"; googleCookieMsg.style.color = "var(--md-sys-color-error, #ba1a1a)"; }
-        }
-      }
-    } catch (err) {
-      if (googleCookieMsg) { googleCookieMsg.textContent = err.message || "Lỗi xử lý cookie"; googleCookieMsg.style.color = "var(--md-sys-color-error, #ba1a1a)"; }
-    } finally {
-      btnGoogleCookieApply.disabled = false;
-      updateGoogleAuthUI();
-    if (googleConnected && state.serverPort) {
-      try {
-        const accRes = await fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/accounts`);
-        const accData = await accRes.json();
-        const active = accData && accData.activeAccount;
-        if (active && active.name && googleLoginStatus) {
-          googleLoginStatus.textContent = `Connected: ${active.name}`;
-        }
-        if (typeof showToast === 'function') {
-          showToast(active && active.name ? `Đã kết nối YouTube Music: ${active.name}` : 'Đã kết nối YouTube Music', 'success');
-        }
-        fetch(`http://127.0.0.1:${state.serverPort}/api/ytm/library`).catch(() => {});
-      } catch (_) {}
-    }
     }
   });
 }
