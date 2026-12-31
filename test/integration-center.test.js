@@ -601,7 +601,7 @@ test('Renderer integration-center.js: 9 states, statusFetchSeq stale snapshot gu
   ic.destroy();
 });
 
-test('Renderer integration-center.js: YTM companion ytmPhase + MASTER_KEY_RECOVERY_REQUIRED copy, extension folder action, Spotify/SC unchanged', async () => {
+test('Renderer integration-center.js: YTM Google Desktop OAuth phases, zero extension UI, OAUTH_CLIENT_SECRET_REQUIRED, YOUTUBE_SIGNUP_REQUIRED, MASTER_KEY_RECOVERY_REQUIRED, capabilities note XSS safety, Spotify/SC unchanged', async () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'index.html'), 'utf8');
   const icSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'modules', 'integration-center.js'), 'utf8');
 
@@ -610,9 +610,37 @@ test('Renderer integration-center.js: YTM companion ytmPhase + MASTER_KEY_RECOVE
   assert.ok(icSrc.includes("verifyingMessage: 'Verifying your Spotify session...'"));
   assert.ok(icSrc.includes("waitingMessage: 'Finish signing in to SoundCloud in the popup window.'"));
   assert.ok(icSrc.includes("verifyingMessage: 'Verifying your SoundCloud session...'"));
-  assert.ok(icSrc.includes("waitingMessage: 'Complete Google sign-in in your browser, then click Eclipse Connect to finish.'"));
+  assert.ok(icSrc.includes("waitingMessage: 'Complete Google authorization in your default browser to connect YouTube Music.'"));
 
-  function createHarness(withExtensionFolderApi) {
+  // Confirm zero extension requirement / PR #4 handoff artifacts anywhere in integration-center.js or #ic-pane-youtube
+  const ytmPaneStart = html.indexOf('id="ic-pane-youtube"');
+  const ytmPaneEnd = html.indexOf('id="ic-pane-spotify"');
+  assert.ok(ytmPaneStart !== -1 && ytmPaneEnd > ytmPaneStart);
+  const ytmPaneHtml = html.slice(ytmPaneStart, ytmPaneEnd);
+  const forbiddenPatterns = [
+    /eclipse\s+connect/i,
+    /extension/i,
+    /browser\s+bridge/i,
+    /waiting_google_signin/i,
+    /waiting_bridge/i,
+    /bridge_missing/i,
+    /renderYoutubeBridgeAction/,
+    /ic-ytm-bridge-actions/,
+    /ic-ytm-open-extension-folder/,
+    /integrationOpenExtensionFolder/,
+    /isYtmBridgeMissing/,
+    /dlpjpcmoblibaemmceehdaffmkkfkjne/i,
+    /client\s+id/i,
+    /cookie\s+paste/i,
+    /browser\s+profile/i
+  ];
+  for (const pat of forbiddenPatterns) {
+    assert.equal(pat.test(icSrc), false, `integration-center.js must not match forbidden pattern ${pat}`);
+    assert.equal(pat.test(ytmPaneHtml), false, `#ic-pane-youtube must not match forbidden pattern ${pat}`);
+  }
+  assert.equal(/\.innerHTML\b/.test(icSrc), false, 'integration-center.js must never assign innerHTML');
+
+  function createHarness() {
     class HTMLElement {}
     const els = new Map();
     function makeEl(id) {
@@ -620,14 +648,13 @@ test('Renderer integration-center.js: YTM companion ytmPhase + MASTER_KEY_RECOVE
       const listeners = new Map();
       const attrs = new Map();
       const children = [];
+      let rawText = '';
       const el = Object.assign(new HTMLElement(), {
         id,
         className: '',
         value: '',
         checked: false,
         disabled: false,
-        textContent: '',
-        innerHTML: '',
         style: {},
         dataset: {},
         offsetParent: {},
@@ -684,6 +711,16 @@ test('Renderer integration-center.js: YTM companion ytmPhase + MASTER_KEY_RECOVE
           }
         }
       });
+      Object.defineProperty(el, 'textContent', {
+        get() {
+          if (children.length > 0) return children.map((c) => c.textContent).join('');
+          return rawText;
+        },
+        set(val) {
+          rawText = val == null ? '' : String(val);
+          children.length = 0;
+        }
+      });
       Object.defineProperty(el, 'nextSibling', {
         get() {
           if (!el.parentNode) return null;
@@ -713,21 +750,21 @@ test('Renderer integration-center.js: YTM companion ytmPhase + MASTER_KEY_RECOVE
     };
 
     let stateListener = null;
-    let openFolderCalls = 0;
+    let connectResolve = null;
+    const cancelCalls = [];
     const electronAPI = {
       integrationGetAllStatuses: async () => ({
         youtube: { state: 'NOT_CONNECTED', connected: false },
         spotify: { state: 'NOT_CONNECTED', connected: false },
         soundcloud: { state: 'NOT_CONNECTED', connected: false }
       }),
+      integrationConnect: () => new Promise((res) => { connectResolve = res; }),
+      integrationCancel: async (arg) => {
+        cancelCalls.push(arg);
+        return { cancelled: true };
+      },
       onIntegrationState: (cb) => { stateListener = cb; return () => {}; }
     };
-    if (withExtensionFolderApi) {
-      electronAPI.integrationOpenExtensionFolder = async () => {
-        openFolderCalls += 1;
-        return { ok: true };
-      };
-    }
 
     const win = {
       HTMLElement,
@@ -759,55 +796,103 @@ test('Renderer integration-center.js: YTM companion ytmPhase + MASTER_KEY_RECOVE
     return {
       ic: win.IntegrationCenter,
       els,
-      getStateListener: () => stateListener,
-      getOpenFolderCalls: () => openFolderCalls
+      cancelCalls,
+      resolveConnect: (val) => { if (connectResolve) connectResolve(val); },
+      getStateListener: () => stateListener
     };
   }
 
-  // With integrationOpenExtensionFolder available
-  const h = createHarness(true);
+  const h = createHarness();
   await new Promise((r) => setImmediate(r));
   const emit = h.getStateListener();
   const ytmMsgEl = h.els.get('ic-ytm-message');
   const ytmBadgeEl = h.els.get('ic-ytm-state-badge');
   const ytmSettingsStatusEl = h.els.get('settings-ytm-account-status');
 
-  // WAITING_FOR_USER without ytmPhase uses updated default system browser waitingMessage
+  // WAITING_FOR_USER without ytmPhase uses updated default browser OAuth waitingMessage
   emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER' });
-  assert.equal(ytmMsgEl.textContent, 'Complete Google sign-in in your browser, then click Eclipse Connect to finish.');
+  assert.equal(ytmMsgEl.textContent, 'Complete Google authorization in your default browser to connect YouTube Music.');
 
-  // All 5 ytmPhase friendly statuses
-  emit({ provider: 'youtube', operationId: 'yt-1', state: 'OPENING', ytmPhase: 'opening_browser' });
-  assert.equal(ytmMsgEl.textContent, 'Opening browser...');
+  // All 6 Section 6 YTM OAuth phase messages
+  const expectedPhases = [
+    ['OPENING', 'opening_browser', 'Opening browser...'],
+    ['WAITING_FOR_USER', 'waiting_for_authorization', 'Waiting for Google authorization...'],
+    ['VERIFYING', 'callback_received', 'Authorization received...'],
+    ['VERIFYING', 'exchanging_token', 'Exchanging authorization token...'],
+    ['VERIFYING', 'verifying_account', 'Verifying Google / YouTube account...'],
+    ['VERIFYING', 'persisting', 'Saving encrypted session...']
+  ];
+  for (const [state, ytmPhase, expectedText] of expectedPhases) {
+    emit({ provider: 'youtube', operationId: 'yt-1', state, ytmPhase });
+    assert.equal(ytmMsgEl.textContent, expectedText, `Unexpected message for ytmPhase=${ytmPhase}`);
+    assert.equal(h.ic.getState('youtube').ytmPhase, ytmPhase);
+  }
 
-  emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER', ytmPhase: 'waiting_google_signin' });
-  assert.equal(ytmMsgEl.textContent, 'Waiting for Google sign-in...');
-
-  emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER', ytmPhase: 'waiting_bridge' });
-  assert.equal(ytmMsgEl.textContent, 'Waiting for Eclipse Connect...');
-
-  emit({ provider: 'youtube', operationId: 'yt-1', state: 'VERIFYING', ytmPhase: 'verifying' });
-  assert.equal(ytmMsgEl.textContent, 'Verifying YouTube Music session...');
-
+  // Legacy/unknown ytmPhase values (including removed bridge_missing) are rejected by the allowlist
   emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER', ytmPhase: 'bridge_missing' });
-  assert.ok(ytmMsgEl.textContent.includes('Browser bridge not available'));
-  assert.ok(ytmMsgEl.textContent.toLowerCase().includes('eclipse connect'));
-  assert.equal(ytmBadgeEl.textContent, 'Bridge unavailable');
-  assert.equal(ytmSettingsStatusEl.textContent, 'Browser bridge not available');
+  assert.equal(ytmMsgEl.textContent, 'Complete Google authorization in your default browser to connect YouTube Music.');
+  assert.equal(h.ic.getState('youtube').ytmPhase, '');
+  assert.equal(h.els.get('ic-ytm-bridge-actions'), undefined);
+  assert.equal(h.els.get('ic-ytm-open-extension-folder'), undefined);
 
-  // Open extension folder button is visible and calls API
-  const wrap = h.els.get('ic-ytm-bridge-actions');
-  assert.ok(wrap, 'Expected #ic-ytm-bridge-actions container to be created');
-  assert.equal(wrap.classList.contains('hidden'), false);
-  const btnOpenExt = h.els.get('ic-ytm-open-extension-folder');
-  assert.ok(btnOpenExt, 'Expected Open extension folder button');
-  assert.equal(btnOpenExt.textContent, 'Open extension folder');
-  await btnOpenExt.dispatch('click');
-  assert.equal(h.getOpenFolderCalls(), 1);
+  emit({ provider: 'youtube', operationId: 'yt-1', state: 'WAITING_FOR_USER', ytmPhase: '<img src=x onerror=alert(1)>' });
+  assert.equal(ytmMsgEl.textContent, 'Complete Google authorization in your default browser to connect YouTube Music.');
+  assert.equal(h.ic.getState('youtube').ytmPhase, '');
 
-  // Moving to CONNECTED hides the button and clears ytmPhase
-  emit({ provider: 'youtube', operationId: 'yt-1', state: 'CONNECTED', connected: true, account: { id: 'yt1', displayName: 'YT User' } });
-  assert.equal(wrap.classList.contains('hidden'), true);
+  // Capability/limitation note renders when authMode === 'google_oauth_desktop'
+  emit({
+    provider: 'youtube',
+    operationId: 'yt-1',
+    state: 'CONNECTED',
+    connected: true,
+    authMode: 'google_oauth_desktop',
+    account: { id: 'yt1', displayName: 'YT User' }
+  });
+  const capNote = h.els.get('ic-ytm-capabilities-note');
+  assert.ok(capNote, 'Expected #ic-ytm-capabilities-note to be created');
+  assert.equal(capNote.classList.contains('hidden'), false);
+  assert.match(capNote.textContent, /Account identity/i);
+  assert.match(capNote.textContent, /1,000/);
+  assert.match(capNote.textContent, /Playlists/i);
+  assert.match(capNote.textContent, /Saved albums/i);
+  assert.match(capNote.textContent, /InnerTube-only data/i);
+  assert.match(capNote.textContent, /Playback stream auth/i);
+  assert.match(capNote.textContent, /Brand Account switcher/i);
+  assert.equal(h.ic.getState('youtube').ytmPhase, '');
+
+  // XSS-safe rendering of limitations array via textContent (never innerHTML)
+  const xssPayload = '<img src=x onerror="alert(1)">';
+  emit({
+    provider: 'youtube',
+    state: 'NOT_CONNECTED',
+    connected: false,
+    limitations: ['Saved albums require session cookies', xssPayload]
+  });
+  assert.equal(capNote.classList.contains('hidden'), false);
+  assert.equal(capNote.innerHTML, undefined);
+  assert.ok(capNote.textContent.includes(xssPayload), 'XSS string must remain literal textContent');
+  assert.ok(capNote.children.every((c) => c.innerHTML === undefined));
+
+  // Clearing back to NOT_CONNECTED without authMode/limitations hides the note
+  emit({ provider: 'youtube', state: 'NOT_CONNECTED', connected: false });
+  assert.equal(capNote.classList.contains('hidden'), true);
+
+  // OAUTH_CLIENT_SECRET_REQUIRED renders calm setup-required message without Client ID form
+  emit({ provider: 'youtube', state: 'FAILED', errorCode: 'OAUTH_CLIENT_SECRET_REQUIRED', errorMessage: 'Generic token error' });
+  assert.ok(ytmMsgEl.textContent.includes('ECLIPSE_GOOGLE_CLIENT_SECRET'));
+  assert.match(ytmMsgEl.textContent, /confidential OAuth proxy/i);
+  assert.equal(ytmBadgeEl.textContent, 'Setup required');
+  assert.equal(ytmBadgeEl.dataset.tone, 'warning');
+  assert.equal(ytmSettingsStatusEl.textContent, 'Configuration required');
+  assert.equal(ytmMsgEl.dataset.tone, 'warning');
+
+  // YOUTUBE_SIGNUP_REQUIRED renders clean channel-required message
+  emit({ provider: 'youtube', state: 'FAILED', errorCode: 'YOUTUBE_SIGNUP_REQUIRED', errorMessage: '401 youtubeSignupRequired' });
+  assert.match(ytmMsgEl.textContent, /YouTube channel/i);
+  assert.equal(ytmBadgeEl.textContent, 'Channel required');
+  assert.equal(ytmBadgeEl.dataset.tone, 'warning');
+  assert.equal(ytmSettingsStatusEl.textContent, 'Channel required');
+  assert.equal(ytmMsgEl.dataset.tone, 'warning');
 
   // MASTER_KEY_RECOVERY_REQUIRED via status alone (without state:'FAILED') renders non-destructive copy and never says "Failed"
   emit({ provider: 'youtube', status: 'MASTER_KEY_RECOVERY_REQUIRED', code: 'MASTER_KEY_RECOVERY_REQUIRED', connected: false });
@@ -826,18 +911,45 @@ test('Renderer integration-center.js: YTM companion ytmPhase + MASTER_KEY_RECOVE
   assert.equal(ytmBadgeEl.textContent, 'Recovery required');
   assert.equal(ytmSettingsStatusEl.textContent, 'Recovery required');
 
-  // Spotify FAILED state remains unchanged
+  // Spotify and SoundCloud FAILED states remain unchanged
   emit({ provider: 'spotify', state: 'FAILED', errorCode: 'AUTH_FAILED', errorMessage: 'Spotify error' });
   assert.equal(h.els.get('ic-sp-state-badge').textContent, 'Failed');
   assert.equal(h.els.get('settings-spotify-account-status').textContent, 'Connection failed');
+  emit({ provider: 'soundcloud', state: 'FAILED', errorCode: 'AUTH_FAILED', errorMessage: 'SoundCloud error' });
+  assert.equal(h.els.get('ic-sc-state-badge').textContent, 'Failed');
+  assert.equal(h.els.get('settings-soundcloud-account-status').textContent, 'Connection failed');
 
-  h.ic.destroy();
-
-  // Without integrationOpenExtensionFolder API, bridge_missing still renders message but no button
-  const hNoApi = createHarness(false);
+  // Clicking #ic-ytm-cancel during an active YouTube OAuth flow transitions cleanly to CANCELLED and invokes IPC
+  const ytmConnectClick = h.els.get('ic-ytm-connect').dispatch('click');
   await new Promise((r) => setImmediate(r));
-  hNoApi.getStateListener()({ provider: 'youtube', operationId: 'yt-2', state: 'WAITING_FOR_USER', ytmPhase: 'bridge_missing' });
-  assert.ok(hNoApi.els.get('ic-ytm-message').textContent.includes('Browser bridge not available'));
-  assert.equal(hNoApi.els.get('ic-ytm-open-extension-folder'), undefined);
-  hNoApi.ic.destroy();
+  const ytmOpId = h.ic.getState('youtube').operationId;
+  assert.ok(ytmOpId, 'Expected active YouTube operationId');
+  emit({
+    provider: 'youtube',
+    operationId: ytmOpId,
+    state: 'WAITING_FOR_USER',
+    ytmPhase: 'waiting_for_authorization',
+    authMode: 'google_oauth_desktop',
+    limitations: ['Saved albums require session cookies']
+  });
+  assert.equal(h.ic.getState('youtube').state, 'WAITING_FOR_USER');
+  assert.equal(ytmMsgEl.textContent, 'Waiting for Google authorization...');
+  await h.els.get('ic-ytm-cancel').dispatch('click');
+  await new Promise((r) => setImmediate(r));
+  h.resolveConnect({ state: 'CONNECTED', connected: true, operationId: ytmOpId });
+  await ytmConnectClick;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.ic.getState('youtube').state, 'CANCELLED');
+  assert.equal(h.ic.getState('youtube').connected, false);
+  assert.equal(h.ic.getState('youtube').authMode, '');
+  assert.equal(h.ic.getState('youtube').limitations.length, 0);
+  assert.equal(ytmMsgEl.textContent, 'YouTube Music sign-in cancelled.');
+  assert.equal(h.els.get('ic-ytm-capabilities-note').classList.contains('hidden'), true);
+  assert.equal(h.cancelCalls.length, 1);
+  assert.equal(h.cancelCalls[0].provider, 'youtube');
+  assert.equal(h.cancelCalls[0].operationId, ytmOpId);
+
+  // destroy() removes dynamically inserted #ic-ytm-capabilities-note
+  h.ic.destroy();
+  assert.equal(h.els.get('ic-ytm-capabilities-note'), undefined);
 });

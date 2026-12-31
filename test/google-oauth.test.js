@@ -184,7 +184,15 @@ test('YtmAuthManager enforces valid account profile and safe persistence', async
       /Invalid cookie payload/
     );
 
-    // 4. Reject cookie that fails Innertube session or getInfo (dummy cookie)
+    // 4. Reject cookie that fails Account Switcher verification (offline mock — zero live network)
+    const origVerify = authManager.verifySessionWithAccountSwitcher;
+    authManager.verifySessionWithAccountSwitcher = async () => {
+      const err = new Error('Account Switcher rejected session with HTTP 401');
+      err.code = 'ACCOUNT_SWITCHER_HTTP_REJECTED';
+      err.upstreamStatus = 401;
+      err.status = 401;
+      throw err;
+    };
     await assert.rejects(
       async () => authManager.addAccountFromCookie('SAPISID=fake_value_1234; SID=fake_sid'),
       /(Failed to retrieve YouTube account profile|Could not establish YouTube Music session|Account Switcher rejected session with HTTP)/
@@ -193,14 +201,23 @@ test('YtmAuthManager enforces valid account profile and safe persistence', async
     // Verify storage remained untouched and uncorrupted
     assert.equal(authManager.getAccounts().length, 0);
 
-    // 5. Test persistence failure rollback in addAccountFromCookie
-    // Simulate saveAccounts failure
+    // 5. Test persistence failure rollback in addAccountFromCookie (offline mock)
+    authManager.verifySessionWithAccountSwitcher = async () => ({
+      id: 'channel_rollback_test',
+      name: 'Rollback Test',
+      handle: '@rollback',
+      avatarUrl: null,
+      authUser: 0,
+      pageId: null,
+      identityType: 'personal'
+    });
     authManager.saveAccounts = async () => false;
     authManager.accounts = [{ id: 'existing_account', name: 'Existing' }];
     await assert.rejects(
       async () => authManager.addAccountFromCookie('SAPISID=fake_fail; SID=fake_sid'),
       /(Failed to persist authenticated YouTube account to disk|Failed to retrieve YouTube account profile|Could not establish YouTube Music session|Account Switcher rejected session with HTTP)/
     );
+    authManager.verifySessionWithAccountSwitcher = origVerify;
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
   }

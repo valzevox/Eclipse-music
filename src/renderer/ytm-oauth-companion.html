@@ -1,9 +1,9 @@
-<!-- src/renderer/ytm-handoff-companion.html -->
+<!-- src/renderer/ytm-oauth-companion.html -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-/7gcML78eYX1tVomFnc5n4Sc/JTS3cidMCrBpYjf1UU='; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-rISYtDNi27L3UQeh1XQwYNw4X3ZdCOMtysLK2kVBDCs='; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Connect YouTube Music</title>
   <style>
@@ -117,7 +117,7 @@
 
     .body {
       flex: 1 1 auto;
-      padding: 24px 24px 20px 24px;
+      padding: 24px 24px 16px 24px;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -170,6 +170,19 @@
       max-width: 380px;
     }
 
+    .account-chip {
+      font-size: 12px;
+      color: var(--shell-success);
+      background: var(--shell-success-bg);
+      border: 1px solid rgba(126, 231, 135, 0.28);
+      border-radius: 999px;
+      padding: 4px 12px;
+      max-width: 380px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .diag {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 11px;
@@ -179,6 +192,32 @@
       border-radius: 10px;
       padding: 6px 10px;
       max-width: 400px;
+    }
+
+    .code-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      padding: 12px 20px;
+      border-radius: 16px;
+      background: rgba(208, 188, 255, 0.08);
+      border: 1px solid rgba(208, 188, 255, 0.28);
+      min-width: 240px;
+    }
+
+    .code-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: var(--shell-primary);
+      user-select: text;
+    }
+
+    .code-url {
+      font-size: 11.5px;
+      color: var(--shell-muted);
     }
 
     .actions {
@@ -194,7 +233,7 @@
     .btn {
       appearance: none;
       height: 36px;
-      padding: 0 14px;
+      padding: 0 16px;
       border-radius: 999px;
       border: 1px solid var(--shell-border);
       background: var(--shell-surface);
@@ -239,7 +278,7 @@
         </div>
         <div>
           <h1 class="title">YouTube Music</h1>
-          <p class="subtitle">System browser sign-in</p>
+          <p class="subtitle">YouTube TV Device Sign-In</p>
         </div>
       </div>
       <button id="btn-header-close" type="button" class="btn-icon" aria-label="Close sign-in window">
@@ -251,50 +290,81 @@
 
     <main class="body">
       <div id="companion-glyph" class="status-glyph is-busy" aria-hidden="true"></div>
-      <h2 id="companion-status" class="status-title" aria-live="polite">Opening browser...</h2>
-      <p id="companion-helper" class="status-helper">Launching your default browser for Google sign-in.</p>
+      <h2 id="companion-status" class="status-title" aria-live="polite">Requesting code...</h2>
+      <p id="companion-helper" class="status-helper">Requesting a YouTube TV device activation code.</p>
+      <div id="companion-code-box" class="code-box hidden" aria-live="polite">
+        <div id="companion-user-code" class="code-value"></div>
+        <div id="companion-verify-url" class="code-url"></div>
+      </div>
+      <div id="companion-account" class="account-chip hidden" aria-live="polite"></div>
       <div id="companion-diag" class="diag hidden" role="status"></div>
     </main>
 
     <footer class="actions">
-      <button id="btn-open-extension" type="button" class="btn hidden">Open Extension Folder</button>
+      <button id="btn-copy-code" type="button" class="btn hidden">Copy code</button>
+      <button id="btn-open-activate" type="button" class="btn btn-primary hidden">Open youtube.com/activate</button>
       <button id="btn-retry" type="button" class="btn btn-primary hidden">Retry</button>
       <button id="btn-cancel" type="button" class="btn">Cancel</button>
     </footer>
   </div>
   <script>(function () {
   'use strict';
-  var api = window.ytmHandoffCompanion;
+  var api = window.ytmOAuthCompanion;
   var statusEl = document.getElementById('companion-status');
   var helperEl = document.getElementById('companion-helper');
   var glyphEl = document.getElementById('companion-glyph');
+  var codeBoxEl = document.getElementById('companion-code-box');
+  var userCodeEl = document.getElementById('companion-user-code');
+  var verifyUrlEl = document.getElementById('companion-verify-url');
+  var accountEl = document.getElementById('companion-account');
   var diagEl = document.getElementById('companion-diag');
-  var btnOpenExt = document.getElementById('btn-open-extension');
+  var btnCopyCode = document.getElementById('btn-copy-code');
+  var btnOpenActivate = document.getElementById('btn-open-activate');
   var btnRetry = document.getElementById('btn-retry');
   var btnCancel = document.getElementById('btn-cancel');
   var btnHeaderClose = document.getElementById('btn-header-close');
   function applyState(state) {
     if (!state || typeof state !== 'object') return;
-    if (statusEl) statusEl.textContent = state.statusText || 'Opening browser...';
+    if (statusEl) statusEl.textContent = state.statusText || 'Requesting code...';
     if (helperEl) helperEl.textContent = state.errorMessage || state.helperText || '';
     if (glyphEl) {
       glyphEl.className = 'status-glyph' + (state.connected ? ' is-success' : (state.failed ? ' is-error' : (state.busy ? ' is-busy' : '')));
     }
-    if (diagEl) {
-      var d = state.diagnostics;
-      if (state.failed && d && d.diagnosticCategory) {
-        diagEl.textContent = 'Diagnostic: ' + d.diagnosticCategory + (d.os ? ' (' + d.os + ')' : '');
-        diagEl.classList.remove('hidden');
-      } else {
-        diagEl.textContent = '';
-        diagEl.classList.add('hidden');
+    var hasCode = Boolean(state.userCode && !state.connected && !state.failed && !state.cancelled);
+    if (codeBoxEl) codeBoxEl.classList.toggle('hidden', !hasCode);
+    if (userCodeEl) userCodeEl.textContent = hasCode ? state.userCode : '';
+    if (verifyUrlEl) verifyUrlEl.textContent = hasCode ? (state.verificationUrl || 'https://www.youtube.com/activate') : '';
+    if (btnCopyCode) btnCopyCode.classList.toggle('hidden', !hasCode);
+    if (btnOpenActivate) btnOpenActivate.classList.toggle('hidden', !hasCode);
+    if (accountEl) {
+      var label = '';
+      if (state.connected && state.account) {
+        label = state.account.displayName || state.account.handle || '';
+        if (state.account.displayName && state.account.handle && state.account.handle !== state.account.displayName) {
+          label += ' (' + state.account.handle + ')';
+        }
       }
+      accountEl.textContent = label;
+      accountEl.classList.toggle('hidden', !label);
     }
-    if (btnOpenExt) btnOpenExt.classList.toggle('hidden', !state.showExtensionHelp);
+    if (diagEl) {
+      var diagParts = [];
+      if (state.failed && state.diagnosticCategory) diagParts.push(state.diagnosticCategory);
+      if (state.failed && state.errorCode && state.errorCode !== state.diagnosticCategory) diagParts.push(state.errorCode);
+      diagEl.textContent = diagParts.length ? ('Code: ' + diagParts.join(' / ')) : '';
+      diagEl.classList.toggle('hidden', diagParts.length === 0);
+    }
     if (btnRetry) btnRetry.classList.toggle('hidden', !state.canRetry);
     if (btnCancel) btnCancel.textContent = (state.connected || state.failed || state.cancelled) ? 'Close' : 'Cancel';
   }
-  if (btnOpenExt) btnOpenExt.addEventListener('click', function () { if (api) api.openExtensionFolder(); });
+  if (btnCopyCode) btnCopyCode.addEventListener('click', function () {
+    if (api) api.copyCode();
+    if (btnCopyCode) {
+      btnCopyCode.textContent = 'Copied';
+      setTimeout(function () { if (btnCopyCode) btnCopyCode.textContent = 'Copy code'; }, 1500);
+    }
+  });
+  if (btnOpenActivate) btnOpenActivate.addEventListener('click', function () { if (api) api.openActivate(); });
   if (btnRetry) btnRetry.addEventListener('click', function () { if (api) api.retry(); });
   if (btnCancel) btnCancel.addEventListener('click', function () { if (api) api.cancel(); });
   if (btnHeaderClose) btnHeaderClose.addEventListener('click', function () { if (api) api.close(); });

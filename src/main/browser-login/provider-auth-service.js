@@ -349,14 +349,18 @@ class ProviderAuthService {
       // Defense in depth: re-validate cookies & strict domain rules before calling adapter.
       const validated = this._validateCapturePayload(id, rawCapture);
       if (!validated) {
-        const msg = `${config.displayName} did not return a valid session cookie.`;
+        const isOAuth = id === 'youtube' && rawCapture && rawCapture.authMode === 'google_oauth_desktop';
+        const code = isOAuth ? 'OAUTH_TOKEN_MISSING' : BrowserLoginFailure.COOKIE_FORMAT_INVALID;
+        const msg = isOAuth
+          ? 'Google authorization did not return a valid OAuth token.'
+          : `${config.displayName} did not return a valid session cookie.`;
         this._safePopupCall(popup, 'setFailed', msg);
         this._clearActive(id, operationId, generation);
         this._setSlotState(slot, {
           state: AuthState.FAILED,
           operationId,
           connected: false,
-          errorCode: BrowserLoginFailure.COOKIE_FORMAT_INVALID,
+          errorCode: code,
           errorMessage: msg,
           unreachable: false
         });
@@ -364,7 +368,7 @@ class ProviderAuthService {
         return {
           started: true,
           connected: false,
-          errorCode: BrowserLoginFailure.COOKIE_FORMAT_INVALID,
+          errorCode: code,
           status: sanitizeProviderStatus(slot)
         };
       }
@@ -821,6 +825,25 @@ class ProviderAuthService {
 
   _validateCapturePayload(provider, rawCapture) {
     if (!rawCapture || typeof rawCapture !== 'object') return null;
+    if (provider === 'youtube' && (rawCapture.authMode === 'google_oauth_desktop' || rawCapture.authMode === 'yt_tv_device_oauth')) {
+      const tokens = rawCapture.tokens;
+      if (!tokens || typeof tokens !== 'object' || typeof tokens.accessToken !== 'string' || !tokens.accessToken.trim()) {
+        return null;
+      }
+      return {
+        provider: 'youtube',
+        authMode: rawCapture.authMode,
+        tokens: {
+          accessToken: tokens.accessToken.trim(),
+          refreshToken: typeof tokens.refreshToken === 'string' && tokens.refreshToken.trim() ? tokens.refreshToken.trim() : null,
+          expiresAt: Number.isFinite(tokens.expiresAt) ? tokens.expiresAt : null,
+          scope: typeof tokens.scope === 'string' ? tokens.scope : null,
+          tokenType: typeof tokens.tokenType === 'string' ? tokens.tokenType : 'Bearer'
+        },
+        capabilities: rawCapture.capabilities && typeof rawCapture.capabilities === 'object' ? { ...rawCapture.capabilities } : null,
+        limitations: Array.isArray(rawCapture.limitations) ? rawCapture.limitations.slice() : []
+      };
+    }
     if (Array.isArray(rawCapture.cookies) && rawCapture.cookies.length > 0) {
       return extractProviderCredentials(provider, rawCapture.cookies);
     }

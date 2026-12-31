@@ -567,7 +567,6 @@ test('IPC: sender/frame validation active, sanitizers leak zero secrets, dead lo
     'integration:confirm-candidate',
     'integration:get-status',
     'integration:get-all-statuses',
-    'integration:open-extension-folder',
     'external-session:get-status',
     'external-session:logout',
     'external-session:get-profile',
@@ -657,7 +656,6 @@ test('IPC: sender/frame validation active, sanitizers leak zero secrets, dead lo
     'integrationConfirmCandidate',
     'integrationGetStatus',
     'integrationGetAllStatuses',
-    'integrationOpenExtensionFolder',
     'onIntegrationState'
   ]) {
     assert.ok(preloadSrc.includes(`${method}:`), `preload.js missing ${method}`);
@@ -682,6 +680,6 @@ test('IPC: sender/frame validation active, sanitizers leak zero secrets, dead lo
     assert.equal(fs.existsSync(path.join(ROOT_DIR, rel)), false, `Deleted legacy file still exists: ${rel}`);
   }
 
-  // eclipse-connect kept intact for release-gate.yml packaging compatibility
-  assert.equal(fs.existsSync(path.join(ROOT_DIR, 'src/extensions/eclipse-connect/manifest.json')), true);
+  // eclipse-connect and PR #4 extension handoff removed (superseded by Google Desktop OAuth)
+  assert.equal(fs.existsSync(path.join(ROOT_DIR, 'src/extensions/eclipse-connect/manifest.json')), false);
 });

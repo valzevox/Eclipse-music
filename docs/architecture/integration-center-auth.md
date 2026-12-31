@@ -189,9 +189,9 @@ All IPC responses and pushed events strictly exclude raw cookies, `sp_dc`, `oaut
 
 ---
 
-## 7. Packaging Compatibility Note (`eclipse-connect`)
+## 7. Extension & PR #4 Handoff Removal (`eclipse-connect`)
 
-`src/extensions/eclipse-connect/` and the `build:extension` script in `package.json` are **not** used by Eclipse PC's desktop sign-in flow and are not referenced by `src/main/` or `src/renderer/`. They remain in the repository solely so `.github/workflows/release-gate.yml` (Linux/macOS bundle verification and release asset checks) continues passing without altering release-gate packaging expectations.
+`src/extensions/eclipse-connect/`, `scripts/build-extension.js`, the `build:extension`/`predist` scripts in `package.json`, and the PR #4 system-browser extension handoff artifacts (`ytm-system-browser-handoff.js`, `ytm-handoff-preload.js`, `browser-login-targets.js`, `ytm-handoff-companion.html`) have been removed and superseded by Google Desktop OAuth. Release-gate and macOS packaging workflows no longer build, bundle, smoke-check, or publish `eclipse-connect.zip`.
 
 ---
 

@@ -42,9 +42,6 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Build extension
-        run: npm run build:extension
-
       - name: Build macOS DMG (arm64 + x64)
         run: npx electron-builder --mac dmg --x64 --arm64 --publish never
 
