@@ -199,12 +199,21 @@ function createTetHarness(options = {}) {
   const allModalNodes = [];
 
   const matchesSelector = (el, sel) => {
-    const parts = sel.trim().split(/(?=[.#])/).filter(Boolean);
-    if (!parts.length) return false;
+    const raw = sel.trim();
+    if (!raw) return false;
+    const negations = [];
+    const base = raw.replace(/:not\(([^)]+)\)/g, (_m, inner) => {
+      negations.push(inner.trim());
+      return '';
+    });
+    const parts = base.split(/(?=[.#])/).filter(Boolean);
     for (const part of parts) {
       if (part.startsWith('#') && el.id !== part.slice(1)) return false;
       else if (part.startsWith('.') && !el.classList.contains(part.slice(1))) return false;
       else if (!part.startsWith('#') && !part.startsWith('.') && el.tagName !== part.toUpperCase()) return false;
+    }
+    for (const neg of negations) {
+      if (matchesSelector(el, neg)) return false;
     }
     return true;
   };
@@ -382,6 +391,24 @@ function createTetHarness(options = {}) {
   body.appendChild(modal);
   allModalNodes.push(modal);
 
+  let updateModal = null;
+  if (options.includeUpdateModal) {
+    updateModal = makeEl('div');
+    updateModal.id = 'update-modal';
+    updateModal.className = options.updateModalHidden === false
+      ? 'modal-backdrop ota-update-backdrop'
+      : 'modal-backdrop ota-update-backdrop hidden';
+    body.appendChild(updateModal);
+  }
+
+  let splashEl = null;
+  if (options.includeSplash) {
+    splashEl = makeEl('div');
+    splashEl.id = 'splash';
+    if (options.splashHidden !== false) splashEl.classList.add('hide');
+    body.appendChild(splashEl);
+  }
+
   if (options.lightTheme) body.classList.add('theme-light');
   if (options.perfClass) body.classList.add('perf');
 
@@ -443,7 +470,15 @@ function createTetHarness(options = {}) {
       }
       return null;
     },
-    querySelectorAll: (sel) => findAll(body, (n) => matchesSelector(n, sel)),
+    querySelectorAll: (sel) => {
+      const parts = sel.split(',').map((p) => p.trim()).filter(Boolean);
+      const seen = new Set();
+      return findAll(body, (n) => {
+        if (seen.has(n)) return false;
+        if (parts.some((p) => matchesSelector(n, p))) { seen.add(n); return true; }
+        return false;
+      });
+    },
     addEventListener: (type, fn) => addTo(docListeners, type, fn),
     removeEventListener: (type, fn) => removeFrom(docListeners, type, fn)
   };
@@ -510,7 +545,7 @@ function createTetHarness(options = {}) {
 
   return {
     api: global.window.EclipseHoliday,
-    body, docEl, modal, toastBox, btnXmas, btnTet,
+    body, docEl, modal, updateModal, splashEl, toastBox, btnXmas, btnTet, makeEl,
     storage, storageWrites, rafQueue, observers, docListeners, winListeners, mediaListeners,
     timeouts, intervals, drawImageCalls, transforms,
     get createdCanvases() { return createdCanvases; },
@@ -822,4 +857,77 @@ test('UI wiring, IPC powerMonitor plumbing, CSS gating, and zero competitor bran
   ].map((s) => Buffer.from(s, 'base64').toString('utf8'));
   const banned = new RegExp(`\\b(${bannedWords.join('|')})\\b`, 'i');
   assert.equal(banned.test(js), false, 'holiday.js must contain zero third-party brand names');
+});
+
+test('Permanently mounted hidden #update-modal and #splash.hide do not block Tet or Christmas animation or toasts', () => {
+  for (const themeCase of [
+    { name: 'tet', date: day(2027, 1, 20), storage: {}, expectedTheme: 'tet', expectedToast: 'Vietnamese Tết Theme is on', expectedSeenKey: 'eclipse_tet_seen', expectedSeenVal: '2027' },
+    { name: 'christmas', date: day(2026, 12, 22), storage: {}, expectedTheme: 'christmas', expectedToast: 'Christmas Theme is on', expectedSeenKey: 'eclipse_holiday_seen', expectedSeenVal: '2026' }
+  ]) {
+    const h = createTetHarness({
+      fixedDate: themeCase.date,
+      storage: themeCase.storage,
+      includeUpdateModal: true,
+      updateModalHidden: true,
+      includeSplash: true,
+      splashHidden: true
+    });
+    try {
+      h.stepFrame(40);
+      assert.equal(h.api.debugState().activeTheme, themeCase.expectedTheme, themeCase.name);
+      assert.equal(h.api.debugState().covered, false, `${themeCase.name}: hidden #update-modal and #splash.hide must not cover`);
+      assert.equal(h.api.debugState().animationRunning, true, `${themeCase.name}: animation must run when hidden`);
+
+      // Toast fires cleanly when hidden update modal and hidden splash exist
+      h.runTimeouts();
+      assert.equal(h.toastBox.children.length, 1, `${themeCase.name}: announce toast must appear`);
+      assert.ok(h.toastBox.children[0].innerHTML.includes(themeCase.expectedToast), themeCase.name);
+      assert.equal(h.storage.get(themeCase.expectedSeenKey), themeCase.expectedSeenVal, themeCase.name);
+
+      // Opening #update-modal (removing .hidden) pauses animation
+      h.updateModal.classList.remove('hidden');
+      h.triggerMutations();
+      assert.equal(h.api.debugState().covered, true, `${themeCase.name}: visible #update-modal covers`);
+      assert.equal(h.api.debugState().animationRunning, false, `${themeCase.name}: paused while #update-modal visible`);
+
+      // Closing #update-modal (adding .hidden) resumes animation
+      h.updateModal.classList.add('hidden');
+      h.triggerMutations();
+      assert.equal(h.api.debugState().covered, false, `${themeCase.name}: hidden #update-modal uncovers`);
+      assert.equal(h.api.debugState().animationRunning, true, `${themeCase.name}: resumes after #update-modal hidden`);
+
+      // Visible #splash (removing .hide) pauses animation; hiding resumes
+      h.splashEl.classList.remove('hide');
+      h.triggerMutations();
+      assert.equal(h.api.debugState().covered, true, `${themeCase.name}: visible #splash covers`);
+      assert.equal(h.api.debugState().animationRunning, false, `${themeCase.name}: paused while #splash visible`);
+      h.splashEl.classList.add('hide');
+      h.triggerMutations();
+      assert.equal(h.api.debugState().covered, false, `${themeCase.name}: hidden #splash uncovers`);
+      assert.equal(h.api.debugState().animationRunning, true, `${themeCase.name}: resumes after #splash hidden`);
+
+      // Dynamic #eclipse-update-modal without .hidden covers; adding .hidden uncovers
+      const dyn = h.makeEl('div');
+      dyn.id = 'eclipse-update-modal';
+      h.body.appendChild(dyn);
+      for (const o of h.observers) if (!o.disconnected) o.cb([{ type: 'childList', addedNodes: [dyn], removedNodes: [] }]);
+      assert.equal(h.api.debugState().covered, true, `${themeCase.name}: dynamic #eclipse-update-modal covers`);
+      assert.equal(h.api.debugState().animationRunning, false, `${themeCase.name}: paused by dynamic #eclipse-update-modal`);
+      const observedWithDyn = h.observers.flatMap((o) => o.observed.map((entry) => entry.target));
+      assert.ok(observedWithDyn.includes(dyn), `${themeCase.name}: dynamic #eclipse-update-modal observed`);
+      dyn.classList.add('hidden');
+      h.triggerMutations();
+      assert.equal(h.api.debugState().covered, false, `${themeCase.name}: hidden #eclipse-update-modal uncovers`);
+      assert.equal(h.api.debugState().animationRunning, true, `${themeCase.name}: resumes after #eclipse-update-modal hidden`);
+
+      // Verify modalWatch observed #update-modal and #splash and disconnects cleanly on destroy
+      const observedTargets = h.observers.flatMap((o) => o.observed.map((entry) => entry.target));
+      assert.ok(observedTargets.includes(h.updateModal), `${themeCase.name}: #update-modal observed`);
+      assert.ok(observedTargets.includes(h.splashEl), `${themeCase.name}: #splash observed`);
+      h.api.destroy();
+      assert.ok(h.observers.every((o) => o.disconnected), `${themeCase.name}: observers disconnected`);
+    } finally {
+      h.cleanup();
+    }
+  }
 });

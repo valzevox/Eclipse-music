@@ -262,9 +262,18 @@
     document.documentElement.classList.contains('force-reduced-motion') ||
     !!(reducedQuery && reducedQuery.matches);
   const isPowerSave = () => onBattery || lowBattery;
-  const isModalCovered = () =>
-    !!(typeof document.getElementById === 'function' && document.getElementById('splash')) ||
-    !!(typeof document.querySelector === 'function' && document.querySelector('.modal-backdrop.visible, #eclipse-update-modal, #update-modal'));
+  const isModalCovered = () => {
+    if (typeof document.getElementById === 'function') {
+      const splash = document.getElementById('splash');
+      if (splash && !(splash.classList && (splash.classList.contains('hide') || splash.classList.contains('hidden')))) {
+        return true;
+      }
+    }
+    return !!(
+      typeof document.querySelector === 'function' &&
+      document.querySelector('.modal-backdrop.visible, #eclipse-update-modal:not(.hidden), #update-modal:not(.hidden)')
+    );
+  };
   const covered = () => !!document.hidden || isModalCovered();
 
   function recordError(msg) {
@@ -890,7 +899,7 @@
     if (destroyed) return;
     write(TET_KEY, tetSavedFor(on, new Date()));
     if (on) {
-      petalTarget = petalTarget || 12;
+      petalTarget = Math.max(12, petalCount({ cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory }));
       slow = { frames: 0, ms: 0 };
       startedAt = 0;
     }
@@ -1023,6 +1032,25 @@
     if (!e || e.key === null || e.key === KEY || e.key === TET_KEY || e.key === 'eclipse_perf_mode') sync();
   };
 
+  const modalWatch = typeof MutationObserver === 'function' ? new MutationObserver(sync) : null;
+  const observedModals = new Set();
+  const observeOverlayNode = (node) => {
+    if (!modalWatch || !node || observedModals.has(node) || typeof modalWatch.observe !== 'function') return;
+    observedModals.add(node);
+    try { modalWatch.observe(node, { attributes: true, attributeFilter: ['class'] }); } catch (_) {}
+  };
+  if (modalWatch) {
+    if (typeof document.querySelectorAll === 'function') {
+      const modals = document.querySelectorAll('.modal-backdrop, #update-modal, #eclipse-update-modal, #splash');
+      for (let i = 0; i < modals.length; i++) observeOverlayNode(modals[i]);
+    }
+    if (typeof document.getElementById === 'function') {
+      for (const id of ['update-modal', 'eclipse-update-modal', 'splash']) {
+        observeOverlayNode(document.getElementById(id));
+      }
+    }
+  }
+
   function isOverlayMutation(mutations) {
     if (!Array.isArray(mutations) || mutations.length === 0) return true;
     for (let i = 0; i < mutations.length; i++) {
@@ -1037,24 +1065,14 @@
         if (!n) continue;
         if (n.id === 'holiday-bg' || n.id === 'holiday-snow-overlay') continue;
         if (n.classList && n.classList.contains('holiday-toast')) continue;
-        if (n.id === 'splash' || n.id === 'eclipse-update-modal' || n.id === 'update-modal') return true;
-        if (n.classList && n.classList.contains('modal-backdrop')) {
-          if (modalWatch && typeof modalWatch.observe === 'function') {
-            try { modalWatch.observe(n, { attributes: true, attributeFilter: ['class'] }); } catch (_) {}
-          }
+        if (n.id === 'splash' || n.id === 'eclipse-update-modal' || n.id === 'update-modal' ||
+          (n.classList && n.classList.contains('modal-backdrop'))) {
+          observeOverlayNode(n);
           return true;
         }
       }
     }
     return false;
-  }
-
-  const modalWatch = typeof MutationObserver === 'function' ? new MutationObserver(sync) : null;
-  if (modalWatch && typeof document.querySelectorAll === 'function') {
-    const modals = document.querySelectorAll('.modal-backdrop');
-    for (let i = 0; i < modals.length; i++) {
-      try { modalWatch.observe(modals[i], { attributes: true, attributeFilter: ['class'] }); } catch (_) {}
-    }
   }
 
   const watch = new MutationObserver((mutations) => {
@@ -1120,6 +1138,7 @@
     stopSnow();
     watch.disconnect();
     if (modalWatch) modalWatch.disconnect();
+    observedModals.clear();
     document.removeEventListener('visibilitychange', sync);
     if (root.removeEventListener) {
       root.removeEventListener('resize', onResize);
