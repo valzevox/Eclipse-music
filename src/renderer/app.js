@@ -6182,7 +6182,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           const activeVid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
             ? sbCore.getEligibleVideoId(state.currentTrack)
             : (state.currentTrack ? (state.currentTrack.videoId || state.currentTrack.id || '') : '');
-          if (!_sponsorBlockTrackKey || !activeVid || activeVid === _sponsorBlockTrackKey) {
+          if (activeVid && activeVid === _sponsorBlockTrackKey) {
             const curTime = el.nativeAudio.currentTime;
             const enabledCats = typeof getEnabledSponsorBlockCategories === 'function' ? getEnabledSponsorBlockCategories() : null;
             const match = sbCore && typeof sbCore.findSegmentToSkip === 'function'

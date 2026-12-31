@@ -212,6 +212,52 @@ test('fetchSponsorBlockSegments negative-caches 404 only and does NOT cache 429,
   }
 });
 
+test('fetchSponsorBlockSegments does NOT cache malformed JSON, non-array JSON, or non-bucket flat arrays', async () => {
+  sponsorBlockCache.clear();
+
+  // (a) Malformed JSON (res.json rejects)
+  assert.deepStrictEqual(await fetchSponsorBlockSegments(VID_A, {
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => { throw new SyntaxError('Unexpected token'); }
+    })
+  }), []);
+  assert.strictEqual(sponsorBlockCache.has(VID_A), false);
+
+  // (b) HTTP 200 non-array valid JSON
+  for (const badPayload of [{ error: 'bad' }, null, 'oops', 123]) {
+    assert.deepStrictEqual(await fetchSponsorBlockSegments(VID_B, {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => badPayload
+      })
+    }), []);
+    assert.strictEqual(sponsorBlockCache.has(VID_B), false);
+  }
+
+  // (c) HTTP 200 non-bucket flat array lacking videoID + segments
+  assert.deepStrictEqual(await fetchSponsorBlockSegments(VID_C, {
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ([{ category: 'sponsor', segment: [1, 5], UUID: 'x' }])
+    })
+  }), []);
+  assert.strictEqual(sponsorBlockCache.has(VID_C), false);
+
+  // Valid empty bucket array [] passes schema check and caches cleanly
+  assert.deepStrictEqual(await fetchSponsorBlockSegments(VID_D, {
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => []
+    })
+  }), []);
+  assert.strictEqual(sponsorBlockCache.has(VID_D), true);
+});
+
 test('fetchSponsorBlockSegments uses bounded LRU eviction instead of full clear()', async () => {
   sponsorBlockCache.clear();
   const makeFetchFor = (id) => async () => ({
@@ -412,6 +458,14 @@ test('Renderer app.js SponsorBlock logic guards races, Listen Together, crossfad
   api.resetSponsorBlockSkipState();
   api.tick();
   assert.strictEqual(sandbox.el.nativeAudio.currentTime, 25);
+  assert.strictEqual(calls.mv.length, 2);
+
+  // Ineligible/local active track must never skip using stale segments
+  api.resetSponsorBlockSkipState();
+  sandbox.state.currentTrack = { id: 'local-file', platform: 'local' };
+  sandbox.el.nativeAudio.currentTime = 12;
+  api.tick();
+  assert.strictEqual(sandbox.el.nativeAudio.currentTime, 12);
   assert.strictEqual(calls.mv.length, 2);
 
   // 4. Prefetched track.sponsorSegments reused without extra fetch call

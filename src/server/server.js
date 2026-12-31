@@ -8691,6 +8691,13 @@ async function fetchSponsorBlockSegments(videoId, options = {}) {
       return [];
     }
     const list = await res.json();
+    const isValidBucketList = Array.isArray(list) && list.every(
+      (entry) => entry && typeof entry === 'object' && typeof entry.videoID === 'string' && Array.isArray(entry.segments)
+    );
+    if (!isValidBucketList) {
+      // Do not cache malformed or unexpected upstream payloads.
+      return [];
+    }
     const segments = sponsorBlockCore.parseSegments(list, videoId);
     setCachedSponsorBlock(videoId, segments, SPONSORBLOCK_POSITIVE_TTL_MS, maxEntries);
     return segments;
