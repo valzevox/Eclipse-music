@@ -159,7 +159,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ),
   integrationGetStatus: (provider) => ipcRenderer.invoke('integration:get-status', provider),
   integrationGetAllStatuses: () => ipcRenderer.invoke('integration:get-all-statuses'),
-  integrationOpenExtensionFolder: () => ipcRenderer.invoke('integration:open-extension-folder'),
   onIntegrationState: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const sub = (_e, d) => cb(d);

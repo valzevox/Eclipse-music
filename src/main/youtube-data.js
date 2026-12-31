@@ -1,8 +1,39 @@
+// src/main/youtube-data.js
+// language: JavaScript (CommonJS) / file: src/main/youtube-data.js / runtime: Node.js / Electron Main / target: Eclipse PC
 'use strict';
 
 const API_BASE = 'https://www.googleapis.com/youtube/v3';
 
-// Cascading Thumbnail Ladder (EchoMusic v1.4.8 parity: maxres -> sddefault -> hq720 -> hqdefault)
+const YTM_OAUTH_CAPABILITIES = Object.freeze({
+  accountIdentity: true,
+  likedSongs: true,
+  likedSongsLimit: 1000,
+  playlists: true,
+  savedAlbums: false,
+  innertubeOnlyData: false,
+  playbackStreamAuth: false,
+  brandAccountSwitcher: false
+});
+
+const YTM_OAUTH_LIMITATIONS = Object.freeze([
+  'Liked videos are capped at the 1,000 most recent items via YouTube Data API v3.',
+  'Saved albums are unavailable via Google Desktop OAuth (requires session cookies).',
+  'InnerTube-only data (home, history, uploads, lyrics, album pages, explore/charts) is unavailable via OAuth.',
+  'Account-gated playback stream authorization requires YouTube Music session cookies.',
+  'Brand Account switching is unavailable via OAuth; pick the desired channel during Google sign-in.'
+]);
+
+function redactTokenText(text, accessToken) {
+  let out = typeof text === 'string' ? text : String(text || '');
+  if (typeof accessToken === 'string' && accessToken.length > 0) {
+    out = out.split(accessToken).join('[REDACTED]');
+  }
+  return out
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/ya29\.[A-Za-z0-9._-]+/g, '[REDACTED]');
+}
+
+// Cascading Thumbnail Ladder (maxres -> sddefault -> hq720 -> hqdefault)
 function thumbnailUrl(thumbnails, videoId = null) {
   if (thumbnails && typeof thumbnails === 'object') {
     for (const key of ['maxres', 'standard', 'high', 'medium', 'default']) {
@@ -13,6 +44,11 @@ function thumbnailUrl(thumbnails, videoId = null) {
     return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
   }
   return '';
+}
+
+function httpsThumbnailUrl(thumbnails) {
+  const url = thumbnailUrl(thumbnails, null);
+  return typeof url === 'string' && url.startsWith('https://') ? url : null;
 }
 
 function getCascadingThumbnails(videoId) {
@@ -31,12 +67,20 @@ function durationInSeconds(value) {
   return Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
 }
 
+function extractApiErrorReasons(data) {
+  if (!data || !data.error || !Array.isArray(data.error.errors)) return [];
+  return data.error.errors
+    .map((entry) => (entry && typeof entry.reason === 'string' ? entry.reason : ''))
+    .filter(Boolean);
+}
+
 async function fetchJson(url, accessToken, fetchImpl) {
   const response = await fetchImpl(url, {
     headers: {
       Accept: 'application/json',
       Authorization: `Bearer ${accessToken}`
     },
+    redirect: 'error',
     signal: AbortSignal.timeout(30000)
   });
   let data;
@@ -46,12 +90,71 @@ async function fetchJson(url, accessToken, fetchImpl) {
     data = {};
   }
   if (!response.ok) {
-    const message = data.error && data.error.message
+    const reasons = extractApiErrorReasons(data);
+    const rawMessage = data && data.error && typeof data.error.message === 'string'
       ? data.error.message
       : `YouTube API request failed: HTTP ${response.status}`;
-    throw new Error(message);
+    const safeMessage = redactTokenText(rawMessage, accessToken);
+
+    let err;
+    if (reasons.includes('youtubeSignupRequired')) {
+      err = new Error('This Google account does not have a YouTube channel yet. Create a YouTube channel and try again.');
+      err.code = 'YOUTUBE_SIGNUP_REQUIRED';
+    } else if (response.status === 401) {
+      err = new Error(safeMessage || 'Google OAuth access token expired or was rejected.');
+      err.code = 'TOKEN_EXPIRED';
+    } else if (response.status === 403) {
+      const isQuota = reasons.some((r) => r === 'quotaExceeded' || r === 'dailyLimitExceeded' || r === 'rateLimitExceeded');
+      err = new Error(safeMessage);
+      err.code = isQuota ? 'QUOTA_EXCEEDED' : 'FORBIDDEN';
+    } else if (response.status === 429) {
+      err = new Error(safeMessage || 'YouTube API rate limit reached. Please try again shortly.');
+      err.code = 'RATE_LIMITED';
+    } else if (response.status >= 500) {
+      err = new Error(safeMessage || 'YouTube API is temporarily unavailable.');
+      err.code = 'UPSTREAM_UNAVAILABLE';
+    } else {
+      err = new Error(safeMessage);
+      err.code = `HTTP_${response.status}`;
+    }
+    err.httpStatus = response.status;
+    err.reasons = reasons;
+    throw err;
   }
   return data;
+}
+
+async function fetchChannelIdentity(accessToken, fetchImpl = fetch) {
+  if (typeof accessToken !== 'string' || !accessToken.trim()) {
+    const err = new Error('Missing Google OAuth access token');
+    err.code = 'TOKEN_MISSING';
+    throw err;
+  }
+  const url = new URL(`${API_BASE}/channels`);
+  url.searchParams.set('part', 'snippet');
+  url.searchParams.set('mine', 'true');
+  const data = await fetchJson(url, accessToken.trim(), fetchImpl);
+  const item = data && Array.isArray(data.items) && data.items.length > 0 ? data.items[0] : null;
+  if (!item || !item.id || typeof item.id !== 'string' || !item.id.trim()) {
+    const err = new Error('No YouTube channel was found for this Google account.');
+    err.code = 'NO_CHANNEL';
+    throw err;
+  }
+  const snippet = item.snippet && typeof item.snippet === 'object' ? item.snippet : {};
+  const id = item.id.trim();
+  const displayName = typeof snippet.title === 'string' && snippet.title.trim()
+    ? snippet.title.trim()
+    : id;
+  const handle = typeof snippet.customUrl === 'string' && snippet.customUrl.trim()
+    ? snippet.customUrl.trim()
+    : null;
+  const avatarUrl = httpsThumbnailUrl(snippet.thumbnails);
+  return {
+    id,
+    displayName,
+    handle,
+    avatarUrl
+  };
 }
 
 async function listAll(path, params, accessToken, fetchImpl) {
@@ -111,7 +214,7 @@ function mapVideo(video, platform) {
 }
 
 async function addDurations(tracks, accessToken, fetchImpl) {
-  const ids = [...new Set(tracks.map(track => track.id))];
+  const ids = [...new Set(tracks.map((track) => track.id))];
   const durations = new Map();
   for (let index = 0; index < ids.length; index += 50) {
     const url = new URL(`${API_BASE}/videos`);
@@ -141,7 +244,7 @@ async function fetchYouTubeLibrary(accessToken, options = {}, fetchImpl = fetch)
       maxResults: 50
     }, accessToken, fetchImpl)
     : { items: [], totalResults: 0 };
-  const likes = likedVideos.items.map(item => mapVideo(item, platform)).filter(Boolean);
+  const likes = likedVideos.items.map((item) => mapVideo(item, platform)).filter(Boolean);
   const userPlaylists = doPlaylists
     ? await listAll('playlists', {
       part: 'snippet,contentDetails',
@@ -161,21 +264,35 @@ async function fetchYouTubeLibrary(accessToken, options = {}, fetchImpl = fetch)
       id: item.id,
       name: item.snippet.title || 'Playlist',
       cover: thumbnailUrl(item.snippet.thumbnails),
-      tracks: playlistTracks.items.map(track => mapTrack(track, platform)).filter(Boolean)
+      tracks: playlistTracks.items.map((track) => mapTrack(track, platform)).filter(Boolean)
     });
   }
   await addDurations(
-    playlists.flatMap(playlist => playlist.tracks),
+    playlists.flatMap((playlist) => playlist.tracks),
     accessToken,
     fetchImpl
   );
   return {
     likes,
+    likedTracks: likes,
     playlists,
+    savedAlbums: [],
+    likedTracksLimit: 1000,
+    partial: true,
+    capabilities: YTM_OAUTH_CAPABILITIES,
+    limitations: [...YTM_OAUTH_LIMITATIONS],
     warning: likedVideos.totalResults > 1000
       ? 'YouTube API only provides the most recent 1,000 liked videos.'
       : ''
   };
 }
 
-module.exports = { fetchYouTubeLibrary, durationInSeconds, thumbnailUrl, getCascadingThumbnails };
+module.exports = {
+  YTM_OAUTH_CAPABILITIES,
+  YTM_OAUTH_LIMITATIONS,
+  fetchChannelIdentity,
+  fetchYouTubeLibrary,
+  durationInSeconds,
+  thumbnailUrl,
+  getCascadingThumbnails
+};
