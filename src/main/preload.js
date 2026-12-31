@@ -21,6 +21,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getServerPort: () => ipcRenderer.invoke('get-server-port'),
   setAppProxy: (proxyUrl) => ipcRenderer.invoke('set-app-proxy', proxyUrl),
   getGpuCompositing: () => ipcRenderer.invoke('get-gpu-compositing'),
+  isOnBatteryPower: () => ipcRenderer.invoke('power:is-on-battery'),
+  onBatteryState: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_e, onBattery) => cb(!!onBattery);
+    ipcRenderer.on('power:battery-state', handler);
+    return () => ipcRenderer.removeListener('power:battery-state', handler);
+  },
   pickMedia: () => ipcRenderer.invoke('pick-media'),
   importAudioFiles: () => ipcRenderer.invoke('import-audio-files'),
   pickLocalFiles: () => ipcRenderer.invoke('pick-local-files'),
