@@ -475,7 +475,6 @@ function runGUI() {
     return libraryDb;
   }
 
-<<<<<<< HEAD
   ipcMain.handle('set-seasonal-app-icon', async (_event, season) => {
     try {
       const iconFile = season === 'tet' ? 'icon-tet.png' : (process.platform === 'win32' ? 'icon.ico' : 'icon.png');
@@ -492,10 +491,7 @@ function runGUI() {
       return { ok: false, error: e && e.message ? e.message : String(e) };
     }
   });
-  ipcMain.handle('library-db:load-all', async (event, accountId = 'default') => {
-=======
   ipcMain.handle('library-db:load-all', async (event, accountId = 'default', profileId) => {
->>>>>>> origin/main
     try {
       const pid = resolveAuthorizedProfileId(profileId);
       return { success: true, data: getLibraryDb().loadAllLibrary(accountId, pid) };
