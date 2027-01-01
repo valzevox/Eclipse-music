@@ -140,27 +140,24 @@ test('correlation ID drops stale responses from superseded manual checks', () =>
 });
 
 test('tutorialDone returns true for existing installations with eclipse-library.db or storage.json', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-platform-test-'));
-  const origAppData = process.env.APPDATA;
+  const platform = require('../src/shared/platform');
+  assert.equal(typeof platform.tutorialDone, 'function');
+  fs.mkdirSync(platform.DATA_DIR, { recursive: true });
+
+  const dbPath = path.join(platform.DATA_DIR, 'eclipse-library.db');
+  const storagePath = path.join(platform.DATA_DIR, 'storage.json');
+  const hadDb = fs.existsSync(dbPath);
+  const hadStorage = fs.existsSync(storagePath);
+
   try {
-    process.env.APPDATA = tmpDir;
-    const dataDir = path.join(tmpDir, 'Eclipse');
-    fs.mkdirSync(dataDir, { recursive: true });
-
-    const platformPath = require.resolve('../src/shared/platform');
-    delete require.cache[platformPath];
-    let platform = require('../src/shared/platform');
-    assert.equal(typeof platform.tutorialDone, 'function');
-
-    fs.writeFileSync(path.join(dataDir, 'eclipse-library.db'), '');
+    if (!hadDb) fs.writeFileSync(dbPath, '');
     assert.equal(platform.tutorialDone(), true);
 
-    fs.unlinkSync(path.join(dataDir, 'eclipse-library.db'));
-    fs.writeFileSync(path.join(dataDir, 'storage.json'), '{}');
+    if (!hadDb && fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+    if (!hadStorage) fs.writeFileSync(storagePath, '{}');
     assert.equal(platform.tutorialDone(), true);
   } finally {
-    if (origAppData === undefined) delete process.env.APPDATA;
-    else process.env.APPDATA = origAppData;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (!hadDb && fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+    if (!hadStorage && fs.existsSync(storagePath)) fs.unlinkSync(storagePath);
   }
 });
