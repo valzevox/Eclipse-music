@@ -10,7 +10,7 @@ const MAX_BYTES = 1024 * 1024;
 const safeName = (n) => /^[\w.\- ]+\.js$/.test(String(n)) && !String(n).includes('..');
 const isBuiltin = (file) => safeName(file) && fs.existsSync(path.join(BUILTIN_DIR, file));
 
-const EXAMPLE = '/**\n * @name Hello plugin\n * @author Eclipse\n * @version 1.0.0\n * @description Shows a message when the track changes. Edit or delete this file.\n */\nconst off = Riff.on(\'trackchange\', (track) => Riff.toast(\'Now playing: \' + track.title));\nreturn { stop() { off(); } };\n';
+const EXAMPLE = '/**\n * @name Hello plugin\n * @author Eclipse\n * @version 1.0.0\n * @description Shows a message when the track changes. Edit or delete this file.\n */\nconst off = Eclipse.on(\'trackchange\', (track) => Eclipse.toast(\'Now playing: \' + track.title));\nreturn { stop() { off(); } };\n';
 
 function ensureDir() {
   if (fs.existsSync(PLUGINS_DIR)) return;

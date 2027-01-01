@@ -4,6 +4,7 @@
  * @version 1.0.0
  * @description Offline weighted shuffle with artist spacing, favorites/history boost, and decaying skip penalty.
  */
+const Eclipse = globalThis.Eclipse || (typeof Riff !== 'undefined' ? Riff : undefined);
 const STORAGE_KEY = 'smart_shuffle_state_v1';
 const SKIP_HALF_LIFE_MS = 3 * 24 * 60 * 60 * 1000;
 const MAX_RECENT_TRACKS = 12;
@@ -22,7 +23,7 @@ function normArtist(artist) {
 
 function loadPersisted() {
   try {
-    const raw = Riff.storage.get(STORAGE_KEY, null);
+    const raw = Eclipse.storage.get(STORAGE_KEY, null);
     if (raw && typeof raw === 'object') {
       return {
         skips: raw.skips && typeof raw.skips === 'object' ? raw.skips : {},
@@ -36,7 +37,7 @@ function loadPersisted() {
 
 function savePersisted(data) {
   try {
-    Riff.storage.set(STORAGE_KEY, data);
+    Eclipse.storage.set(STORAGE_KEY, data);
   } catch (e) {}
 }
 
@@ -64,11 +65,11 @@ function recordPlayed(track) {
   savePersisted(persisted);
 }
 
-const offTrack = Riff.on('trackchange', (track) => {
+const offTrack = Eclipse.on('trackchange', (track) => {
   const now = Date.now();
   if (lastTrack && lastTrackStartedAt > 0) {
     const elapsed = now - lastTrackStartedAt;
-    const audio = typeof Riff.audio === 'function' ? Riff.audio() : null;
+    const audio = typeof Eclipse.audio === 'function' ? Eclipse.audio() : null;
     const durationMs = audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration * 1000 : 0;
     const ended = audio ? !!audio.ended : false;
     const isEarlySkip = !ended && elapsed > 500 && elapsed < 15000 && (!durationMs || elapsed < durationMs * 0.3);
@@ -87,7 +88,7 @@ const offTrack = Riff.on('trackchange', (track) => {
   if (track) recordPlayed(track);
 });
 
-const offProvider = Riff.shuffle.setProvider(({ queue, current }) => {
+const offProvider = Eclipse.shuffle.setProvider(({ queue, current }) => {
   if (!Array.isArray(queue) || queue.length === 0) return null;
   const currentKey = trackKey(current);
   let eligible = queue.filter((t) => t && trackKey(t) !== currentKey);
@@ -100,8 +101,8 @@ const offProvider = Riff.shuffle.setProvider(({ queue, current }) => {
     pool = eligible;
   }
 
-  const favSet = new Set((Riff.library && typeof Riff.library.favorites === 'function' ? Riff.library.favorites() : []).map(trackKey));
-  const histSet = new Set((Riff.library && typeof Riff.library.history === 'function' ? Riff.library.history() : []).map(trackKey));
+  const favSet = new Set((Eclipse.library && typeof Eclipse.library.favorites === 'function' ? Eclipse.library.favorites() : []).map(trackKey));
+  const histSet = new Set((Eclipse.library && typeof Eclipse.library.history === 'function' ? Eclipse.library.history() : []).map(trackKey));
   const currentArtist = normArtist(current && current.artist);
   const now = Date.now();
 

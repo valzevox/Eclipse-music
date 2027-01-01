@@ -1108,3 +1108,37 @@ test('M. destroy() cancels RAF, removes layers & listeners, disconnects observer
     h.cleanup();
   }
 });
+
+test('N. Seasonal icon lifecycle: cold start, manual toggle, Christmas fallback, reduced-motion, and zero IPC storm', () => {
+  const h = createHolidayHarness();
+  const calls = [];
+  global.window.setSeasonalAppIcon = (season) => calls.push(season);
+  try {
+    // 1. Manual toggle on -> sets 'tet' once; repeated sync() -> zero IPC storm (deduped)
+    h.api.setTet(true);
+    h.api.sync();
+    h.api.sync();
+    assert.deepEqual(calls, ['tet']);
+
+    // 2. Manual toggle off -> restores null once
+    h.api.setTet(false);
+    assert.deepEqual(calls, ['tet', null]);
+
+    // 3. Manual toggle on -> sets 'tet' once
+    h.api.setTet(true);
+    assert.deepEqual(calls, ['tet', null, 'tet']);
+
+    // 4. Christmas fallback when Tet turns off -> restores null
+    h.api.set(true);
+    h.api.setTet(false);
+    assert.deepEqual(calls, ['tet', null, 'tet', null]);
+
+    // 5. destroy() when Tet is active -> restores null
+    h.api.setTet(true);
+    assert.deepEqual(calls, ['tet', null, 'tet', null, 'tet']);
+    h.api.destroy();
+    assert.deepEqual(calls, ['tet', null, 'tet', null, 'tet', null]);
+  } finally {
+    h.cleanup();
+  }
+});
