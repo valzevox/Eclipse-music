@@ -163,7 +163,9 @@ test('renderer wiring preserves export UI, avoids innerHTML in preview modal, an
   assert.ok(commitBody.includes('state.playlists.push(newPl)'));
 
   // Entry points wired in import modal, search bar, and deep-link IPC.
+  assert.match(importSrc, /typeof window !== 'undefined' && window\.EclipseShare && typeof window\.EclipseShare\.payloadFrom === 'function'/);
   assert.match(importSrc, /EclipseShare\.payloadFrom\(url\)/);
+  assert.match(appSrc, /\/\[#\?&\]p=\/\.test\(query\)/);
   assert.match(appSrc, /EclipseShare\.payloadFrom\(query\)/);
   assert.match(appSrc, /onDeepLinkPlaylist/);
   assert.match(appSrc, /consumePendingDeepLink/);

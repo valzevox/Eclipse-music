@@ -1890,7 +1890,7 @@ async function handleLinkImportAction() {
     return;
   }
 
-  if (window.EclipseShare && typeof window.EclipseShare.payloadFrom === 'function') {
+  if (typeof window !== 'undefined' && window.EclipseShare && typeof window.EclipseShare.payloadFrom === 'function') {
     const sharedPayload = window.EclipseShare.payloadFrom(url);
     if (sharedPayload) {
       closeLinkImportModal();

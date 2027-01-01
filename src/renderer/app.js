@@ -6974,7 +6974,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   async function performSearch(query) {
     if (!query || !query.trim()) return;
 
-    if (window.EclipseShare && typeof window.EclipseShare.payloadFrom === 'function') {
+    if (typeof window !== 'undefined' && window.EclipseShare && typeof window.EclipseShare.payloadFrom === 'function' && /[#?&]p=/.test(query)) {
       const sharedPayload = window.EclipseShare.payloadFrom(query);
       if (sharedPayload && typeof window.openSharedPlaylistFromPayload === 'function') {
         window.openSharedPlaylistFromPayload(sharedPayload);
