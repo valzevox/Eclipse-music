@@ -49,7 +49,7 @@
     </div>
     <div class="titlebar-controls window-controls">
       <button type="button" class="profile-switch-btn" id="profile-switch" title="Switch profile" aria-label="Switch profile" aria-haspopup="menu" aria-expanded="false">
-        <span class="profile-switch-emoji" id="profile-switch-emoji">🎧</span>
+        <span class="profile-switch-emoji" id="profile-switch-emoji"></span>
         <span class="profile-switch-name" id="profile-switch-name">Default</span>
       </button>
       <button class="titlebar-btn win-btn" id="btn-mini-lyrics" title="Lyrics" aria-label="Lyrics">
@@ -5261,9 +5261,8 @@
         <input type="text" id="profile-editor-name" maxlength="24" placeholder="Profile name" autocomplete="off">
       </div>
       <div class="profile-editor-field">
-        <label for="profile-editor-emoji">Icon</label>
-        <input type="text" id="profile-editor-emoji" maxlength="16" placeholder="🎧" autocomplete="off">
-        <div class="profile-emoji-choices" id="profile-emoji-choices"></div>
+        <label>Icon</label>
+        <div class="profile-editor-icon-grid" id="profile-editor-icon-grid" role="radiogroup" aria-label="Profile icon"></div>
       </div>
       <div class="profile-editor-field">
         <label for="profile-editor-color">Accent color</label>

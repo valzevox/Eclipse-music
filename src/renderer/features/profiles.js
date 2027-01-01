@@ -6,6 +6,33 @@
   let switching = false;
   let editingId = null;
   let deletingId = null;
+  const PROFILE_SVG_PATHS = {
+    headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>',
+    music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    spark: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+    'night-sky': '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/><path d="M19 3v4"/><path d="M21 5h-4"/>',
+    piano: '<rect width="18" height="14" x="3" y="5" rx="2"/><path d="M7 5v9"/><path d="M11 5v9"/><path d="M15 5v9"/><path d="M19 14H5"/>',
+    guitar: '<path d="m11.9 12.1 4.514-4.514"/><path d="M20.1 2.3a1 1 0 0 0-1.4 0l-1.114 1.114A2 2 0 0 0 17 4.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 15 8.172H13.657a2 2 0 0 0-1.414.586l-2.829 2.828a2 2 0 0 0-.586 1.414v1.344a2 2 0 0 1-.586 1.414L7.1 16.9a2 2 0 0 0 0 2.828l1.172 1.172a2 2 0 0 0 2.828 0l1.172-1.172a2 2 0 0 1 1.414-.586h1.344a2 2 0 0 0 1.414-.586l2.829-2.828a2 2 0 0 0 .586-1.414V12.657a2 2 0 0 1 .586-1.414l1.114-1.114a1 1 0 0 0 0-1.4Z"/>',
+    microphone: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+    coffee: '<path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/>',
+    heart: '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>',
+    waves: '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>'
+  };
+
+  function renderProfileIconSvg(iconName, color) {
+    const core = getCore();
+    const id = core && typeof core.normalizeProfileIcon === 'function'
+      ? core.normalizeProfileIcon(iconName)
+      : (PROFILE_SVG_PATHS[iconName] ? iconName : 'headphones');
+    const paths = PROFILE_SVG_PATHS[id] || PROFILE_SVG_PATHS.headphones;
+    const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(color || '').trim()) ? String(color).trim() : 'currentColor';
+    return `<svg class="profile-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:${safeColor}" aria-hidden="true">${paths}</svg>`;
+  }
+
+  let editingIcon = 'headphones';
+
   let menuOpen = false;
 
   function getCore() {
@@ -89,7 +116,7 @@
     const badge = curtain.querySelector('.profile-switch-curtain-emoji');
     const label = curtain.querySelector('.profile-switch-curtain-label');
     if (badge) {
-      badge.textContent = (targetProfile && targetProfile.emoji) || '🎧';
+      badge.innerHTML = renderProfileIconSvg(targetProfile && targetProfile.emoji, targetProfile && targetProfile.color);
       badge.style.borderColor = (targetProfile && targetProfile.color) || '#8b5cf6';
     }
     if (label) {
@@ -211,7 +238,7 @@
     if (!active) return;
     btn.title = `Profile: ${active.name} (click to switch)`;
     btn.style.setProperty('--profile-accent', active.color || '#8b5cf6');
-    if (avatar) avatar.textContent = active.emoji || '🎧';
+    if (avatar) avatar.innerHTML = renderProfileIconSvg(active.emoji, active.color);
     if (nameEl) nameEl.textContent = active.name || 'Default';
   }
 
@@ -233,7 +260,7 @@
       const dot = document.createElement('span');
       dot.className = 'profile-avatar-dot';
       dot.style.borderColor = p.color || '#8b5cf6';
-      dot.textContent = p.emoji || '🎧';
+      dot.innerHTML = renderProfileIconSvg(p.emoji, p.color);
 
       const name = document.createElement('span');
       name.className = 'profile-menu-name';
@@ -279,7 +306,7 @@
       const avatar = document.createElement('span');
       avatar.className = 'profile-avatar-badge';
       avatar.style.borderColor = p.color || '#8b5cf6';
-      avatar.textContent = p.emoji || '🎧';
+      avatar.innerHTML = renderProfileIconSvg(p.emoji, p.color);
 
       const textWrap = document.createElement('div');
       textWrap.className = 'profile-row-text';
@@ -380,23 +407,34 @@
     }
   }
 
-  function renderEmojiChoices(selectedEmoji) {
+  function renderEmojiChoices(selectedEmoji, accentColor) {
     const core = getCore();
-    const wrap = document.getElementById('profile-emoji-choices');
-    const emojiInput = document.getElementById('profile-editor-emoji');
+    const wrap = document.getElementById('profile-editor-icon-grid') || document.getElementById('profile-emoji-choices');
     if (!wrap || !core) return;
     clearEl(wrap);
-    const current = String(selectedEmoji || '🎧');
-    for (let i = 0; i < core.PROFILE_EMOJIS.length; i++) {
-      const em = core.PROFILE_EMOJIS[i];
+    const icons = core.PROFILE_ICONS || Object.keys(PROFILE_SVG_PATHS);
+    const current = core.normalizeProfileIcon ? core.normalizeProfileIcon(selectedEmoji) : 'headphones';
+    editingIcon = current;
+    wrap.dataset.selectedIcon = current;
+    for (let i = 0; i < icons.length; i++) {
+      const iconId = icons[i];
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'profile-emoji-btn' + (em === current ? ' selected' : '');
-      btn.textContent = em;
+      btn.className = 'profile-icon-option' + (iconId === current ? ' selected' : '');
+      btn.dataset.icon = iconId;
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(iconId === current));
+      btn.setAttribute('aria-label', iconId);
+      btn.innerHTML = renderProfileIconSvg(iconId, accentColor);
       btn.addEventListener('click', () => {
-        if (emojiInput) emojiInput.value = em;
-        wrap.querySelectorAll('.profile-emoji-btn').forEach((n) => n.classList.remove('selected'));
+        editingIcon = iconId;
+        wrap.dataset.selectedIcon = iconId;
+        wrap.querySelectorAll('.profile-icon-option').forEach((n) => {
+          n.classList.remove('selected');
+          n.setAttribute('aria-checked', 'false');
+        });
         btn.classList.add('selected');
+        btn.setAttribute('aria-checked', 'true');
       });
       wrap.appendChild(btn);
     }
@@ -419,13 +457,12 @@
     if (titleEl) titleEl.textContent = existing ? 'Edit profile' : 'Create profile';
     if (saveBtn) saveBtn.textContent = existing ? 'Save' : 'Create';
     const initialColor = existing ? existing.color : '#06b6d4';
-    const initialEmoji = existing ? existing.emoji : '🎧';
+    const initialEmoji = existing ? existing.emoji : 'headphones';
     if (nameInput) nameInput.value = existing ? existing.name : '';
-    if (emojiInput) emojiInput.value = initialEmoji;
     if (colorInput) colorInput.value = initialColor;
 
     renderPaletteSwatches(initialColor);
-    renderEmojiChoices(initialEmoji);
+    renderEmojiChoices(initialEmoji, initialColor);
     setModalVisible(modal, true);
     if (nameInput) setTimeout(() => nameInput.focus(), 40);
   }
@@ -450,7 +487,7 @@
     }
     const patch = {
       name: name.slice(0, 24),
-      emoji: emojiInput ? emojiInput.value.trim().slice(0, 16) : '🎧',
+      emoji: editingIcon || 'headphones',
       color: colorInput ? colorInput.value.trim() : '#8b5cf6'
     };
 

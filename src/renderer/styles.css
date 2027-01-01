@@ -16904,6 +16904,7 @@ body.hidden-window .ic-pane.active {
   font-size: 13px;
 }
 
+.profile-editor-icon-grid,
 .profile-emoji-choices,
 .profile-color-swatches {
   display: flex;
@@ -16911,19 +16912,32 @@ body.hidden-window .ic-pane.active {
   gap: 6px;
 }
 
+.profile-icon-option,
 .profile-emoji-btn {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--md-sys-color-outline, #888) 25%, transparent);
   background: transparent;
   font-size: 16px;
   cursor: pointer;
+  color: inherit;
 }
 
+.profile-icon-option.selected,
 .profile-emoji-btn.selected {
   border-color: var(--md-sys-color-primary, #8b5cf6);
-  background: color-mix(in srgb, var(--md-sys-color-primary, #8b5cf6) 20%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-primary, #8b5cf6) 14%, transparent);
+}
+
+.profile-svg-icon {
+  width: 1em;
+  height: 1em;
+  display: block;
+  flex-shrink: 0;
 }
 
 .profile-color-row {

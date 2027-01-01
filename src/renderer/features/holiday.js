@@ -824,6 +824,18 @@
     }
   }
 
+  let _lastSeasonalIcon = undefined;
+  function syncSeasonalIcon(theme) {
+    const next = theme === 'tet' ? 'tet' : null;
+    if (next === _lastSeasonalIcon) return;
+    _lastSeasonalIcon = next;
+    try {
+      if (typeof root.setSeasonalAppIcon === 'function') {
+        root.setSeasonalAppIcon(next);
+      }
+    } catch (_) {}
+  }
+
   function sync() {
     if (destroyed) return;
     const now = new Date();
@@ -862,6 +874,7 @@
 
     document.body.classList.toggle('holiday-on', theme === 'christmas');
     document.body.classList.toggle('tet-on', theme === 'tet');
+    syncSeasonalIcon(theme);
 
     const btn = typeof document.getElementById === 'function' ? document.getElementById('btn-holiday-theme') : null;
     if (btn) {
@@ -1162,6 +1175,7 @@
     removeLayers();
     document.body.classList.remove('holiday-on');
     document.body.classList.remove('tet-on');
+    syncSeasonalIcon('none');
   }
 
   function readZIndex(el) {

@@ -37,9 +37,36 @@
     '#ef4444'
   ]);
 
-  const PROFILE_EMOJIS = Object.freeze([
-    '🎧', '🎵', '🌙', '⚡', '🔥', '🌌', '🎹', '🎸', '🎙️', '☕', '💜', '🌊'
+  const PROFILE_ICONS = Object.freeze([
+    'headphones', 'music', 'moon', 'spark', 'flame', 'night-sky',
+    'piano', 'guitar', 'microphone', 'coffee', 'heart', 'waves'
   ]);
+
+  const LEGACY_EMOJI_TO_ICON = Object.freeze({
+    '🎧': 'headphones',
+    '🎵': 'music',
+    '🌙': 'moon',
+    '⚡': 'spark',
+    '🔥': 'flame',
+    '🌌': 'night-sky',
+    '🎹': 'piano',
+    '🎸': 'guitar',
+    '🎙️': 'microphone',
+    '🎙': 'microphone',
+    '☕': 'coffee',
+    '💜': 'heart',
+    '🌊': 'waves'
+  });
+
+  function normalizeProfileIcon(value) {
+    if (typeof value !== 'string') return 'headphones';
+    const trimmed = value.trim();
+    if (PROFILE_ICONS.includes(trimmed)) return trimmed;
+    if (Object.prototype.hasOwnProperty.call(LEGACY_EMOJI_TO_ICON, trimmed)) {
+      return LEGACY_EMOJI_TO_ICON[trimmed];
+    }
+    return 'headphones';
+  }
 
   // Explicit PC device-shared allowlist. Anything NOT listed here or matching
   // DEVICE_PREFIXES belongs exclusively to the active profile.
@@ -314,7 +341,7 @@
     const rawName = hasOwn(src, 'name') ? src.name : base.name;
     const name = trimGraphemes(rawName, MAX_NAME_LEN) || (base.id === DEFAULT_ID ? DEFAULT_NAME : 'Profile');
     const rawEmoji = hasOwn(src, 'emoji') ? src.emoji : base.emoji;
-    const emoji = trimGraphemes(rawEmoji, MAX_EMOJI_LEN) || DEFAULT_EMOJI;
+    const emoji = normalizeProfileIcon(rawEmoji);
     const rawColor = hasOwn(src, 'color') ? String(src.color || '').trim() : String(base.color || '');
     const color = COLOR_RE.test(rawColor) ? rawColor.toLowerCase() : DEFAULT_COLOR;
     const out = {
@@ -930,7 +957,9 @@
     PREFIX,
     DEFAULT_ID,
     PROFILE_COLORS,
-    PROFILE_EMOJIS,
+    PROFILE_ICONS,
+    LEGACY_EMOJI_TO_ICON,
+    normalizeProfileIcon,
     DEVICE_KEYS,
     DEVICE_PREFIXES,
     BACKUP_VERSION,

@@ -87,3 +87,11 @@ test('Phase 3: Unicode emojis in target UI controls are replaced with inline SVG
   assert.doesNotMatch(appJs, /<span class="pill-del">✕<\/span>/);
   assert.match(appJs, /<span class="pill-del"><svg /);
 });
+
+test('Phase 2: initAppIconPicker syncs with active Tet theme without overwriting eclipse_app_icon', () => {
+  const appJs = read('src/renderer/app.js');
+  const holidayJs = read('src/renderer/features/holiday.js');
+  assert.match(holidayJs, /function syncSeasonalIcon\(theme\)/);
+  assert.match(holidayJs, /_lastSeasonalIcon/);
+  assert.match(appJs, /initAppIconPicker[\s\S]*applyHomeAppIcon\(saved\);[\s\S]*EclipseHoliday[\s\S]*setSeasonalAppIcon\('tet'\)/);
+});

@@ -283,3 +283,15 @@ describe('profiles-core — secret-excluding allowlist backups & legacy .rfacc f
     assert.equal(strippedKeys.length, 9);
   });
 });
+
+describe('profiles-core — PROFILE_ICONS, LEGACY_EMOJI_TO_ICON, and normalizeProfileIcon()', () => {
+  it('maps legacy emojis and falls back to headphones', () => {
+    const core = require('../src/shared/profiles-core.js');
+    assert.equal(core.PROFILE_ICONS.length, 12);
+    assert.equal(core.normalizeProfileIcon('🎧'), 'headphones');
+    assert.equal(core.normalizeProfileIcon('🌌'), 'night-sky');
+    assert.equal(core.normalizeProfileIcon('piano'), 'piano');
+    assert.equal(core.normalizeProfileIcon('unknown-icon'), 'headphones');
+    assert.equal(core.normalizeProfileIcon(null), 'headphones');
+  });
+});

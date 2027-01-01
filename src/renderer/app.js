@@ -10719,6 +10719,12 @@ function bindCoverHoldZoom(wrapEl) {
       });
     }
     applyHomeAppIcon(saved);
+    const activeHoliday = window.EclipseHoliday && (typeof window.EclipseHoliday.currentTheme === 'function'
+      ? window.EclipseHoliday.currentTheme()
+      : (typeof window.EclipseHoliday.activeTheme === 'function' ? window.EclipseHoliday.activeTheme() : null));
+    if (activeHoliday === 'tet') {
+      setSeasonalAppIcon('tet');
+    }
   }
   initAppIconPicker();
 
