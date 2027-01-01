@@ -186,20 +186,41 @@ function runGUI() {
   }
   const { startServer, PORT, getServerToken, setActiveProfile: setServerActiveProfile } = require('../server/server');
   const discordRPC = require('./discord');
+  const { createDeepLinkRouter, registerProtocol } = require('./deep-link');
 
   let mainWindow = null;
+  const deepLinkRouter = createDeepLinkRouter({
+    onDispatch: (entry) => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed() && !mainWindow.webContents.isLoading()) {
+        safeSend(mainWindow, 'deep-link:playlist', entry);
+        return true;
+      }
+      return false;
+    }
+  });
   const allowMulti = !!readStartupConfig().multiInstance;
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock && !allowMulti) { app.quit(); return; }
   if (!gotLock && allowMulti) app.setPath('userData', `${app.getPath('userData')}-instance-${process.pid}`);
-  app.on('second-instance', () => {
-    if (allowMulti) return;
+  app.on('open-url', (event, rawUrl) => {
+    event.preventDefault();
+    deepLinkRouter.handleUrl(rawUrl);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
     }
   });
+  app.on('second-instance', (_event, argv) => {
+    if (allowMulti) return;
+    deepLinkRouter.handleArgv(argv);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+  deepLinkRouter.handleArgv(process.argv);
   let serverPort = PORT;
   let tray = null;
   let isQuitting = false;
@@ -702,6 +723,14 @@ function runGUI() {
       return { action: 'deny' };
     });
 
+    mainWindow.once('closed', () => {
+      deepLinkRouter.resetRendererReady();
+    });
+
+    mainWindow.webContents.on('did-start-loading', () => {
+      deepLinkRouter.resetRendererReady();
+    });
+
     mainWindow.webContents.on('did-finish-load', () => {
       try {
         const curUrl = mainWindow.webContents.getURL() || '';
@@ -1170,6 +1199,13 @@ ipcMain.on('window-minimize', () => {
         }
       });
       ipcMain.handle('get-gpu-compositing', () => { try { return String(app.getGPUFeatureStatus().gpu_compositing || ''); } catch (e) { return ''; } });
+      ipcMain.handle('power:is-on-battery', () => {
+        try {
+          return !!(powerMonitor && typeof powerMonitor.isOnBatteryPower === 'function' && powerMonitor.isOnBatteryPower());
+        } catch (_) {
+          return false;
+        }
+      });
       ipcMain.handle('launcher-info', () => getLauncherInfo());
       ipcMain.handle('install-launcher', () => installLauncher());
       ipcMain.handle('get-audio-output-info', async () => getSystemAudioOutputInfo());
@@ -1793,6 +1829,12 @@ ipcMain.on('window-minimize', () => {
       ipcMain.on('media-keys-active', () => { if (!mediaKeysActive) { mediaKeysActive = true; registerMediaKeys(); } });
       powerMonitor.on('resume', registerMediaKeys);
       powerMonitor.on('unlock-screen', registerMediaKeys);
+      const onPowerBattery = () => safeSend(mainWindow, 'power:battery-state', true);
+      const onPowerAc = () => safeSend(mainWindow, 'power:battery-state', false);
+      if (powerMonitor && typeof powerMonitor.on === 'function') {
+        powerMonitor.on('on-battery', onPowerBattery);
+        powerMonitor.on('on-ac', onPowerAc);
+      }
       let stemJobManager = null;
       let stemIpcRegistration = null;
       let stemShutdownPromise = null;
@@ -1831,6 +1873,10 @@ ipcMain.on('window-minimize', () => {
         safeStorage
       });
       app.on('will-quit', (event) => {
+        if (powerMonitor && typeof powerMonitor.removeListener === 'function') {
+          try { powerMonitor.removeListener('on-battery', onPowerBattery); } catch (_) {}
+          try { powerMonitor.removeListener('on-ac', onPowerAc); } catch (_) {}
+        }
         try {
           if (tvSessionManager && typeof tvSessionManager.dispose === 'function') {
             tvSessionManager.dispose();
@@ -1930,6 +1976,8 @@ ipcMain.on('window-minimize', () => {
       });
 
       ipcMain.handle('get-app-version', () => app.getVersion());
+
+      ipcMain.handle('deep-link:consume-pending', () => deepLinkRouter.consumePending());
 
       ipcMain.handle('save-playlists-json', async (event, payload) => {
         const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
@@ -4064,6 +4112,7 @@ ipcMain.on('window-minimize', () => {
 
       let stemIpcInitialized = false;
       app.whenReady().then(() => {
+        registerProtocol(app, process);
         (async () => {
           try {
             await externalSessionService.initialize();

@@ -33,6 +33,7 @@ let ytmAuth = new YtmAuthManager(DATA_DIR);
 let ytmLibraryService = new YtmLibraryService(ytmAuth);
 const { getTempCookieManager, isCookiePayloadAuthenticated } = require('../shared/temp-cookie-manager');
 const { selectPlaybackCandidate } = require('../shared/track-identity');
+const sponsorBlockCore = require('../shared/sponsorblock-core');
 const tempCookieMgr = getTempCookieManager(DATA_DIR);
 // Clean up any orphan temporary jars on server startup
 try { tempCookieMgr.sweepStaleCookieJars(); } catch (_) {}
@@ -8435,6 +8436,7 @@ const TOKEN_PROTECTED_ROUTES = new Set([
   '/api/track-source',
   '/api/track-source/block',
   '/api/track-source/reset',
+  '/api/sponsorblock',
   '/api/audio-proxy',
   '/proxy'
 ]);
@@ -8605,44 +8607,110 @@ async function fetchCanvasForTrack(title, artist, videoId) {
   return finalResult;
 }
 
+const SPONSORBLOCK_CACHE_MAX = 250;
+const SPONSORBLOCK_POSITIVE_TTL_MS = 60 * 60 * 1000;
+const SPONSORBLOCK_NEGATIVE_TTL_MS = 15 * 60 * 1000;
+const SPONSORBLOCK_TIMEOUT_MS = 4000;
 const sponsorBlockCache = new Map();
-function fetchSponsorBlockSegments(videoId) {
-  if (!videoId || typeof videoId !== 'string') return Promise.resolve([]);
-  if (sponsorBlockCache.has(videoId)) {
-    return Promise.resolve(sponsorBlockCache.get(videoId));
+
+function getCachedSponsorBlock(videoId) {
+  const entry = sponsorBlockCache.get(videoId);
+  if (!entry) return { hit: false, segments: [] };
+  if (typeof entry.expiresAt !== 'number' || Date.now() >= entry.expiresAt) {
+    sponsorBlockCache.delete(videoId);
+    return { hit: false, segments: [] };
   }
-  return new Promise((resolve) => {
-    const categories = JSON.stringify(['sponsor', 'intro', 'outro', 'selfpromo', 'music_offtopic', 'interaction', 'preview', 'filler']);
-    const url = `https://sponsor.ajay.app/api/skipSegments?videoID=${encodeURIComponent(videoId)}&categories=${encodeURIComponent(categories)}`;
-    const req = https.get(url, {
-      headers: { 'User-Agent': 'Eclipse-Music-Player' },
-      timeout: 4000
-    }, (res) => {
-      if (res.statusCode !== 200) {
-        sponsorBlockCache.set(videoId, []);
-        return resolve([]);
-      }
-      let raw = '';
-      res.on('data', chunk => raw += chunk);
-      res.on('end', () => {
-        try {
-          const list = JSON.parse(raw);
-          const segments = Array.isArray(list) ? list.map(item => ({
-            category: item.category,
-            start: item.segment && item.segment[0],
-            end: item.segment && item.segment[1]
-          })).filter(s => typeof s.start === 'number' && typeof s.end === 'number' && s.end > s.start) : [];
-          if (sponsorBlockCache.size > 200) sponsorBlockCache.clear();
-          sponsorBlockCache.set(videoId, segments);
-          resolve(segments);
-        } catch (_) {
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', () => resolve([]));
-    req.on('timeout', () => { req.destroy(); resolve([]); });
+  // Refresh LRU order on read
+  sponsorBlockCache.delete(videoId);
+  sponsorBlockCache.set(videoId, entry);
+  return { hit: true, segments: entry.segments };
+}
+
+function setCachedSponsorBlock(videoId, segments, ttlMs, maxEntries = SPONSORBLOCK_CACHE_MAX) {
+  if (!sponsorBlockCore.isValidYouTubeVideoId(videoId)) return;
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) return;
+  sponsorBlockCache.delete(videoId);
+  while (sponsorBlockCache.size >= maxEntries) {
+    const oldestKey = sponsorBlockCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    sponsorBlockCache.delete(oldestKey);
+  }
+  sponsorBlockCache.set(videoId, {
+    segments,
+    expiresAt: Date.now() + ttlMs
   });
+}
+
+function computeSponsorBlockHashPrefix(videoId, hashFn = crypto.createHash) {
+  if (!sponsorBlockCore.isValidYouTubeVideoId(videoId)) return null;
+  try {
+    const digest = hashFn('sha256').update(videoId, 'utf8').digest('hex');
+    const prefix = typeof digest === 'string' ? digest.slice(0, 4).toLowerCase() : '';
+    return sponsorBlockCore.isValidHashPrefix(prefix) ? prefix : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function fetchSponsorBlockSegments(videoId, options = {}) {
+  if (!sponsorBlockCore.isValidYouTubeVideoId(videoId)) return [];
+
+  const cached = getCachedSponsorBlock(videoId);
+  if (cached.hit) return cached.segments;
+
+  const hashFn = typeof options.createHash === 'function' ? options.createHash : crypto.createHash;
+  const prefix4 = computeSponsorBlockHashPrefix(videoId, hashFn);
+  // Fail closed: never send a raw YouTube video ID to the upstream service.
+  if (!prefix4) return [];
+
+  const fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : global.fetch;
+  if (typeof fetchImpl !== 'function') return [];
+
+  const maxEntries = Number.isInteger(options.cacheMax) && options.cacheMax > 0
+    ? options.cacheMax
+    : SPONSORBLOCK_CACHE_MAX;
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : SPONSORBLOCK_TIMEOUT_MS;
+
+  const categories = JSON.stringify(sponsorBlockCore.VALID_CATEGORIES);
+  const sbUrl = `https://sponsor.ajay.app/api/skipSegments/${prefix4}?categories=${encodeURIComponent(categories)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    try { controller.abort(); } catch (_) {}
+  }, timeoutMs);
+
+  try {
+    const res = await fetchImpl(sbUrl, {
+      headers: { 'User-Agent': 'Eclipse-Music-Player' },
+      signal: controller.signal
+    });
+    if (!res) return [];
+    if (res.status === 404) {
+      setCachedSponsorBlock(videoId, [], SPONSORBLOCK_NEGATIVE_TTL_MS, maxEntries);
+      return [];
+    }
+    if (!res.ok) {
+      // Do not negative-cache transient or rate-limit responses (429, 5xx, etc.).
+      return [];
+    }
+    const list = await res.json();
+    const isValidBucketList = Array.isArray(list) && list.every(
+      (entry) => entry && typeof entry === 'object' && typeof entry.videoID === 'string' && Array.isArray(entry.segments)
+    );
+    if (!isValidBucketList) {
+      // Do not cache malformed or unexpected upstream payloads.
+      return [];
+    }
+    const segments = sponsorBlockCore.parseSegments(list, videoId);
+    setCachedSponsorBlock(videoId, segments, SPONSORBLOCK_POSITIVE_TTL_MS, maxEntries);
+    return segments;
+  } catch (_) {
+    // Do not negative-cache network, timeout, or parse failures; never log raw video IDs.
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function ytmInnerTubePost(endpoint, payload) {
@@ -13415,9 +13483,13 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
   }
 
   if (parsedUrl.pathname === '/api/sponsorblock') {
-    const videoId = parsedUrl.query.videoId || '';
+    const videoId = String(parsedUrl.query.videoId || '').trim();
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Content-Type', 'application/json');
+    if (!sponsorBlockCore.isValidYouTubeVideoId(videoId)) {
+      res.writeHead(200);
+      return res.end(JSON.stringify({ success: true, segments: [] }));
+    }
     const segs = await fetchSponsorBlockSegments(videoId);
     res.writeHead(200);
     return res.end(JSON.stringify({ success: true, segments: segs }));
@@ -14154,7 +14226,7 @@ async function resolveAndDownloadTrack(trackId, options = {}) {
 
 function stopServer() { ytmAuth.stopRotationTimer(); return new Promise((resolve) => { if (!server || !server.listening) return resolve(); server.close(() => resolve()); }); }
 
-module.exports = { stopServer, setActiveProfile, getActiveProfileId, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl, findCachedFile, findCachedFileByMeta, findDownloadedFile, findDownloadedFileById, getDownloadsDir, getLibraryItemPath, downloadTrackToDisk, cacheResolvedStreamToDisk, resolveAndDownloadTrack };
+module.exports = { stopServer, setActiveProfile, getActiveProfileId, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, sponsorBlockCache, fetchSponsorBlockSegments, computeSponsorBlockHashPrefix, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl, findCachedFile, findCachedFileByMeta, findDownloadedFile, findDownloadedFileById, getDownloadsDir, getLibraryItemPath, downloadTrackToDisk, cacheResolvedStreamToDisk, resolveAndDownloadTrack };
 
 if (require.main === module) {
   startServer();

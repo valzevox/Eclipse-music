@@ -21,6 +21,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getServerPort: () => ipcRenderer.invoke('get-server-port'),
   setAppProxy: (proxyUrl) => ipcRenderer.invoke('set-app-proxy', proxyUrl),
   getGpuCompositing: () => ipcRenderer.invoke('get-gpu-compositing'),
+  isOnBatteryPower: () => ipcRenderer.invoke('power:is-on-battery'),
+  onBatteryState: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_e, onBattery) => cb(!!onBattery);
+    ipcRenderer.on('power:battery-state', handler);
+    return () => ipcRenderer.removeListener('power:battery-state', handler);
+  },
   pickMedia: () => ipcRenderer.invoke('pick-media'),
   importAudioFiles: () => ipcRenderer.invoke('import-audio-files'),
   pickLocalFiles: () => ipcRenderer.invoke('pick-local-files'),
@@ -189,6 +196,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchYouTubeAlbumTracks: (albumId, opts) => ipcRenderer.invoke('fetch-youtube-album-tracks', albumId, opts),
   savePlaylistsJson: (payload) => ipcRenderer.invoke('save-playlists-json', payload),
   showPlaylistContextMenu: (playlistId) => ipcRenderer.invoke('show-playlist-context-menu', playlistId),
+  consumePendingDeepLink: () => ipcRenderer.invoke('deep-link:consume-pending'),
+  onDeepLinkPlaylist: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const sub = (_e, data) => cb(data);
+    ipcRenderer.on('deep-link:playlist', sub);
+    return () => ipcRenderer.removeListener('deep-link:playlist', sub);
+  },
   accountExport: (payload) => ipcRenderer.invoke('account-export', payload),
   accountImport: () => ipcRenderer.invoke('account-import'),
   storageInitSync: () => ipcRenderer.sendSync('storage-get-all-sync'),

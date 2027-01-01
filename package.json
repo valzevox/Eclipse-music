@@ -158,6 +158,14 @@
         ]
       }
     ],
+    "protocols": [
+      {
+        "name": "Eclipse",
+        "schemes": [
+          "eclipse"
+        ]
+      }
+    ],
     "afterPack": "src/main/afterPack.js"
   }
 }

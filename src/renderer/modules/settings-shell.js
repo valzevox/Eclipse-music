@@ -130,7 +130,7 @@
     'slider-viz-sens': ['visualizer', 'sensitivity', 'reactivity', 'wave'],
     'btn-perf-mode': ['performance', 'perf', 'fast', 'cpu', 'gpu', 'lag', 'battery', 'low spec'],
     'setting-sidebar-home-customizer': ['sidebar', 'home', 'order', 'drag', 'layout', 'reorder'],
-    'setting-seasonal-effects': ['holiday', 'christmas', 'snow', 'snowfall', 'winter', 'seasonal', 'effects'],
+    'setting-seasonal-effects': ['holiday', 'christmas', 'snow', 'snowfall', 'winter', 'tet', 'lunar new year', 'new year', 'blossom', 'lantern', 'hoa mai', 'hoa dao', 'seasonal', 'effects'],
     'setting-palette-style': ['palette', 'color scheme', 'tonal', 'accent'],
     'setting-eclipse-studio-palettes': ['palette', 'preset', 'studio', 'neon', 'color', 'theme'],
     'settings-custom-color-input': ['accent', 'color', 'hex', 'hue', 'tint', 'primary'],
@@ -895,7 +895,7 @@
     const themeEl = document.getElementById('settings-status-theme');
     if (themeEl) {
       const mode = document.body.classList.contains('light') ? 'Light' : 'Dark';
-      const seasonal = document.body.classList.contains('holiday-on');
+      const seasonal = document.body.classList.contains('holiday-on') || document.body.classList.contains('tet-on');
       themeEl.textContent = seasonal ? `${mode} · Seasonal` : mode;
     }
 
