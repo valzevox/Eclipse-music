@@ -204,8 +204,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('deep-link:playlist', sub);
     return () => ipcRenderer.removeListener('deep-link:playlist', sub);
   },
-  accountExport: (payload) => ipcRenderer.invoke('account-export', payload),
-  accountImport: () => ipcRenderer.invoke('account-import'),
   storageInitSync: () => ipcRenderer.sendSync('storage-get-all-sync'),
   storageSaveBatch: (data) => ipcRenderer.send('storage-save-batch', data),
   storageSaveSync: (data) => ipcRenderer.sendSync('storage-save-sync', data),

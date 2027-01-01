@@ -269,8 +269,8 @@ function captureSongQualitySnapshot(requestedValue) {
   const rawQualityKey = (typeof window !== 'undefined' && window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
     ? window.EclipseProfiles.rawKey('eclipse_audio_quality')
     : 'eclipse_audio_quality';
-  const storageMapValue = (typeof window !== 'undefined' && window.__RIFF_STORAGE_MAP__ && typeof window.__RIFF_STORAGE_MAP__ === 'object')
-    ? (Object.prototype.hasOwnProperty.call(window.__RIFF_STORAGE_MAP__, rawQualityKey) ? window.__RIFF_STORAGE_MAP__[rawQualityKey] : null)
+  const storageMapValue = (typeof window !== 'undefined' && window.__ECLIPSE_STORAGE_MAP__ && typeof window.__ECLIPSE_STORAGE_MAP__ === 'object')
+    ? (Object.prototype.hasOwnProperty.call(window.__ECLIPSE_STORAGE_MAP__, rawQualityKey) ? window.__ECLIPSE_STORAGE_MAP__[rawQualityKey] : null)
     : null;
   return {
     requestedValue: requestedValue ?? null,
@@ -288,7 +288,7 @@ function logSongQualityDiagnostic(stage, requestedValue) {
   if (requestedValue === 'high' || requestedValue === 'max') {
     const failedSteps = [];
     if (snap.localStorageReadback !== requestedValue) failedSteps.push(`localStorageReadback=${snap.localStorageReadback}`);
-    if (typeof window !== 'undefined' && window.__RIFF_STORAGE_MAP__ && snap.storageMapValue !== requestedValue) {
+    if (typeof window !== 'undefined' && window.__ECLIPSE_STORAGE_MAP__ && snap.storageMapValue !== requestedValue) {
       failedSteps.push(`storageMap=${snap.storageMapValue}`);
     }
     if (snap.selectedOption !== requestedValue) failedSteps.push(`selectedOption=${snap.selectedOption}`);
@@ -516,10 +516,10 @@ let customThemes = [];
 let appCssCache = null;
 
 function applyCustomStyles() {
-  document.querySelectorAll('style[data-riff-custom]').forEach((n) => n.remove());
+  document.querySelectorAll('style[data-eclipse-custom]').forEach((n) => n.remove());
   customThemes.filter((t) => t.enabled).forEach((t) => {
     const s = document.createElement('style');
-    s.dataset.riffCustom = 'theme';
+    s.dataset.eclipseCustom = 'theme';
     s.dataset.themeId = t.id;
     s.textContent = t.css;
     document.head.appendChild(s);
@@ -527,7 +527,7 @@ function applyCustomStyles() {
   const userCss = localStorage.getItem('eclipse_custom_css') || '';
   if (userCss.trim()) {
     const s = document.createElement('style');
-    s.dataset.riffCustom = 'user';
+    s.dataset.eclipseCustom = 'user';
     s.textContent = userCss;
     document.head.appendChild(s);
   }
@@ -671,7 +671,7 @@ function createPluginApi(p) {
     toast: (message, type) => showToast(String(message), type || 'info'),
     addStyle(css) {
       const s = document.createElement('style');
-      s.dataset.riffCustom = 'plugin';
+      s.dataset.eclipseCustom = 'plugin';
       s.dataset.plugin = p.file;
       s.textContent = css;
       document.head.appendChild(s);
@@ -749,7 +749,7 @@ function runPlugin(p) {
   if (loadedPlugins.has(p.file)) return;
   try {
     const api = createPluginApi(p);
-    const fn = new Function('Riff', 'plugin', `${p.code}\n//# sourceURL=riff-plugin-${p.file}`);
+    const fn = new Function('Eclipse', 'plugin', `${p.code}\n//# sourceURL=eclipse-plugin-${p.file}`);
     const result = fn(api, api.plugin);
     loadedPlugins.set(p.file, { stop: result && typeof result.stop === 'function' ? result.stop : null });
   } catch (e) { reportPluginError(p.file, e); }
@@ -868,8 +868,8 @@ function defineEclipseMonacoTheme(monaco) {
   const high = hex('--md-sys-color-surface-container-high-solid', '#2b2930');
   const primary = hex('--md-sys-color-primary', '#d0bcff');
   const lum = (h) => { const n = parseInt(h.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
-  monaco.editor.defineTheme('riff', { base: lum(bg) < 0.5 ? 'vs-dark' : 'vs', inherit: true, rules: [], colors: { 'editor.background': bg, 'editorGutter.background': bg, 'minimap.background': bg, 'editor.lineHighlightBackground': high, 'editorCursor.foreground': primary, 'editor.selectionBackground': primary + '55' } });
-  monaco.editor.setTheme('riff');
+  monaco.editor.defineTheme('eclipse', { base: lum(bg) < 0.5 ? 'vs-dark' : 'vs', inherit: true, rules: [], colors: { 'editor.background': bg, 'editorGutter.background': bg, 'minimap.background': bg, 'editor.lineHighlightBackground': high, 'editorCursor.foreground': primary, 'editor.selectionBackground': primary + '55' } });
+  monaco.editor.setTheme('eclipse');
 }
 
 async function openCssEditor() {
@@ -882,7 +882,7 @@ async function openCssEditor() {
   cssEditorInstance = monaco.editor.create(document.getElementById('css-editor-host'), {
     value: localStorage.getItem('eclipse_custom_css') || '/* Your CSS goes here. Example:\n.btn-pill-primary { border-radius: 8px; }\n*/\n',
     language: 'css',
-    theme: 'riff',
+    theme: 'eclipse',
     automaticLayout: true,
     minimap: { enabled: true },
     fontSize: 14,
@@ -1022,11 +1022,11 @@ function applyWelcomeResult(d) {
     }
   }
   if (d.toggles) {
-    setSwitch(document.getElementById('btn-show-local'), d.toggles.riff_show_local);
-    setSwitch(document.getElementById('btn-search-artists'), d.toggles.riff_search_artists);
-    setSwitch(document.getElementById('btn-no-hand-cursor'), d.toggles.riff_no_hand_cursor);
-    setSwitch(document.getElementById('btn-perf-mode'), d.toggles.riff_perf_mode);
-    if (d.toggles.riff_custom_bg_enabled && d.background) {
+    setSwitch(document.getElementById('btn-show-local'), d.toggles.eclipse_show_local);
+    setSwitch(document.getElementById('btn-search-artists'), d.toggles.eclipse_search_artists);
+    setSwitch(document.getElementById('btn-no-hand-cursor'), d.toggles.eclipse_no_hand_cursor);
+    setSwitch(document.getElementById('btn-perf-mode'), d.toggles.eclipse_perf_mode);
+    if (d.toggles.eclipse_custom_bg_enabled && d.background) {
       localStorage.setItem('eclipse_bg_url', d.background);
       if (typeof updateCustomBg === 'function') updateCustomBg();
       if (typeof onBackgroundChanged === 'function') onBackgroundChanged('custom', true);

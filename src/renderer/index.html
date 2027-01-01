@@ -1902,7 +1902,7 @@
               </div>
               <p class="profile-settings-desc">Isolated local library, playlists, favorites, history, queue, appearance, sync group, and encrypted provider vaults per profile. Device settings stay shared.</p>
               <div class="profiles-settings-list" id="profiles-settings-list"></div>
-              <p class="profile-legacy-note">Portable Backup (v1) uses an allowlist and excludes secrets and sync keys. Legacy .rfacc uses a fixed key for compatibility only and strips secrets on export/import.</p>
+              <p class="profile-legacy-note">Portable Backup (v1) uses an allowlist and excludes secrets and sync keys.</p>
             </div>
 
             <div class="setting-item p2p-sync-card" id="card-p2p-sync">
@@ -2402,35 +2402,6 @@
               </div>
             </div>
 
-            <div class="setting-item" id="export-account-item">
-              <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary);">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                  </div>
-                  <div style="display: flex; flex-direction: column;">
-                    <span class="setting-name">Export Eclipse account (.rfacc)</span>
-                    <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Backup full library, playlists, settings and history</span>
-                  </div>
-                </div>
-                <button class="btn-outline-pill" id="btn-export-account" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1)); flex-shrink: 0;">Export</button>
-              </div>
-            </div>
-
-            <div class="setting-item" id="import-account-item">
-              <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary);">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                  </div>
-                  <div style="display: flex; flex-direction: column;">
-                    <span class="setting-name">Import Eclipse account (.rfacc)</span>
-                    <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Restore entire account from encrypted binary backup</span>
-                  </div>
-                </div>
-                <button class="btn-outline-pill" id="btn-import-account" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1)); flex-shrink: 0;">Import</button>
-              </div>
-            </div>
             </div>
           </div>
 

@@ -27,7 +27,7 @@ function readConfig() {
 }
 
 function resolveDataDir() {
-  const override = process.env.ECLIPSE_DATA_DIR || process.env.RIFF_DATA_DIR;
+  const override = process.env.ECLIPSE_DATA_DIR;
   if (override && override.trim()) {
     try { return path.resolve(override.trim()); } catch (e) {}
   }
@@ -74,8 +74,8 @@ const METADATA_PATH = path.join(DATA_DIR, 'metadata.json');
 const LIBRARY_DIR = path.join(DATA_DIR, 'library');
 const LIBRARY_PATH = path.join(DATA_DIR, 'library.json');
 const BIN_DIR = path.join(DATA_DIR, 'bin');
-const TUTORIAL_MARKER = IS_WIN ? 'C:\\Eclipse\\.eclipsetutorial' : path.join(os.homedir(), '.rifftutorial');
-const TUTORIAL_MARKER_FALLBACK = path.join(DATA_DIR, '.rifftutorial');
+const TUTORIAL_MARKER = IS_WIN ? 'C:\\Eclipse\\.eclipsetutorial' : path.join(os.homedir(), '.eclipsetutorial');
+const TUTORIAL_MARKER_FALLBACK = path.join(DATA_DIR, '.eclipsetutorial');
 const STARTUP_PATH = path.join(DATA_DIR, 'startup.json');
 function readStartupConfig() { try { return JSON.parse(fs.readFileSync(STARTUP_PATH, 'utf8')) || {}; } catch (e) { return {}; } }
 function writeStartupConfig(patch) {
@@ -164,10 +164,8 @@ function resolveBinary(name) {
   const exe = IS_WIN ? `${name}.exe` : name;
   const suffix = name.replace(/[^a-z0-9]/gi, '').toUpperCase();
   const envKey = `ECLIPSE_${suffix}`;
-  const legacyEnvKey = `RIFF_${suffix}`;
   const candidates = [
     process.env[envKey],
-    process.env[legacyEnvKey],
     path.join(BIN_DIR, exe),
     process.resourcesPath && path.join(process.resourcesPath, 'bin', exe),
     path.join(__dirname, '../../bin', exe)

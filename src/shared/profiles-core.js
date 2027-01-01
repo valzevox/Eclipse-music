@@ -920,7 +920,7 @@
     };
   }
 
-  // Filters legacy .rfacc imports so secrets, sync keys, profile registry,
+  // Filters legacy imports so secrets, sync keys, profile registry,
   // and other profiles' namespaced keys cannot be imported or leak across profiles.
   function filterLegacyImportKeys(rawMap) {
     const filtered = {};

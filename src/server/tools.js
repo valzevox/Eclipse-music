@@ -181,7 +181,7 @@ async function installFfmpeg() {
   const sums = await getText(`${base}/checksums.sha256`);
   const want = expectedHash(sums, asset.name);
   if (!want) throw new Error(`No checksum published for ${asset.name}`);
-  const archive = path.join(os.tmpdir(), `riff-${asset.name}`);
+  const archive = path.join(os.tmpdir(), `eclipse-${asset.name}`);
   const got = await downloadFile(`${base}/${asset.name}`, archive);
   if (got !== want) { fs.rmSync(archive, { force: true }); throw new Error('ffmpeg checksum mismatch'); }
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-ffmpeg-'));
