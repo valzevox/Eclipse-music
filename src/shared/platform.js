@@ -85,13 +85,43 @@ function writeStartupConfig(patch) {
     return true;
   } catch (e) { return false; }
 }
-function tutorialDone() {
-  return (
-    fs.existsSync(TUTORIAL_MARKER) ||
-    fs.existsSync(TUTORIAL_MARKER_FALLBACK) ||
-    fs.existsSync(path.join(DATA_DIR, 'eclipse-library.db')) ||
-    fs.existsSync(path.join(DATA_DIR, 'storage.json'))
-  );
+function safeExists(filePath, existsFn = fs.existsSync) {
+  try {
+    return Boolean(filePath && existsFn(filePath));
+  } catch (_) {
+    return false;
+  }
+}
+
+function tutorialDone(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const existsFn = typeof opts.existsSync === 'function' ? opts.existsSync : fs.existsSync;
+  const rawUserDataPath = typeof opts.userDataPath === 'string'
+    ? opts.userDataPath.trim()
+    : '';
+  const userDataPath = rawUserDataPath ? path.resolve(path.normalize(rawUserDataPath)) : '';
+  const legacyMarker = IS_WIN ? 'C:\\Eclipse\\.rifftutorial' : path.join(os.homedir(), '.rifftutorial');
+  const legacyFallback = path.join(DATA_DIR, '.rifftutorial');
+
+  const candidates = [
+    TUTORIAL_MARKER,
+    TUTORIAL_MARKER_FALLBACK,
+    legacyMarker,
+    legacyFallback,
+    path.join(DATA_DIR, 'eclipse-library.db'),
+    path.join(DATA_DIR, 'storage.json'),
+  ];
+
+  if (userDataPath) {
+    candidates.push(
+      path.join(userDataPath, 'eclipse-library.db'),
+      path.join(userDataPath, 'storage.json'),
+      path.join(userDataPath, '.eclipsetutorial'),
+      path.join(userDataPath, '.rifftutorial')
+    );
+  }
+
+  return candidates.some((candidate) => safeExists(candidate, existsFn));
 }
 function markTutorialDone() {
   for (const file of [TUTORIAL_MARKER, TUTORIAL_MARKER_FALLBACK]) {

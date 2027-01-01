@@ -11929,133 +11929,38 @@ function bindCoverHoldZoom(wrapEl) {
       modal.classList.remove('hidden');
     }
 
-    function restoreButton() {
-      manualUpdateCheck = false;
-      if (checkTimeoutId) {
-        clearTimeout(checkTimeoutId);
-        checkTimeoutId = null;
-      }
-      if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = originalBtnHtml;
-      }
-    }
-
-    function isNewerVersion(latest, current) {
-      const p1 = String(latest || '').split('.').map(n => parseInt(n, 10) || 0);
-      const p2 = String(current || '').split('.').map(n => parseInt(n, 10) || 0);
-      for (let i = 0; i < Math.max(p1.length, p2.length); i++) {
-        const a = p1[i] || 0;
-        const b = p2[i] || 0;
-        if (a > b) return true;
-        if (a < b) return false;
-      }
-      return false;
-    }
-
-    async function checkDirectFromRenderer(seq = manualCheckSeq) {
-      const wasManual = !!manualUpdateCheck;
-      try {
-        if (!navigator.onLine) {
-          if (seq !== manualCheckSeq) return;
-          restoreButton();
-          showToast('Could not check for updates', 'error');
-          return;
+    const manualUpdateController = window.EclipseManualUpdateController.createManualUpdateController({
+      api,
+      currentAppVersion,
+      onStartChecking: () => {
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = `<svg class="g-spinner" style="width:14px;height:14px;margin-right:6px;" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20"/></svg><span>Checking...</span>`;
         }
-        const res = await fetch('https://api.github.com/repos/valzevox/Eclipse-music/releases/latest', {
-          headers: { 'User-Agent': 'Eclipse-Player' }
-        });
-        if (seq !== manualCheckSeq) return;
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const json = await res.json();
-        if (seq !== manualCheckSeq) return;
-        const latestVersion = (json.tag_name || '').replace(/^v/i, '');
-        fallbackReleaseUrl = json.html_url || 'https://github.com/valzevox/Eclipse-music/releases/latest';
-        if (isNewerVersion(latestVersion, currentAppVersion)) {
-          latestUpdateInfo = {
-            version: latestVersion,
-            releaseNotes: json.body || '',
-            publishedAt: json.published_at || '',
-            htmlUrl: fallbackReleaseUrl,
-            canInstall: false
-          };
-          restoreButton();
-          populateOtaUpdateSheet(latestUpdateInfo, { isManual: wasManual });
-        } else {
-          restoreButton();
-          showToast('You are using the latest version of Eclipse!', 'success');
+      },
+      onRestoreButton: () => {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = originalBtnHtml;
         }
-      } catch (err) {
-        if (seq !== manualCheckSeq) return;
-        restoreButton();
-        showToast('Could not check for updates', 'error');
-      }
-    }
+      },
+      showToast,
+      populateOtaUpdateSheet,
+      getIsWaitingToRestart: () => isWaitingToRestart,
+      setIsWaitingToRestart: (val) => { isWaitingToRestart = val; },
+      setLatestUpdateInfo: (info) => { latestUpdateInfo = info; },
+      setCanNativeInstall: (val) => { canNativeInstall = val; },
+      setFallbackReleaseUrl: (url) => { fallbackReleaseUrl = url; },
+    });
+
+    const restoreButton = () => manualUpdateController.restoreButton();
 
     if (btn) {
-      btn.addEventListener('click', async () => {
-        if (manualUpdateCheck) return;
-        manualUpdateCheck = true;
-        const seq = ++manualCheckSeq;
-        btn.disabled = true;
-        btn.innerHTML = `<svg class="g-spinner" style="width:14px;height:14px;margin-right:6px;" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20"/></svg><span>Checking...</span>`;
-
-        if (!api || !api.checkForUpdates) {
-          checkDirectFromRenderer(seq);
-          return;
-        }
-
-        checkTimeoutId = setTimeout(() => {
-          if (manualUpdateCheck && seq === manualCheckSeq) {
-            checkDirectFromRenderer(seq);
-          }
-        }, 15000);
-
-        try {
-          const r = await api.checkForUpdates();
-          if (r && r.ok === false && seq === manualCheckSeq) {
-            if (checkTimeoutId) clearTimeout(checkTimeoutId);
-            checkDirectFromRenderer(seq);
-          }
-        } catch (_) {
-          if (seq === manualCheckSeq) {
-            if (checkTimeoutId) clearTimeout(checkTimeoutId);
-            checkDirectFromRenderer(seq);
-          }
-        }
-      });
+      btn.addEventListener('click', () => manualUpdateController.startManualCheck());
     }
 
     if (api && api.onUpdateAvailable) {
-      api.onUpdateAvailable(async (info) => {
-        const wasManual = !!manualUpdateCheck;
-        const seq = manualCheckSeq;
-        restoreButton();
-        if (wasManual && seq !== manualCheckSeq) return;
-        latestUpdateInfo = { ...(info || {}) };
-        canNativeInstall = !!info?.canInstall;
-
-        const hasImg = latestUpdateInfo.releaseNotes && /<img/i.test(latestUpdateInfo.releaseNotes);
-        const hasPublishedAt = !!latestUpdateInfo.publishedAt;
-
-        if (!hasImg || !hasPublishedAt) {
-          try {
-            const res = await fetch('https://api.github.com/repos/valzevox/Eclipse-music/releases/latest', {
-              headers: { 'User-Agent': 'Eclipse-Player' }
-            });
-            if (res.ok) {
-              const gh = await res.json();
-              if (gh.body) latestUpdateInfo.releaseNotes = gh.body;
-              if (gh.published_at) latestUpdateInfo.publishedAt = gh.published_at;
-              if (gh.html_url) latestUpdateInfo.htmlUrl = gh.html_url;
-              if (gh.tag_name && !latestUpdateInfo.version) latestUpdateInfo.version = gh.tag_name;
-            }
-          } catch (_) {}
-        }
-
-        if (wasManual && seq !== manualCheckSeq) return;
-        populateOtaUpdateSheet(latestUpdateInfo, { isManual: wasManual });
-      });
+      api.onUpdateAvailable((info) => manualUpdateController.handleUpdateAvailable(info));
     }
 
     const onDownloaded = (info) => {
@@ -12093,26 +11998,11 @@ function bindCoverHoldZoom(wrapEl) {
     }
 
     if (api && api.onUpdateNotAvailable) {
-      api.onUpdateNotAvailable(() => {
-        const wasManual = manualUpdateCheck;
-        restoreButton();
-        if (wasManual) {
-          showToast('You are using the latest version of Eclipse!', 'success');
-        }
-      });
+      api.onUpdateNotAvailable((info) => manualUpdateController.handleUpdateNotAvailable(info));
     }
 
     if (api && api.onUpdateError) {
-      api.onUpdateError((err) => {
-        const wasManual = manualUpdateCheck;
-        restoreButton();
-        if (isWaitingToRestart) {
-          isWaitingToRestart = false;
-          showToast(err?.message || 'Update installation failed', 'error');
-        } else if (wasManual) {
-          showToast(err?.message || 'Could not check for updates', 'error');
-        }
-      });
+      api.onUpdateError((err) => manualUpdateController.handleUpdateError(err));
     }
 
     if (api && api.onUpdateProgress) {

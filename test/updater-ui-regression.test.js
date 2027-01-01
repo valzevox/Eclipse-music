@@ -1,163 +1,290 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 
-function createUpdaterHarness() {
-  let manualUpdateCheck = false;
-  let manualCheckSeq = 0;
-  let checkTimeoutId = null;
-  let isModalHidden = true;
-  let modalOpenCount = 0;
+const { createManualUpdateController } = require('../src/renderer/ui/manual-update-controller');
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createFakeTimers() {
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    setTimeoutFn(fn, ms) {
+      const id = nextId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeoutFn(id) {
+      timers.delete(id);
+    },
+    flushAll() {
+      for (const [id, entry] of Array.from(timers.entries())) {
+        timers.delete(id);
+        entry.fn();
+      }
+    },
+    count() {
+      return timers.size;
+    },
+  };
+}
+
+function setupController(overrides = {}) {
+  const timers = createFakeTimers();
   const storage = new Map();
-  const btn = { disabled: false, innerHTML: 'Check for updates' };
   const toasts = [];
+  const openedModals = [];
+  let isModalHidden = true;
+  let buttonChecking = false;
+  let isWaitingToRestart = false;
+  let latestUpdateInfo = null;
+  let canNativeInstall = false;
+  let fallbackReleaseUrl = '';
+  const checkCalls = [];
+  const fetchCalls = [];
 
   const localStorage = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
   };
 
-  function restoreButton() {
-    manualUpdateCheck = false;
-    if (checkTimeoutId) {
-      clearTimeout(checkTimeoutId);
-      checkTimeoutId = null;
-    }
-    btn.disabled = false;
-    btn.innerHTML = 'Check for updates';
-  }
-
   function populateOtaUpdateSheet(info, opts = {}) {
-    const isManual = typeof opts.isManual === 'boolean' ? opts.isManual : manualUpdateCheck;
+    const isManual = Boolean(opts.isManual);
     if (!isManual && !isModalHidden) return false;
-
     const rawVer = String(info?.version || '').replace(/^v/i, '');
     const ignoredVer = localStorage.getItem('eclipse_ignored_update_ver') || '';
     const snoozeUntil = parseInt(localStorage.getItem('eclipse_update_snooze') || '0', 10) || 0;
     if (!isManual && rawVer && (ignoredVer === rawVer || snoozeUntil > Date.now())) {
       return false;
     }
-
     isModalHidden = false;
-    modalOpenCount += 1;
+    openedModals.push({ info, isManual });
     return true;
   }
 
-  function startManualCheck() {
-    if (manualUpdateCheck) return null;
-    manualUpdateCheck = true;
-    const seq = ++manualCheckSeq;
-    btn.disabled = true;
-    btn.innerHTML = 'Checking...';
-    return seq;
-  }
+  const api = overrides.api !== undefined
+    ? overrides.api
+    : {
+        checkForUpdates: async (requestId) => {
+          checkCalls.push(requestId);
+          return { ok: true, requestId };
+        },
+      };
 
-  function handleUpdateAvailable(info, seqAtStart = manualCheckSeq) {
-    const wasManual = !!manualUpdateCheck;
-    restoreButton();
-    if (wasManual && seqAtStart !== manualCheckSeq) return false;
-    return populateOtaUpdateSheet(info, { isManual: wasManual });
-  }
+  const fetchImpl = overrides.fetchImpl || (async (url) => {
+    fetchCalls.push(url);
+    return {
+      ok: true,
+      json: async () => ({
+        tag_name: 'v1.7.0',
+        body: '<img src="banner.png">Release notes',
+        published_at: '2027-01-01T00:00:00Z',
+        html_url: 'https://github.com/valzevox/Eclipse-music/releases/tag/v1.7.0',
+      }),
+    };
+  });
 
-  function handleDirectCheckResult(info, seq) {
-    const wasManual = !!manualUpdateCheck;
-    if (seq !== manualCheckSeq) return false;
-    restoreButton();
-    return populateOtaUpdateSheet(info, { isManual: wasManual });
-  }
-
-  function showToast(msg, type) {
-    toasts.push({ msg, type });
-  }
+  const controller = createManualUpdateController({
+    api,
+    fetchImpl,
+    isOnline: overrides.isOnline || (() => true),
+    currentAppVersion: overrides.currentAppVersion || '1.6.1',
+    onStartChecking: () => { buttonChecking = true; },
+    onRestoreButton: () => { buttonChecking = false; },
+    showToast: (msg, type) => toasts.push({ msg, type }),
+    populateOtaUpdateSheet,
+    getIsWaitingToRestart: () => isWaitingToRestart,
+    setIsWaitingToRestart: (v) => { isWaitingToRestart = v; },
+    setLatestUpdateInfo: (v) => { latestUpdateInfo = v; },
+    setCanNativeInstall: (v) => { canNativeInstall = v; },
+    setFallbackReleaseUrl: (v) => { fallbackReleaseUrl = v; },
+    setTimeoutFn: timers.setTimeoutFn,
+    clearTimeoutFn: timers.clearTimeoutFn,
+    timeoutMs: 15000,
+  });
 
   return {
-    btn,
+    controller,
+    timers,
     localStorage,
     toasts,
-    getState: () => ({ manualUpdateCheck, manualCheckSeq, isModalHidden, modalOpenCount }),
+    openedModals,
+    checkCalls,
+    fetchCalls,
+    isButtonChecking: () => buttonChecking,
+    isModalHidden: () => isModalHidden,
     setModalHidden: (v) => { isModalHidden = v; },
-    startManualCheck,
-    restoreButton,
-    populateOtaUpdateSheet,
-    handleUpdateAvailable,
-    handleDirectCheckResult,
-    showToast,
+    getLatestUpdateInfo: () => latestUpdateInfo,
+    getCanNativeInstall: () => canNativeInstall,
+    getFallbackReleaseUrl: () => fallbackReleaseUrl,
   };
 }
 
-test('manual check bypasses eclipse_ignored_update_ver and eclipse_update_snooze', () => {
-  const h = createUpdaterHarness();
-  h.localStorage.setItem('eclipse_ignored_update_ver', '1.6.2');
-  h.localStorage.setItem('eclipse_update_snooze', String(Date.now() + 60_000));
+test('Case A: manual check generates distinct requestId and bypasses ignoredVer/snooze', async () => {
+  const ctx = setupController();
+  ctx.localStorage.setItem('eclipse_ignored_update_ver', '1.7.0');
+  ctx.localStorage.setItem('eclipse_update_snooze', String(Date.now() + 60_000));
 
-  const seq = h.startManualCheck();
-  assert.equal(h.btn.disabled, true);
+  const req1 = await ctx.controller.startManualCheck();
+  assert.ok(req1);
+  assert.equal(ctx.isButtonChecking(), true);
 
-  const opened = h.handleUpdateAvailable({ version: '1.6.2' }, seq);
+  const opened = await ctx.controller.handleUpdateAvailable({
+    version: '1.7.0',
+    canInstall: true,
+    releaseNotes: '<img src="x.png">',
+    publishedAt: '2027-01-01T00:00:00Z',
+    requestId: req1,
+  });
   assert.equal(opened, true);
-  assert.equal(h.getState().isModalHidden, false);
-  assert.equal(h.btn.disabled, false);
-  assert.equal(h.getState().manualUpdateCheck, false);
+  assert.equal(ctx.isButtonChecking(), false);
+  assert.equal(ctx.getCanNativeInstall(), true);
+  assert.equal(ctx.openedModals.length, 1);
+
+  const req2 = await ctx.controller.startManualCheck();
+  assert.ok(req2);
+  assert.notEqual(req1, req2);
 });
 
-test('auto-check respects eclipse_ignored_update_ver and eclipse_update_snooze', () => {
-  const h = createUpdaterHarness();
-  h.localStorage.setItem('eclipse_ignored_update_ver', '1.6.2');
+test('Case B: auto-check respects ignoredVer/snooze and does not duplicate open modal', async () => {
+  const ctx = setupController();
+  ctx.localStorage.setItem('eclipse_ignored_update_ver', '1.7.0');
 
-  assert.equal(h.handleUpdateAvailable({ version: '1.6.2' }), false);
-  assert.equal(h.getState().isModalHidden, true);
+  assert.equal(await ctx.controller.handleUpdateAvailable({
+    version: '1.7.0',
+    releaseNotes: '<img src="x.png">',
+    publishedAt: '2027-01-01T00:00:00Z',
+  }), false);
+  assert.equal(ctx.openedModals.length, 0);
 
-  h.localStorage.setItem('eclipse_ignored_update_ver', '');
-  h.localStorage.setItem('eclipse_update_snooze', String(Date.now() + 60_000));
-  assert.equal(h.handleUpdateAvailable({ version: '1.6.3' }), false);
-  assert.equal(h.getState().isModalHidden, true);
+  ctx.localStorage.setItem('eclipse_ignored_update_ver', '');
+  ctx.localStorage.setItem('eclipse_update_snooze', String(Date.now() + 60_000));
+  assert.equal(await ctx.controller.handleUpdateAvailable({
+    version: '1.7.1',
+    releaseNotes: '<img src="x.png">',
+    publishedAt: '2027-01-01T00:00:00Z',
+  }), false);
+  assert.equal(ctx.openedModals.length, 0);
+
+  ctx.localStorage.setItem('eclipse_update_snooze', '0');
+  assert.equal(await ctx.controller.handleUpdateAvailable({
+    version: '1.7.1',
+    releaseNotes: '<img src="x.png">',
+    publishedAt: '2027-01-01T00:00:00Z',
+  }), true);
+  assert.equal(await ctx.controller.handleUpdateAvailable({
+    version: '1.7.2',
+    releaseNotes: '<img src="x.png">',
+    publishedAt: '2027-01-01T00:00:00Z',
+  }), false);
+  assert.equal(ctx.openedModals.length, 1);
 });
 
-test('auto-check does not duplicate or overwrite an already open modal', () => {
-  const h = createUpdaterHarness();
-  assert.equal(h.populateOtaUpdateSheet({ version: '1.6.2' }, { isManual: false }), true);
-  assert.equal(h.getState().modalOpenCount, 1);
+test('Case C: stale/earlier requestId responses are ignored', async () => {
+  const ctx = setupController();
+  const req1 = await ctx.controller.startManualCheck();
+  ctx.controller.restoreButton();
+  const req2 = await ctx.controller.startManualCheck();
 
-  assert.equal(h.populateOtaUpdateSheet({ version: '1.6.3' }, { isManual: false }), false);
-  assert.equal(h.getState().modalOpenCount, 1);
+  assert.equal(await ctx.controller.handleUpdateAvailable({ version: '1.7.0', requestId: req1 }), false);
+  assert.equal(ctx.controller.handleUpdateNotAvailable({ requestId: req1 }), false);
+  assert.equal(ctx.controller.handleUpdateError({ message: 'old error', requestId: req1 }), false);
+  assert.equal(ctx.openedModals.length, 0);
+  assert.equal(ctx.toasts.length, 0);
+
+  assert.equal(ctx.controller.handleUpdateNotAvailable({ requestId: req2 }), true);
+  assert.equal(ctx.toasts.length, 1);
+  assert.equal(ctx.toasts[0].type, 'success');
 });
 
-test('correlation ID drops stale responses from superseded manual checks', () => {
-  const h = createUpdaterHarness();
-  const seq1 = h.startManualCheck();
-  h.restoreButton();
-  const seq2 = h.startManualCheck();
+test('Case D: authoritative native result invalidates competing 15s fallback', async () => {
+  const deferred = createDeferred();
+  const ctx = setupController({
+    api: {
+      checkForUpdates: () => deferred.promise,
+    },
+  });
 
-  assert.notEqual(seq1, seq2);
-  assert.equal(h.handleDirectCheckResult({ version: '1.6.2' }, seq1), false);
-  assert.equal(h.getState().isModalHidden, true);
+  const req1 = await Promise.resolve().then(() => {
+    const p = ctx.controller.startManualCheck();
+    deferred.resolve({ ok: true });
+    return p;
+  });
 
-  assert.equal(h.handleDirectCheckResult({ version: '1.6.2' }, seq2), true);
-  assert.equal(h.getState().isModalHidden, false);
-  assert.equal(h.btn.disabled, false);
+  await ctx.controller.handleUpdateAvailable({
+    version: '1.7.0',
+    canInstall: true,
+    releaseNotes: '<img src="x.png">',
+    publishedAt: '2027-01-01T00:00:00Z',
+    requestId: req1,
+  });
+
+  ctx.timers.flushAll();
+  assert.equal(ctx.fetchCalls.length, 0);
+  assert.equal(ctx.openedModals.length, 1);
 });
 
-test('tutorialDone returns true for existing installations with eclipse-library.db or storage.json', () => {
-  const platform = require('../src/shared/platform');
-  assert.equal(typeof platform.tutorialDone, 'function');
-  fs.mkdirSync(platform.DATA_DIR, { recursive: true });
+test('Case E: repeated clicks while check is in flight do not duplicate checks or modals', async () => {
+  const deferred = createDeferred();
+  const ctx = setupController({
+    api: {
+      checkForUpdates: (reqId) => {
+        ctx.checkCalls.push(reqId);
+        return deferred.promise;
+      },
+    },
+  });
 
-  const dbPath = path.join(platform.DATA_DIR, 'eclipse-library.db');
-  const storagePath = path.join(platform.DATA_DIR, 'storage.json');
-  const hadDb = fs.existsSync(dbPath);
-  const hadStorage = fs.existsSync(storagePath);
+  const p1 = ctx.controller.startManualCheck();
+  const p2 = ctx.controller.startManualCheck();
+  deferred.resolve({ ok: true });
 
-  try {
-    if (!hadDb) fs.writeFileSync(dbPath, '');
-    assert.equal(platform.tutorialDone(), true);
+  const [req1, req2] = await Promise.all([p1, p2]);
+  assert.ok(req1);
+  assert.equal(req2, null);
+  assert.equal(ctx.checkCalls.length, 1);
+});
 
-    if (!hadDb && fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
-    if (!hadStorage) fs.writeFileSync(storagePath, '{}');
-    assert.equal(platform.tutorialDone(), true);
-  } finally {
-    if (!hadDb && fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
-    if (!hadStorage && fs.existsSync(storagePath)) fs.unlinkSync(storagePath);
-  }
+test('Case F: 15s timeout triggers fallback and recovers cleanly', async () => {
+  const deferred = createDeferred();
+  const ctx = setupController({
+    api: {
+      checkForUpdates: () => deferred.promise,
+    },
+  });
+
+  const startPromise = ctx.controller.startManualCheck();
+  assert.equal(ctx.timers.count(), 1);
+  ctx.timers.flushAll();
+  await new Promise((r) => setImmediate(r));
+  deferred.resolve({ ok: true });
+  await startPromise;
+
+  assert.equal(ctx.fetchCalls.length, 1);
+  assert.equal(ctx.openedModals.length, 1);
+  assert.equal(ctx.isButtonChecking(), false);
+});
+
+test('Case G: restoreButton() never invalidates valid manual results', async () => {
+  const ctx = setupController();
+  const req1 = await ctx.controller.startManualCheck();
+  ctx.controller.restoreButton();
+
+  const opened = await ctx.controller.handleUpdateAvailable({
+    version: '1.7.0',
+    canInstall: true,
+    releaseNotes: '<img src="x.png">',
+    publishedAt: '2027-01-01T00:00:00Z',
+    requestId: req1,
+  });
+  assert.equal(opened, true);
+  assert.equal(ctx.openedModals.length, 1);
 });

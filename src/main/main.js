@@ -692,7 +692,7 @@ function runGUI() {
 
   async function createWindow() {
     serverPort = await startServer(PORT, { userDataDir: app.getPath('userData'), profileId: activeProfileId, lastfmVault });
-    const firstRun = !tutorialDone();
+    const firstRun = !tutorialDone({ userDataPath: app.getPath('userData') });
     const initialBounds = getResponsiveWindowBounds();
     const savedState = readWindowState();
 
@@ -4463,7 +4463,7 @@ ipcMain.on('window-minimize', () => {
             safeSend(mainWindow, 'media-control', 'prev');
           });
         } catch (e) {}
-        if (tutorialDone()) require('./updater').initUpdater(() => mainWindow, {
+        if (tutorialDone({ userDataPath: app.getPath('userData') })) require('./updater').initUpdater(() => mainWindow, {
           beforeExit: () => { isQuitting = true; },
           getWindows: () => [floatingLyricsWindow, mainWindow],
           shutdown: (opts) => shutdownCoordinator.shutdown(opts)
