@@ -76,12 +76,11 @@ test('tutorialDone detects legacy .rifftutorial marker only', (t) => {
 
 test('tutorialDone detects legacy old path in DATA_DIR', (t) => {
   const dataRoot = makeTempDir('eclipse-dd-legacy-');
-  const eclipseDataDir = path.join(dataRoot, process.platform === 'win32' ? 'Eclipse' : '.eclipse');
-  fs.mkdirSync(eclipseDataDir, { recursive: true });
-  fs.writeFileSync(path.join(eclipseDataDir, '.eclipsetutorial'), '1');
   t.after(() => fs.rmSync(dataRoot, { recursive: true, force: true }));
 
   withCleanPlatform({ APPDATA: dataRoot, HOME: dataRoot }, (p) => {
+    fs.mkdirSync(p.DATA_DIR, { recursive: true });
+    fs.writeFileSync(path.join(p.DATA_DIR, '.eclipsetutorial'), '1');
     assert.equal(p.tutorialDone({ userDataPath: '' }), true);
   });
 });
