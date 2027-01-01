@@ -12,6 +12,7 @@ const { executeGoogleLogout, refreshAccessToken, revokeToken } = require('./goog
 const { fetchChannelIdentity, fetchYouTubeLibrary, YTM_OAUTH_CAPABILITIES, YTM_OAUTH_LIMITATIONS } = require('./youtube-data');
 const { LibraryDatabase } = require('./db/library-database');
 const { DEFAULT_ID, validId, assertValidId, getProfileVaultPaths, removeProfileVaultDirs, resolveActiveProfileIdFromStorage } = require('./profile-paths');
+const { createLastFmVault } = require('./lastfm-vault');
 const { ACTIVE_KEY: PROFILE_ACTIVE_KEY, BACKUP_MAX_BYTES, list: listProfiles, validateProfileBackup } = require('../shared/profiles-core');
 const syncCore = require('../shared/sync-core');
 const { SyncVaultService } = require('./sync-vault');
@@ -218,14 +219,40 @@ function runGUI() {
   }
   const { startServer, PORT, getServerToken, setActiveProfile: setServerActiveProfile } = require('../server/server');
   const discordRPC = require('./discord');
+  const { createDeepLinkRouter, registerProtocol } = require('./deep-link');
 
   let mainWindow = null;
   let pendingSyncLinkCode = extractEclipseLinkCode(process.argv);
   let syncVaultService = null;
+  const deepLinkRouter = createDeepLinkRouter({
+    onDispatch: (entry) => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed() && !mainWindow.webContents.isLoading()) {
+        safeSend(mainWindow, 'deep-link:playlist', entry);
+        return true;
+      }
+      return false;
+    }
+  });
   const allowMulti = !!readStartupConfig().multiInstance;
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock && !allowMulti) { app.quit(); return; }
   if (!gotLock && allowMulti) app.setPath('userData', `${app.getPath('userData')}-instance-${process.pid}`);
+  app.on('open-url', (event, rawUrl) => {
+    event.preventDefault();
+    const linkCode = extractEclipseLinkCode([rawUrl]);
+    if (linkCode) {
+      pendingSyncLinkCode = linkCode;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        safeSend(mainWindow, 'sync:deep-link-code', linkCode);
+      }
+    }
+    deepLinkRouter.handleUrl(rawUrl);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
   app.on('second-instance', (_event, argv) => {
     if (allowMulti) return;
     const linkCode = extractEclipseLinkCode(argv);
@@ -235,12 +262,14 @@ function runGUI() {
         safeSend(mainWindow, 'sync:deep-link-code', linkCode);
       }
     }
+    deepLinkRouter.handleArgv(argv);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
     }
   });
+  deepLinkRouter.handleArgv(process.argv);
   let serverPort = PORT;
   let tray = null;
   let isQuitting = false;
@@ -252,29 +281,38 @@ function runGUI() {
 
   const PRIMARY_STORAGE_FILE = path.join(__dirname, '../storage.json');
   const FALLBACK_STORAGE_FILE = path.join(app.getPath('userData'), 'storage.json');
-  const AUTOSAVE_PROFILE_FILE = path.join(
-    process.platform === 'win32'
-      ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Eclipse')
-      : process.platform === 'darwin'
-      ? path.join(os.homedir(), 'Library', 'Application Support', 'Eclipse')
-      : path.join(os.homedir(), '.config', 'eclipse'),
-    'profile-autosave.json'
+  const hasExplicitDataDir = Boolean(
+    (process.env.ECLIPSE_DATA_DIR && String(process.env.ECLIPSE_DATA_DIR).trim()) ||
+    (app.commandLine && typeof app.commandLine.hasSwitch === 'function' && app.commandLine.hasSwitch('user-data-dir')) ||
+    process.argv.some((arg) => typeof arg === 'string' && (arg === '--user-data-dir' || arg.startsWith('--user-data-dir=')))
   );
+  const AUTOSAVE_PROFILE_FILE = hasExplicitDataDir
+    ? path.join(app.getPath('userData'), 'profile-autosave.json')
+    : path.join(
+        process.platform === 'win32'
+          ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Eclipse')
+          : process.platform === 'darwin'
+          ? path.join(os.homedir(), 'Library', 'Application Support', 'Eclipse')
+          : path.join(os.homedir(), '.config', 'eclipse'),
+        'profile-autosave.json'
+      );
 
   function getActiveStorageFile() {
     return FALLBACK_STORAGE_FILE;
   }
 
   function readStorageDiskSync() {
-    const candidates = [
-      FALLBACK_STORAGE_FILE,
-      AUTOSAVE_PROFILE_FILE,
-      path.join(app.getPath('appData'), 'riff', 'storage.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Eclipse', 'storage.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Riff', 'profile-autosave.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Riff', 'storage.json'),
-      PRIMARY_STORAGE_FILE
-    ];
+    const candidates = hasExplicitDataDir
+      ? [FALLBACK_STORAGE_FILE, AUTOSAVE_PROFILE_FILE]
+      : [
+          FALLBACK_STORAGE_FILE,
+          AUTOSAVE_PROFILE_FILE,
+          path.join(app.getPath('appData'), 'riff', 'storage.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Eclipse', 'storage.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Riff', 'profile-autosave.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Riff', 'storage.json'),
+          PRIMARY_STORAGE_FILE
+        ];
 
     for (const file of candidates) {
       try {
@@ -321,6 +359,12 @@ function runGUI() {
   let latestStorageSnapshot = readStorageDiskSync();
   let activeProfileId = resolveActiveProfileIdFromStorage(latestStorageSnapshot);
   let profileSwitchGeneration = 0;
+  const lastfmVault = createLastFmVault({
+    userDataDir: app.getPath('userData'),
+    dataDir: DATA_DIR,
+    safeStorage,
+    getProfileId: () => activeProfileId
+  });
 
   function resolveAuthorizedProfileId(candidate) {
     if (candidate === undefined || candidate === null || candidate === '') {
@@ -660,7 +704,7 @@ function runGUI() {
   }
 
   async function createWindow() {
-    serverPort = await startServer(PORT, { userDataDir: app.getPath('userData'), profileId: activeProfileId });
+    serverPort = await startServer(PORT, { userDataDir: app.getPath('userData'), profileId: activeProfileId, lastfmVault });
     const firstRun = !tutorialDone();
     const initialBounds = getResponsiveWindowBounds();
     const savedState = readWindowState();
@@ -735,6 +779,14 @@ function runGUI() {
         shell.openExternal(url);
       }
       return { action: 'deny' };
+    });
+
+    mainWindow.once('closed', () => {
+      deepLinkRouter.resetRendererReady();
+    });
+
+    mainWindow.webContents.on('did-start-loading', () => {
+      deepLinkRouter.resetRendererReady();
     });
 
     mainWindow.webContents.on('did-finish-load', () => {
@@ -1206,6 +1258,13 @@ ipcMain.on('window-minimize', () => {
         }
       });
       ipcMain.handle('get-gpu-compositing', () => { try { return String(app.getGPUFeatureStatus().gpu_compositing || ''); } catch (e) { return ''; } });
+      ipcMain.handle('power:is-on-battery', () => {
+        try {
+          return !!(powerMonitor && typeof powerMonitor.isOnBatteryPower === 'function' && powerMonitor.isOnBatteryPower());
+        } catch (_) {
+          return false;
+        }
+      });
       ipcMain.handle('launcher-info', () => getLauncherInfo());
       ipcMain.handle('install-launcher', () => installLauncher());
       ipcMain.handle('get-audio-output-info', async () => getSystemAudioOutputInfo());
@@ -1835,6 +1894,12 @@ ipcMain.on('window-minimize', () => {
         registerMediaKeys();
         if (mainWindow && !mainWindow.isDestroyed()) safeSend(mainWindow, 'sync:power-resume');
       });
+      const onPowerBattery = () => safeSend(mainWindow, 'power:battery-state', true);
+      const onPowerAc = () => safeSend(mainWindow, 'power:battery-state', false);
+      if (powerMonitor && typeof powerMonitor.on === 'function') {
+        powerMonitor.on('on-battery', onPowerBattery);
+        powerMonitor.on('on-ac', onPowerAc);
+      }
       let stemJobManager = null;
       let stemIpcRegistration = null;
       let stemShutdownPromise = null;
@@ -1873,6 +1938,10 @@ ipcMain.on('window-minimize', () => {
         safeStorage
       });
       app.on('will-quit', (event) => {
+        if (powerMonitor && typeof powerMonitor.removeListener === 'function') {
+          try { powerMonitor.removeListener('on-battery', onPowerBattery); } catch (_) {}
+          try { powerMonitor.removeListener('on-ac', onPowerAc); } catch (_) {}
+        }
         try {
           if (tvSessionManager && typeof tvSessionManager.dispose === 'function') {
             tvSessionManager.dispose();
@@ -1977,6 +2046,8 @@ ipcMain.on('window-minimize', () => {
       });
 
       ipcMain.handle('get-app-version', () => app.getVersion());
+
+      ipcMain.handle('deep-link:consume-pending', () => deepLinkRouter.consumePending());
 
       ipcMain.handle('save-playlists-json', async (event, payload) => {
         const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
@@ -2871,6 +2942,7 @@ ipcMain.on('window-minimize', () => {
         latestYtmOAuthMeta = null;
 
         activeProfilePaths = getProfileVaultPaths({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, nextProfileId);
+        lastfmVault.clearPendingAuth();
         TV_OAUTH_FILE = activeProfilePaths.ytmTvOAuthEnc;
         YT_LOGOUT_FLAG = activeProfilePaths.ytLogoutFlag;
         GOOGLE_OAUTH_FILE = activeProfilePaths.googleOAuthEnc;
@@ -2996,6 +3068,75 @@ ipcMain.on('window-minimize', () => {
         }
       });
 
+      ipcMain.handle('lastfm:get-status', (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          return { success: true, status: lastfmVault.getPublicStatus(activeProfileId) };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'LASTFM_STATUS_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('lastfm:save-credentials', (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return { success: false, code: 'INVALID_CREDENTIALS', error: 'Invalid credentials payload' };
+          }
+          const status = lastfmVault.saveCredentials(activeProfileId, {
+            apiKey: typeof payload.apiKey === 'string' ? payload.apiKey : '',
+            apiSecret: typeof payload.apiSecret === 'string' ? payload.apiSecret : ''
+          });
+          return { success: true, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'LASTFM_SAVE_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('lastfm:clear-session', (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const status = lastfmVault.clearSession(activeProfileId);
+          return { success: true, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'LASTFM_CLEAR_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('lastfm:clear-credentials', (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const status = lastfmVault.clearCredentials(activeProfileId);
+          return { success: true, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'LASTFM_CLEAR_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
       ipcMain.handle('profiles:delete-data', async (event, payload) => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
@@ -3008,6 +3149,7 @@ ipcMain.on('window-minimize', () => {
           if (targetId === activeProfileId) {
             return { success: false, code: 'ACTIVE_PROFILE', error: 'Cannot delete the active profile' };
           }
+          lastfmVault.clearPendingAuth(targetId);
           const deletedDb = getLibraryDb().deleteProfileData(targetId);
           const removedDirs = removeProfileVaultDirs({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, targetId);
           try {
@@ -4165,6 +4307,7 @@ ipcMain.on('window-minimize', () => {
 
       let stemIpcInitialized = false;
       app.whenReady().then(() => {
+        registerProtocol(app, process);
         (async () => {
           try {
             await externalSessionService.initialize();

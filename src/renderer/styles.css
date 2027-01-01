@@ -14618,6 +14618,202 @@ body.holiday-on .holiday-card {
   background: rgba(255, 255, 255, 0.16);
 }
 
+/* ===== Vietnamese Tet (Lunar New Year) Theme ===== */
+.seasonal-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tet-card.active {
+  border-color: rgba(246, 201, 69, 0.65);
+  background: linear-gradient(135deg, rgba(229, 56, 44, 0.18), rgba(246, 201, 69, 0.12));
+  box-shadow: 0 0 18px rgba(246, 201, 69, 0.14);
+}
+
+.tet-card .tet-card-icon {
+  color: #f6c945;
+  background: rgba(229, 56, 44, 0.18);
+}
+
+.tet-card.active .holiday-card-pill {
+  background: linear-gradient(90deg, #e5382c, #f6c945);
+}
+
+#holiday-bg.holiday-tet {
+  --holiday-near: #7a1f1a;
+  --holiday-far: #5a1518;
+  --holiday-leaf: #2f7d3b;
+  --holiday-fruit: #ff9f1c;
+  --holiday-pot: #d9a441;
+  --holiday-tie: #e8d9a0;
+  --holiday-wood: #7a4a2b;
+}
+
+body.theme-light #holiday-bg.holiday-tet {
+  --holiday-near: #f6c9a8;
+  --holiday-far: #fbdcc4;
+  --holiday-leaf: #5da563;
+  --holiday-wood: #a0714a;
+}
+
+#holiday-bg.holiday-tet .holiday-sky {
+  background:
+    radial-gradient(110% 50% at 80% 0%, rgba(240, 160, 40, 0.3), transparent 70%),
+    linear-gradient(180deg, rgba(74, 13, 16, 0.78) 0%, rgba(58, 11, 14, 0.56) 50%, rgba(92, 23, 18, 0.44) 100%);
+}
+
+body.theme-light #holiday-bg.holiday-tet .holiday-sky {
+  background:
+    radial-gradient(110% 50% at 80% 0%, rgba(255, 198, 92, 0.32), transparent 70%),
+    linear-gradient(180deg, rgba(255, 225, 214, 0.85) 0%, rgba(255, 240, 226, 0.72) 60%, rgba(255, 250, 240, 0.5) 100%);
+}
+
+body.tet-on:is(.has-custom-bg, .has-video-bg) #holiday-bg.holiday-tet .holiday-sky {
+  display: none;
+}
+
+#holiday-bg.holiday-tet .holiday-hills {
+  height: 30vh;
+  min-height: 150px;
+  max-height: 260px;
+  overflow: visible;
+  opacity: 0.52;
+}
+
+#holiday-bg.holiday-tet .holiday-hills .far {
+  fill: var(--holiday-far);
+}
+
+#holiday-bg.holiday-tet .holiday-hills .near {
+  fill: var(--holiday-near);
+}
+
+#holiday-bg.holiday-tet .holiday-branch {
+  position: absolute;
+  top: 26px;
+  width: min(26vw, 280px);
+  height: auto;
+  opacity: 0.46;
+}
+
+#holiday-bg.holiday-tet .holiday-branch.right {
+  right: 0;
+}
+
+#holiday-bg.holiday-tet .holiday-branch.left {
+  left: 0;
+  top: 38%;
+  transform: scaleX(-1);
+  width: min(22vw, 230px);
+  opacity: 0.34;
+}
+
+#holiday-bg.holiday-tet .holiday-lights {
+  height: 46px;
+}
+
+#holiday-bg.holiday-tet .holiday-lantern {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: holidaySwing 4s steps(12) infinite;
+}
+
+#holiday-bg.holiday-tet .holiday-lantern.b1 { animation-delay: -1.3s; }
+#holiday-bg.holiday-tet .holiday-lantern.b2 { animation-delay: -2.6s; }
+
+@keyframes holidaySwing {
+  0%, 100% { transform: rotate(-5deg); }
+  50% { transform: rotate(5deg); }
+}
+
+#holiday-bg.still .holiday-lantern,
+body.perf #holiday-bg.holiday-tet .holiday-lantern {
+  animation: none;
+}
+
+body.tet-on .app-layout,
+body.tet-on .main-content,
+body.tet-on:not(.classic-sidebar):not(.mini) .main-content {
+  background: transparent !important;
+}
+
+body.tet-on .sidebar {
+  border-color: rgba(246, 201, 69, 0.2);
+  border-top-color: rgba(246, 201, 69, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 224, 130, 0.28),
+    inset 0 8px 18px -10px rgba(229, 56, 44, 0.22);
+}
+
+body.tet-on .main-content {
+  border-top: 1px solid rgba(246, 201, 69, 0.22);
+}
+
+body.tet-on .search-bar,
+body.tet-on .top-bar {
+  border-color: rgba(246, 201, 69, 0.2);
+  border-top-color: rgba(255, 224, 130, 0.36);
+}
+
+body.tet-on .playbar,
+body.tet-on .modal-card,
+body.tet-on .modal-dialog {
+  border-top-color: rgba(246, 201, 69, 0.3);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 224, 130, 0.2),
+    inset 0 5px 12px -8px rgba(229, 56, 44, 0.16);
+}
+
+body.theme-light.tet-on .sidebar {
+  border-color: rgba(196, 56, 44, 0.22);
+  border-top-color: rgba(217, 155, 38, 0.42);
+}
+
+body.theme-light.tet-on .main-content {
+  border-top-color: rgba(217, 155, 38, 0.24);
+}
+
+.holiday-toast.tet-toast {
+  position: relative;
+  overflow: hidden;
+  border-color: rgba(246, 201, 69, 0.38);
+}
+
+.holiday-toast.tet-toast .toast-icon {
+  color: #f6c945;
+}
+
+.holiday-toast-time {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 3px;
+  background: linear-gradient(90deg, #e5382c, #f6c945);
+  transform-origin: left;
+  animation: holidayTime var(--holiday-popup, 10s) linear forwards;
+}
+
+.holiday-toast.waiting .holiday-toast-time,
+body.perf .holiday-toast-time {
+  animation-play-state: paused;
+}
+
+@keyframes holidayTime {
+  to { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #holiday-bg.holiday-tet .holiday-lantern {
+    animation: none;
+  }
+  .holiday-toast-time {
+    animation: none;
+    transform: scaleX(1);
+  }
+}
+
 /* ==========================================================================
    Settings Shell Redesign (#view-settings only — Dark Neon Glassmorphism)
    ========================================================================== */

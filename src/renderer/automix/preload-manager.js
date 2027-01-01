@@ -212,19 +212,38 @@ class PreloadManager {
   }
 
   async fetchSponsorSegments(track) {
-    if (!track || Array.isArray(track.sponsorSegments)) return track?.sponsorSegments || [];
-    const vid = track.id || track.videoId || '';
-    if (typeof vid !== 'string' || vid.length !== 11) return [];
+    if (!track) return [];
+    const sbCore = typeof globalThis !== 'undefined' ? globalThis.EclipseSponsorBlockCore : null;
+    const vid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
+      ? sbCore.getEligibleVideoId(track)
+      : (() => {
+          if (track.isLocal === true || track.path || track.filePath) return '';
+          const p = String(track.platform || '').trim().toLowerCase();
+          if (p && !['youtube', 'ytmusic', 'ytm_library', 'ytm_search', 'ytm'].includes(p)) return '';
+          const id = track.videoId || track.id || '';
+          return (typeof id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(id)) ? id : '';
+        })();
+    if (!vid) return [];
+    if (Array.isArray(track.sponsorSegments)) return track.sponsorSegments;
 
+    const myGen = this._generation;
+    const signal = this.abortController ? this.abortController.signal : undefined;
     try {
-      const tkn = this.token || '';
+      const tkn = this.token || (typeof window !== 'undefined' && window.electronAPI?.serverToken) || '';
+      const headers = tkn ? { 'X-Eclipse-Token': tkn } : undefined;
       const res = await fetch(`${this.apiBase}/api/sponsorblock?videoId=${encodeURIComponent(vid)}&token=${encodeURIComponent(tkn)}`, {
-        signal: this.abortController ? this.abortController.signal : undefined
+        headers,
+        signal
       });
+      if (!res || !res.ok) return [];
       const data = await res.json();
+      if (myGen !== this._generation || (signal && signal.aborted)) return [];
       if (data && data.success && Array.isArray(data.segments)) {
-        track.sponsorSegments = data.segments;
-        return data.segments;
+        const normalized = sbCore && typeof sbCore.parseSegments === 'function'
+          ? sbCore.parseSegments(data.segments, vid)
+          : data.segments;
+        track.sponsorSegments = normalized;
+        return normalized;
       }
     } catch (_) {}
     return [];

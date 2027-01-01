@@ -269,6 +269,7 @@ const EXCLUDED_PERSONAL_KEYS = new Set([
   'eclipse_failed_tracks', 'eclipse_mix_feedback', 'eclipse_pinned_tracks',
   'eclipse_sidebar_pinned_tracks', 'eclipse_pinned_playlists', 'eclipse_user_nickname',
   'eclipse_user_avatar', 'eclipse_lastfm_sk', 'eclipse_lastfm_user',
+  'eclipse_lastfm_apikey', 'eclipse_lastfm_apisecret', 'eclipse_listenbrainz_token',
   'eclipse_owner_profile_backup', 'devsize_custom_presets', 'eclipse_track_trims',
   'eclipse_queue_state', 'eclipse_track_art', 'eclipse_welcome_bg',
   'eclipse_track_renames', 'eclipse_last_playback_state', 'eclipse_sidebar_library_tracks',
@@ -3009,45 +3010,72 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   let navigatingBack = false;
 
+  // Remove any legacy plaintext Last.fm credentials from localStorage immediately.
+  try {
+    localStorage.removeItem('eclipse_lastfm_sk');
+    localStorage.removeItem('eclipse_lastfm_apikey');
+    localStorage.removeItem('eclipse_lastfm_apisecret');
+    localStorage.removeItem('eclipse_lastfm_user');
+  } catch (_) {}
+
   const lastfmState = {
     enabled: localStorage.getItem('eclipse_lastfm_enabled') !== 'false',
-    sessionKey: localStorage.getItem('eclipse_lastfm_sk') || '',
-    username: localStorage.getItem('eclipse_lastfm_user') || '',
-    apiKey: localStorage.getItem('eclipse_lastfm_apikey') || '',
-    apiSecret: localStorage.getItem('eclipse_lastfm_apisecret') || '',
-    currentTrackKey: '',
-    startedAtUnix: 0,
-    playedSeconds: 0,
-    lastTickTime: 0,
-    scrobbled: false,
-    nowPlayingSent: false,
-    npTimer: null,
-    pollTimer: null
+    configured: false,
+    source: 'not_configured',
+    connected: false,
+    username: '',
+    hasCustomKey: false,
+    reauthRequired: false,
+    vaultError: '',
+    authInFlight: false,
+    pollTimer: null,
+    pollExpiresAt: 0,
+    pollAbort: null
   };
+
+  const lastfmTracker = (window.EclipseLastFmCore && typeof window.EclipseLastFmCore.createScrobbleTracker === 'function')
+    ? window.EclipseLastFmCore.createScrobbleTracker()
+    : null;
+  const listenBrainzTracker = (window.EclipseLastFmCore && typeof window.EclipseLastFmCore.createScrobbleTracker === 'function')
+    ? window.EclipseLastFmCore.createScrobbleTracker()
+    : null;
+
+  function getLastFmServerHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
+    if (token) headers['X-Eclipse-Token'] = token;
+    return headers;
+  }
+
+  function applyLastFmPublicStatus(status) {
+    if (!status || typeof status !== 'object') return;
+    lastfmState.configured = Boolean(status.configured);
+    lastfmState.source = typeof status.source === 'string' ? status.source : 'not_configured';
+    lastfmState.connected = Boolean(status.connected);
+    lastfmState.username = typeof status.username === 'string' ? status.username : '';
+    lastfmState.hasCustomKey = Boolean(status.hasCustomKey);
+    lastfmState.reauthRequired = Boolean(status.reauthRequired);
+    lastfmState.vaultError = typeof status.vaultError === 'string' ? status.vaultError : '';
+  }
 
   function cleanLastFmMeta(track) {
     if (!track) return { artist: '', title: '', album: '' };
     if (typeof applyTrackRenames === 'function') applyTrackRenames(track);
-    let title = String(track.title || '').trim();
-    let artist = String(track.artist || '').replace(/VEVO$/i, '').trim();
-    artist = stripYoutubeTopic(artist);
-    const noiseRe = new RegExp('\\s*[\\(\\[]\\s*(?:official\\s*(?:music\\s*)?(?:video|audio|lyric\\s*video|visualizer)|lyrics?|audio|hd|hq|4k|remastered|explicit|clean|visualizer|mv|clip\\s*officiel|slowed(?:\\s*\\+\\s*reverb)?|sped\\s*up|nightcore)\\s*[\\)\\]]', 'gi');
-    title = title.replace(noiseRe, '').trim();
-    if (title.includes(' - ')) {
-      const parts = title.split(' - ');
-      const left = parts[0].trim();
-      const right = parts.slice(1).join(' - ').trim();
-      if (left && right && (!artist || artist.toLowerCase() === 'unknown artist' || !artist.toLowerCase().includes(left.toLowerCase()))) {
-        artist = left;
-        title = right;
-      }
+    if (window.EclipseLastFmCore && typeof window.EclipseLastFmCore.cleanMeta === 'function') {
+      return window.EclipseLastFmCore.cleanMeta(track, {
+        splitArtistFn: typeof splitArtistTokens === 'function'
+          ? (artist) => {
+            const toks = splitArtistTokens(artist).filter(t => t.type === 'artist');
+            return (toks.length > 0 && toks[0].value) ? toks[0].value : artist;
+          }
+          : null
+      });
     }
-    artist = stripYoutubeTopic(artist);
-    if (typeof splitArtistTokens === 'function') {
-      const toks = splitArtistTokens(artist).filter(t => t.type === 'artist');
-      if (toks.length > 0 && toks[0].value) artist = toks[0].value;
-    }
-    return { artist: artist || 'Unknown Artist', title: title || 'Untitled', album: String(track.album || '').trim() };
+    return {
+      artist: String(track.artist || '').trim(),
+      title: String(track.title || '').trim(),
+      album: String(track.album || '').trim()
+    };
   }
 
   function syncLastFmUI() {
@@ -3057,39 +3085,102 @@ document.addEventListener('DOMContentLoaded', async () => {
     const connBox = document.getElementById('lastfm-modal-connected-box');
     const authBox = document.getElementById('lastfm-modal-auth-box');
     const userEl = document.getElementById('lastfm-modal-user');
-    const connected = !!(lastfmState.sessionKey && lastfmState.username);
+    const reauthBanner = document.getElementById('lastfm-modal-reauth-banner');
+    const notCfgHint = document.getElementById('lastfm-modal-not-configured-hint');
+    const webAuthBtn = document.getElementById('btn-lastfm-web-auth');
+    const clearCredsBtn = document.getElementById('btn-lastfm-clear-creds');
+    const keySourceEl = document.getElementById('lastfm-key-source-label');
+    const credsDetails = document.getElementById('lastfm-creds-details');
+    const connected = Boolean(lastfmState.connected && lastfmState.username && !lastfmState.reauthRequired);
+
     if (statusEl) {
-      statusEl.textContent = connected
-        ? (lastfmState.enabled ? ('Scrobbling as @' + lastfmState.username) : ('Paused (@' + lastfmState.username + ')'))
-        : 'Not connected';
+      if (lastfmState.vaultError) {
+        statusEl.textContent = 'Encrypted vault unavailable';
+      } else if (lastfmState.reauthRequired) {
+        statusEl.textContent = lastfmState.username
+          ? ('Reconnect required (@' + lastfmState.username + ')')
+          : 'Reconnect required';
+      } else if (!lastfmState.configured) {
+        statusEl.textContent = 'API key not configured';
+      } else if (connected) {
+        statusEl.textContent = lastfmState.enabled
+          ? ('Scrobbling as @' + lastfmState.username)
+          : ('Paused (@' + lastfmState.username + ')');
+      } else {
+        statusEl.textContent = 'Not connected';
+      }
     }
     if (toggleBtn) toggleBtn.classList.toggle('active', connected && lastfmState.enabled);
-    if (openBtn) openBtn.textContent = connected ? 'Account' : 'Connect';
+    if (openBtn) openBtn.textContent = connected ? 'Account' : (lastfmState.reauthRequired ? 'Reconnect' : 'Configure');
     if (connBox) connBox.classList.toggle('hidden', !connected);
     if (authBox) authBox.style.display = connected ? 'none' : 'flex';
     if (userEl && connected) userEl.textContent = '@' + lastfmState.username;
+    if (reauthBanner) reauthBanner.classList.toggle('hidden', !lastfmState.reauthRequired);
+    if (notCfgHint) notCfgHint.classList.toggle('hidden', lastfmState.configured || Boolean(lastfmState.vaultError));
+    if (webAuthBtn) webAuthBtn.disabled = !lastfmState.configured || lastfmState.authInFlight || Boolean(lastfmState.vaultError);
+    if (clearCredsBtn) clearCredsBtn.disabled = !lastfmState.hasCustomKey;
+    if (keySourceEl) {
+      if (lastfmState.vaultError) {
+        keySourceEl.textContent = 'Vault error: ' + lastfmState.vaultError;
+      } else if (lastfmState.source === 'vault') {
+        keySourceEl.textContent = 'Source: Custom API key (encrypted vault)';
+      } else if (lastfmState.source === 'env') {
+        keySourceEl.textContent = 'Source: Environment variables';
+      } else {
+        keySourceEl.textContent = 'Source: Not configured';
+      }
+    }
+    if (credsDetails && !lastfmState.configured && !connected) {
+      credsDetails.open = true;
+    }
+  }
+
+  async function refreshLastFmStatus() {
+    try {
+      if (window.electronAPI && typeof window.electronAPI.lastfmGetStatus === 'function') {
+        const res = await window.electronAPI.lastfmGetStatus();
+        if (res && res.success && res.status) {
+          applyLastFmPublicStatus(res.status);
+          syncLastFmUI();
+          return;
+        }
+      }
+      const r = await fetch('http://127.0.0.1:' + (state.serverPort || 38472) + '/api/lastfm/status', {
+        method: 'POST',
+        headers: getLastFmServerHeaders(),
+        body: '{}'
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && d.success) applyLastFmPublicStatus(d);
+      }
+    } catch (_) {}
+    syncLastFmUI();
   }
 
   async function sendLastFmNowPlaying(track) {
-    if (!lastfmState.enabled || !lastfmState.sessionKey || !track) return;
+    if (!lastfmState.enabled || !lastfmState.connected || lastfmState.reauthRequired || !track) return;
     const meta = cleanLastFmMeta(track);
     if (!meta.title || !meta.artist) return;
     const dur = typeof getReliableTrackDuration === 'function' ? getReliableTrackDuration() : (track.duration || 0);
     try {
       const r = await fetch('http://127.0.0.1:' + (state.serverPort || 38472) + '/api/lastfm/now-playing', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getLastFmServerHeaders(),
         body: JSON.stringify({
-          sk: lastfmState.sessionKey,
-          apiKey: lastfmState.apiKey,
-          apiSecret: lastfmState.apiSecret,
           artist: meta.artist,
           track: meta.title,
           album: meta.album,
           duration: dur
         })
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => null);
+      if (d && d.reauthRequired) {
+        lastfmState.reauthRequired = true;
+        lastfmState.connected = false;
+        syncLastFmUI();
+        return;
+      }
       if (d && d.success) {
         const statusEl = document.getElementById('lastfm-status-label');
         if (statusEl) statusEl.textContent = `Now playing: ${meta.artist} — ${meta.title} (@${lastfmState.username})`;
@@ -3098,102 +3189,111 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function sendLastFmScrobble(track, timestamp) {
-    if (!lastfmState.enabled || !lastfmState.sessionKey || !track) return;
+    if (!lastfmState.enabled || !lastfmState.connected || lastfmState.reauthRequired || !track) return;
     const meta = cleanLastFmMeta(track);
     if (!meta.title || !meta.artist) return;
     const dur = typeof getReliableTrackDuration === 'function' ? getReliableTrackDuration() : (track.duration || 0);
+    const ts = (window.EclipseLastFmCore && typeof window.EclipseLastFmCore.clampScrobbleTimestamp === 'function')
+      ? window.EclipseLastFmCore.clampScrobbleTimestamp(timestamp)
+      : Math.floor(Date.now() / 1000);
     try {
       const r = await fetch('http://127.0.0.1:' + (state.serverPort || 38472) + '/api/lastfm/scrobble', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getLastFmServerHeaders(),
         body: JSON.stringify({
-          sk: lastfmState.sessionKey,
-          apiKey: lastfmState.apiKey,
-          apiSecret: lastfmState.apiSecret,
           artist: meta.artist,
           track: meta.title,
           album: meta.album,
           duration: dur,
-          timestamp: timestamp || Math.floor(Date.now() / 1000)
+          timestamp: ts
         })
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => null);
+      const statusEl = document.getElementById('lastfm-status-label');
+      if (d && d.reauthRequired) {
+        lastfmState.reauthRequired = true;
+        lastfmState.connected = false;
+        syncLastFmUI();
+        return;
+      }
+      if (d && d.ignored) {
+        if (statusEl) statusEl.textContent = `Last.fm ignored scrobble: ${meta.title}`;
+        return;
+      }
+      if (d && d.retryable) {
+        if (statusEl) statusEl.textContent = 'Last.fm temporarily unavailable';
+        return;
+      }
       if (d && d.success) {
-        const statusEl = document.getElementById('lastfm-status-label');
         if (statusEl) statusEl.textContent = `Scrobbled: ${meta.artist} — ${meta.title} (@${lastfmState.username})`;
       }
     } catch (_) {}
   }
 
-  function onLastFmTrackStart(track) {
-    if (!track) return;
-    const key = (track.id || '') + '::' + (track.title || '') + '::' + (track.artist || '');
-    if (lastfmState.currentTrackKey !== key) {
-      lastfmState.currentTrackKey = key;
-      lastfmState.startedAtUnix = Math.floor(Date.now() / 1000);
-      lastfmState.playedSeconds = 0;
-      lastfmState.scrobbled = false;
-      lastfmState.nowPlayingSent = false;
+  function hasListenBrainzToken() {
+    try {
+      return Boolean((localStorage.getItem('eclipse_listenbrainz_token') || '').trim());
+    } catch (_) {
+      return false;
     }
-    lastfmState.lastTickTime = performance.now();
-    if (lastfmState.npTimer) clearTimeout(lastfmState.npTimer);
-    lastfmState.npTimer = setTimeout(() => {
-      if (state.currentTrack && !el.nativeAudio?.paused && !lastfmState.nowPlayingSent) {
-        lastfmState.nowPlayingSent = true;
-        if (lastfmState.enabled && lastfmState.sessionKey) sendLastFmNowPlaying(state.currentTrack);
-        try {
-          if (window.EclipseListenBrainz && typeof window.EclipseListenBrainz.submit === 'function') {
-            window.EclipseListenBrainz.submit('playing_now', state.currentTrack, lastfmState.startedAtUnix, state.serverPort);
-          }
-        } catch (_) {}
-      }
-    }, 1500);
   }
 
-  function onLastFmTimeUpdate() {
-    const hasLbToken = Boolean((localStorage.getItem('eclipse_listenbrainz_token') || '').trim());
-    if ((!lastfmState.enabled || !lastfmState.sessionKey) && !hasLbToken) {
-      lastfmState.lastTickTime = performance.now();
-      return;
+  function onPlaybackTrackStart(track) {
+    if (!track) return;
+    const wallMs = performance.now();
+    const mediaSec = el.nativeAudio ? (el.nativeAudio.currentTime || 0) : 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (lastfmTracker && lastfmState.enabled && lastfmState.connected && !lastfmState.reauthRequired) {
+      lastfmTracker.start(track, wallMs, mediaSec, nowSec);
     }
-    if (!state.currentTrack || !el.nativeAudio || el.nativeAudio.paused) {
-      lastfmState.lastTickTime = performance.now();
-      return;
+    if (listenBrainzTracker && hasListenBrainzToken()) {
+      listenBrainzTracker.start(track, wallMs, mediaSec, nowSec);
     }
-    if (!lastfmState.nowPlayingSent && el.nativeAudio.currentTime > 1.0) {
-      lastfmState.nowPlayingSent = true;
-      if (lastfmState.enabled && lastfmState.sessionKey) sendLastFmNowPlaying(state.currentTrack);
-      try {
-        if (window.EclipseListenBrainz && typeof window.EclipseListenBrainz.submit === 'function') {
-          window.EclipseListenBrainz.submit('playing_now', state.currentTrack, lastfmState.startedAtUnix, state.serverPort);
-        }
-      } catch (_) {}
+  }
+
+  function onPlaybackPause() {
+    if (lastfmTracker) lastfmTracker.pause();
+    if (listenBrainzTracker) listenBrainzTracker.pause();
+  }
+
+  function onPlaybackSeek(mediaSec) {
+    const wallMs = performance.now();
+    const sec = Number.isFinite(Number(mediaSec)) ? Number(mediaSec) : (el.nativeAudio ? (el.nativeAudio.currentTime || 0) : 0);
+    if (lastfmTracker) lastfmTracker.seek(wallMs, sec);
+    if (listenBrainzTracker) listenBrainzTracker.seek(wallMs, sec);
+  }
+
+  function onPlaybackTimeUpdate() {
+    const track = state.currentTrack;
+    const audioEl = el.nativeAudio;
+    if (!track || !audioEl) return;
+    const wallMs = performance.now();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const mediaSec = audioEl.currentTime || 0;
+    const durationSec = typeof getReliableTrackDuration === 'function' ? getReliableTrackDuration() : (track.duration || 0);
+    const paused = Boolean(audioEl.paused);
+    const seeking = Boolean(audioEl.seeking);
+
+    // Drive Last.fm independently from ListenBrainz.
+    if (lastfmTracker && lastfmState.enabled && lastfmState.connected && !lastfmState.reauthRequired) {
+      const lfmEvt = lastfmTracker.update({ track, paused, seeking, wallMs, mediaSec, durationSec, nowSec });
+      if (lfmEvt.sendNowPlaying) sendLastFmNowPlaying(track);
+      if (lfmEvt.sendScrobble) sendLastFmScrobble(track, lfmEvt.startedAtSec);
+    } else if (lastfmTracker && paused) {
+      lastfmTracker.pause();
     }
-    const now = performance.now();
-    const dt = (now - (lastfmState.lastTickTime || now)) / 1000;
-    lastfmState.lastTickTime = now;
-    if (dt > 0 && dt < 2.5) {
-      lastfmState.playedSeconds += dt;
-    }
-    if (lastfmState.scrobbled) {
-      if (el.nativeAudio.currentTime < 3 && lastfmState.playedSeconds > 25) {
-        lastfmState.currentTrackKey = '';
-        onLastFmTrackStart(state.currentTrack);
+
+    // Drive ListenBrainz independently from Last.fm.
+    if (listenBrainzTracker && hasListenBrainzToken() && window.EclipseListenBrainz && typeof window.EclipseListenBrainz.submit === 'function') {
+      const lbEvt = listenBrainzTracker.update({ track, paused, seeking, wallMs, mediaSec, durationSec, nowSec });
+      if (lbEvt.sendNowPlaying) {
+        try { window.EclipseListenBrainz.submit('playing_now', track, lbEvt.startedAtSec, state.serverPort); } catch (_) {}
       }
-      return;
-    }
-    const dur = typeof getReliableTrackDuration === 'function' ? getReliableTrackDuration() : (state.currentTrack.duration || 0);
-    const effDur = dur > 0 ? dur : 180;
-    if (effDur < 25) return;
-    const targetSeconds = Math.min(240, Math.max(25, effDur * 0.5));
-    if (lastfmState.playedSeconds >= targetSeconds) {
-      lastfmState.scrobbled = true;
-      if (lastfmState.enabled && lastfmState.sessionKey) sendLastFmScrobble(state.currentTrack, lastfmState.startedAtUnix);
-      try {
-        if (window.EclipseListenBrainz && typeof window.EclipseListenBrainz.submit === 'function') {
-          window.EclipseListenBrainz.submit('single', state.currentTrack, lastfmState.startedAtUnix, state.serverPort);
-        }
-      } catch (_) {}
+      if (lbEvt.sendScrobble) {
+        try { window.EclipseListenBrainz.submit('single', track, lbEvt.startedAtSec, state.serverPort); } catch (_) {}
+      }
+    } else if (listenBrainzTracker && paused) {
+      listenBrainzTracker.pause();
     }
   }
 
@@ -3318,7 +3418,71 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   
   let currentTrackSponsorSegments = [];
-  let lastSkippedSegmentEnd = -1;
+  let skippedSponsorSegmentUuids = new Set();
+  let _sponsorBlockAbortController = null;
+  let _sponsorBlockGen = 0;
+  let _sponsorBlockTrackKey = '';
+
+  function getSponsorBlockCore() {
+    return (typeof window !== 'undefined' && window.EclipseSponsorBlockCore) || null;
+  }
+
+  function getSponsorBlockToken() {
+    return (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.serverToken)
+      || (typeof state !== 'undefined' && state && state.serverToken)
+      || '';
+  }
+
+  function resetSponsorBlockSkipState() {
+    const sbCore = getSponsorBlockCore();
+    if (sbCore && typeof sbCore.resetSkippedForRepeatOne === 'function') {
+      sbCore.resetSkippedForRepeatOne(skippedSponsorSegmentUuids);
+    } else {
+      skippedSponsorSegmentUuids.clear();
+    }
+  }
+
+  function isSponsorBlockSuppressed() {
+    if (!el.nativeAudio || el.nativeAudio.paused || el.nativeAudio.seeking) return true;
+    if (typeof isDraggingScrubber !== 'undefined' && isDraggingScrubber) return true;
+    if (typeof state !== 'undefined' && state && state._autoMixActive) return true;
+    if (typeof window !== 'undefined' && window.autoMixDjInstance && window.autoMixDjInstance.isCrossfading) return true;
+    if (typeof syncState !== 'undefined' && syncState && syncState.active) return true;
+    if (typeof window !== 'undefined' && window.listenTogetherRoomInstance
+      && typeof window.listenTogetherRoomInstance.isActiveRoom === 'function'
+      && window.listenTogetherRoomInstance.isActiveRoom()) return true;
+    if (typeof window !== 'undefined' && window.syncRoomInstance
+      && typeof window.syncRoomInstance.isActiveRoom === 'function'
+      && window.syncRoomInstance.isActiveRoom()) return true;
+    return false;
+  }
+
+  function performSafeSponsorSkip(seekTo) {
+    if (!Number.isFinite(seekTo) || seekTo < 0 || !el.nativeAudio) return false;
+    el.nativeAudio.currentTime = seekTo;
+    try { syncActiveStems(seekTo); } catch (_) {}
+    try {
+      if (state.secondaryAudio && !state.secondaryAudio.paused) {
+        state.secondaryAudio.currentTime = seekTo;
+      }
+    } catch (_) {}
+    try {
+      if (typeof mvController !== 'undefined' && mvController && mvController.active && typeof mvController.onSeek === 'function') {
+        mvController.onSeek(seekTo);
+      }
+    } catch (_) {}
+    try {
+      if (typeof updateMediaPositionState === 'function') {
+        updateMediaPositionState();
+      }
+    } catch (_) {}
+    try {
+      if (typeof updateSyncedLyricsHighlight === 'function') {
+        updateSyncedLyricsHighlight(seekTo);
+      }
+    } catch (_) {}
+    return true;
+  }
 
   function syncCanvasVideoBgVisibility() {
     const vidEl = document.getElementById('canvas-video-bg');
@@ -3469,22 +3633,82 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function loadSponsorBlockSegments(track) {
+    _sponsorBlockGen += 1;
+    const myGen = _sponsorBlockGen;
+    if (_sponsorBlockAbortController) {
+      try { _sponsorBlockAbortController.abort(); } catch (_) {}
+      _sponsorBlockAbortController = null;
+    }
+
+    const sbCore = getSponsorBlockCore();
     currentTrackSponsorSegments = [];
-    lastSkippedSegmentEnd = -1;
-    if (localStorage.getItem('eclipse_sponsorblock_enabled') === '0') return;
-    if (!track) return;
-    const vid = track.id || track.videoId || '';
-    if (typeof vid !== 'string' || vid.length !== 11) return;
+    _sponsorBlockTrackKey = '';
+    if (sbCore && typeof sbCore.resetSkippedForTrackChange === 'function') {
+      sbCore.resetSkippedForTrackChange(skippedSponsorSegmentUuids);
+    } else {
+      skippedSponsorSegmentUuids.clear();
+    }
+
+    const enabled = sbCore && typeof sbCore.isEnabledFromSetting === 'function'
+      ? sbCore.isEnabledFromSetting(localStorage.getItem('eclipse_sponsorblock_enabled'))
+      : localStorage.getItem('eclipse_sponsorblock_enabled') !== '0';
+    if (!enabled || !track) return;
+
+    const vid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
+      ? sbCore.getEligibleVideoId(track)
+      : (() => {
+          if (track.isLocal === true || track.path || track.filePath) return '';
+          const p = String(track.platform || '').trim().toLowerCase();
+          if (p && !['youtube', 'ytmusic', 'ytm_library', 'ytm_search', 'ytm'].includes(p)) return '';
+          const id = track.videoId || track.id || '';
+          return (typeof id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(id)) ? id : '';
+        })();
+    if (!vid) return;
+
+    // Reuse segments already prefetched on track.sponsorSegments (no duplicate network fetch).
+    if (Array.isArray(track.sponsorSegments)) {
+      const normalized = sbCore && typeof sbCore.parseSegments === 'function'
+        ? sbCore.parseSegments(track.sponsorSegments, vid)
+        : track.sponsorSegments;
+      currentTrackSponsorSegments = normalized;
+      _sponsorBlockTrackKey = vid;
+      return;
+    }
+
+    const controller = new AbortController();
+    _sponsorBlockAbortController = controller;
     try {
-      const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/sponsorblock?videoId=${encodeURIComponent(vid)}`);
+      const token = getSponsorBlockToken();
+      const headers = token ? { 'X-Eclipse-Token': token } : undefined;
+      const res = await fetch(
+        `http://127.0.0.1:${state.serverPort}/api/sponsorblock?videoId=${encodeURIComponent(vid)}&token=${encodeURIComponent(token)}`,
+        { headers, signal: controller.signal }
+      );
+      if (!res || !res.ok) return;
       const data = await res.json();
+      if (myGen !== _sponsorBlockGen || controller.signal.aborted) return;
+      const activeVid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
+        ? sbCore.getEligibleVideoId(state.currentTrack)
+        : (state.currentTrack ? (state.currentTrack.videoId || state.currentTrack.id || '') : '');
+      if (activeVid && activeVid !== vid) return;
       if (data && data.success && Array.isArray(data.segments)) {
-        currentTrackSponsorSegments = data.segments;
+        const normalized = sbCore && typeof sbCore.parseSegments === 'function'
+          ? sbCore.parseSegments(data.segments, vid)
+          : data.segments;
+        track.sponsorSegments = normalized;
+        currentTrackSponsorSegments = normalized;
+        _sponsorBlockTrackKey = vid;
         if (currentTrackSponsorSegments.length > 0) {
           console.log('[SponsorBlock] Loaded segments for track:', currentTrackSponsorSegments.length);
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // Ignore abort/network errors; never emit unhandled rejections.
+    } finally {
+      if (_sponsorBlockAbortController === controller) {
+        _sponsorBlockAbortController = null;
+      }
+    }
   }
 
   let audioLoadingTimer1 = null;
@@ -3724,6 +3948,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     }, 40000);
 
     state.currentTrack = track;
+    try { window.EclipseEncore?.startTrack?.(track, el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
     try { window.stemUI?.setCurrentTrack?.(track); } catch (_) {}
     try { window.dispatchEvent(new CustomEvent('eclipse:track', { detail: track })); } catch (_) {}
     try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
@@ -4759,6 +4984,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (appTeardownPromise) return appTeardownPromise;
     isAppClosing = true;
     appTeardownPromise = Promise.resolve().then(() => {
+      try { window.EclipseEncore?.flush?.(); } catch (_) {}
       try { window.EclipseSync?.stop?.(); } catch (_) {}
       try { stopVisualizers(); } catch (_) {}
       try { window.stemMixer?.dispose?.(); } catch (_) {}
@@ -5886,7 +6112,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('play', () => {
-      try { onLastFmTrackStart(state.currentTrack); } catch (_) {}
+      try { window.EclipseEncore?.onPlayAfterEnded?.(state.currentTrack, el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
+      try { onPlaybackTrackStart(state.currentTrack); } catch (_) {}
       try {
         const tr = getTrackTrim(state.currentTrack);
         if (tr && Number.isFinite(tr.end) && tr.end > (tr.start || 0) + 1.5 && el.nativeAudio.currentTime < tr.start) {
@@ -5934,6 +6161,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('pause', () => {
+      try { onPlaybackPause(); } catch (_) {}
       clearPlaybackStallTimer();
       isPauseFading = false;
       emitPluginEvent('pause');
@@ -5961,6 +6189,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('ended', () => {
+      try { window.EclipseEncore?.onEnded?.('native'); } catch (_) {}
       clearPlaybackStallTimer();
       const isAtQueueEnd = state.queueIndex + 1 >= state.queue.length;
       const sleepBlocksAutoMix = window.EclipseSleepTimer
@@ -6004,6 +6233,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       state.repeatNRemaining = repeatDecision.nextRemaining;
 
       if (repeatDecision.action === 'replay') {
+        resetSponsorBlockSkipState();
         el.nativeAudio.currentTime = 0;
         playSmooth();
       } else if (repeatDecision.action === 'stop') {
@@ -6054,6 +6284,8 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('seeked', () => {
+      try { window.EclipseEncore?.onSeeked?.(el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
+      try { onPlaybackSeek(el.nativeAudio.currentTime); } catch (_) {}
       try { mvController.onSeek(el.nativeAudio.currentTime); } catch (_) {}
       syncActiveStems(el.nativeAudio.currentTime);
       lastDisplayedSec = -1;
@@ -6080,12 +6312,13 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     lastTimeupdateSec = -1;
     el.nativeAudio.addEventListener('timeupdate', () => {
+      try { window.EclipseEncore?.onTimeUpdate?.({ currentTime: el.nativeAudio?.currentTime || 0, paused: !!el.nativeAudio?.paused, durationSec: getReliableTrackDuration(), source: 'native' }); } catch (_) {}
       try { mvController.onTimeUpdate(el.nativeAudio.currentTime || 0); } catch (_) {}
       if (!preloadedTrack10sFired && el.nativeAudio && el.nativeAudio.currentTime >= 10) {
         preloadedTrack10sFired = true;
         preloadNextTrackStream();
       }
-      try { onLastFmTimeUpdate(); } catch (_) {}
+      try { onPlaybackTimeUpdate(); } catch (_) {}
       try {
         if (window.EclipseABLoop && typeof window.EclipseABLoop.onTimeUpdate === 'function') {
           window.EclipseABLoop.onTimeUpdate(el.nativeAudio, typeof isDraggingScrubber !== 'undefined' ? isDraggingScrubber : false);
@@ -6139,18 +6372,33 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         }
       } catch (_) {}
       try {
-        if (localStorage.getItem('eclipse_sponsorblock_enabled') !== '0' && currentTrackSponsorSegments.length > 0 && el.nativeAudio && !isDraggingScrubber) {
-          const curTime = el.nativeAudio.currentTime;
-          const enabledCats = typeof getEnabledSponsorBlockCategories === 'function' ? getEnabledSponsorBlockCategories() : null;
-          for (const seg of currentTrackSponsorSegments) {
-            if (enabledCats && seg.category && !enabledCats.has(seg.category)) continue;
-            if (curTime >= seg.start - 0.25 && curTime < seg.end - 0.5 && lastSkippedSegmentEnd !== seg.end) {
-              lastSkippedSegmentEnd = seg.end;
-              el.nativeAudio.currentTime = seg.end;
-              syncActiveStems(seg.end);
-              const catName = seg.category ? seg.category.replace('_', ' ') : 'non-music';
+        const sbCore = getSponsorBlockCore();
+        const sbEnabled = sbCore && typeof sbCore.isEnabledFromSetting === 'function'
+          ? sbCore.isEnabledFromSetting(localStorage.getItem('eclipse_sponsorblock_enabled'))
+          : localStorage.getItem('eclipse_sponsorblock_enabled') !== '0';
+        if (sbEnabled && currentTrackSponsorSegments.length > 0 && !isSponsorBlockSuppressed()) {
+          const activeVid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
+            ? sbCore.getEligibleVideoId(state.currentTrack)
+            : (state.currentTrack ? (state.currentTrack.videoId || state.currentTrack.id || '') : '');
+          if (activeVid && activeVid === _sponsorBlockTrackKey) {
+            const curTime = el.nativeAudio.currentTime;
+            const enabledCats = typeof getEnabledSponsorBlockCategories === 'function' ? getEnabledSponsorBlockCategories() : null;
+            const match = sbCore && typeof sbCore.findSegmentToSkip === 'function'
+              ? sbCore.findSegmentToSkip({
+                  currentTime: curTime,
+                  segments: currentTrackSponsorSegments,
+                  enabledCategories: enabledCats,
+                  skippedUuids: skippedSponsorSegmentUuids,
+                  skipBufferSec: 0.5,
+                  startLeadSec: 0.25
+                })
+              : null;
+            if (match && Number.isFinite(match.seekTo)) {
+              // Mark UUID skipped before seeking to prevent re-entrant timeupdate seek loops.
+              skippedSponsorSegmentUuids.add(match.uuid);
+              performSafeSponsorSkip(match.seekTo);
+              const catName = match.category ? match.category.replace('_', ' ') : 'non-music';
               showToast(`Skipped ${catName} segment`, 'info');
-              break;
             }
           }
         }
@@ -6164,6 +6412,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
             syncActiveStems(activeTrim.start);
           } else if (activeTrim.end > activeTrim.start && el.nativeAudio.currentTime >= activeTrim.end) {
             if (state.isRepeat) {
+              resetSponsorBlockSkipState();
               el.nativeAudio.currentTime = activeTrim.start;
               syncActiveStems(activeTrim.start);
               playSmooth();
@@ -7063,6 +7312,14 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
   async function performSearch(query) {
     if (!query || !query.trim()) return;
+
+    if (typeof window !== 'undefined' && window.EclipseShare && typeof window.EclipseShare.payloadFrom === 'function' && /[#?&]p=/.test(query)) {
+      const sharedPayload = window.EclipseShare.payloadFrom(query);
+      if (sharedPayload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(sharedPayload);
+        return;
+      }
+    }
 
     cancelSearchPrefetch('new_search');
     const searchToken = (state.searchToken || 0) + 1;
@@ -12228,6 +12485,21 @@ function bindCoverHoldZoom(wrapEl) {
     }
   }
 
+  if (window.electronAPI && typeof window.electronAPI.onDeepLinkPlaylist === 'function') {
+    window.electronAPI.onDeepLinkPlaylist((data) => {
+      if (data && data.payload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(data.payload);
+      }
+    });
+  }
+  if (window.electronAPI && typeof window.electronAPI.consumePendingDeepLink === 'function') {
+    window.electronAPI.consumePendingDeepLink().then((pending) => {
+      if (pending && pending.payload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(pending.payload);
+      }
+    }).catch(() => {});
+  }
+
   const btnSkipSilence = document.getElementById('btn-skip-silence');
   if (btnSkipSilence) {
     const rawSkipInit = localStorage.getItem('eclipse_skip_silence_enabled');
@@ -12255,8 +12527,12 @@ function bindCoverHoldZoom(wrapEl) {
     'sponsor', 'intro', 'outro', 'selfpromo', 'music_offtopic', 'interaction', 'preview', 'filler'
   ];
   function getEnabledSponsorBlockCategories() {
+    const sbCore = getSponsorBlockCore();
     try {
       const raw = localStorage.getItem('eclipse_sponsorblock_categories');
+      if (sbCore && typeof sbCore.parseEnabledCategories === 'function') {
+        return sbCore.parseEnabledCategories(raw);
+      }
       if (!raw) return new Set(DEFAULT_SPONSORBLOCK_CATEGORIES);
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return new Set(parsed);
@@ -12273,7 +12549,15 @@ function bindCoverHoldZoom(wrapEl) {
       btnSponsorBlock.classList.toggle('active', next);
       localStorage.setItem('eclipse_sponsorblock_enabled', next ? '1' : '0');
       showToast(next ? 'SponsorBlock enabled' : 'SponsorBlock disabled', 'info');
-      if (next && state.currentTrack) loadSponsorBlockSegments(state.currentTrack);
+      if (next && state.currentTrack) {
+        loadSponsorBlockSegments(state.currentTrack).catch(() => {});
+      } else if (!next) {
+        _sponsorBlockGen += 1;
+        if (_sponsorBlockAbortController) {
+          try { _sponsorBlockAbortController.abort(); } catch (_) {}
+          _sponsorBlockAbortController = null;
+        }
+      }
     });
   }
 
@@ -12349,10 +12633,43 @@ function bindCoverHoldZoom(wrapEl) {
   const btnCancelLfm = document.getElementById('btn-cancel-lastfm-modal');
   const btnLastFmToggle = document.getElementById('btn-lastfm-toggle');
   const btnLastFmWebAuth = document.getElementById('btn-lastfm-web-auth');
-  const btnLastFmLoginDirect = document.getElementById('btn-lastfm-login-direct');
   const btnLastFmDisconnect = document.getElementById('btn-lastfm-disconnect');
+  const btnLastFmSaveCreds = document.getElementById('btn-lastfm-save-creds');
+  const btnLastFmClearCreds = document.getElementById('btn-lastfm-clear-creds');
+
+  function clearLastFmSecretInputs() {
+    const keyInp = document.getElementById('lastfm-input-key');
+    const secretInp = document.getElementById('lastfm-input-secret');
+    if (keyInp) keyInp.value = '';
+    if (secretInp) secretInp.value = '';
+  }
+
+  function cancelLastFmPoll(notifyServer) {
+    if (lastfmState.pollTimer) {
+      clearInterval(lastfmState.pollTimer);
+      lastfmState.pollTimer = null;
+    }
+    if (lastfmState.pollAbort) {
+      try { lastfmState.pollAbort.abort(); } catch (_) {}
+      lastfmState.pollAbort = null;
+    }
+    const wasInFlight = lastfmState.authInFlight;
+    lastfmState.authInFlight = false;
+    lastfmState.pollExpiresAt = 0;
+    if (notifyServer && wasInFlight) {
+      const port = state.serverPort || 38472;
+      fetch(`http://127.0.0.1:${port}/api/lastfm/cancel`, {
+        method: 'POST',
+        headers: getLastFmServerHeaders(),
+        body: '{}'
+      }).catch(() => {});
+    }
+    syncLastFmUI();
+  }
 
   function closeLastFmModal() {
+    cancelLastFmPoll(true);
+    clearLastFmSecretInputs();
     if (lastfmModal) {
       if (typeof closeModal === 'function') {
         closeModal(lastfmModal);
@@ -12361,25 +12678,25 @@ function bindCoverHoldZoom(wrapEl) {
         lastfmModal.classList.add('hidden');
       }
     }
-    if (lastfmState.pollTimer) {
-      clearInterval(lastfmState.pollTimer);
-      lastfmState.pollTimer = null;
+  }
+
+  function setLastFmModalStatus(msg) {
+    const statusEl = document.getElementById('lastfm-modal-status');
+    if (!statusEl) return;
+    if (msg) {
+      statusEl.textContent = msg;
+      statusEl.classList.remove('hidden');
+    } else {
+      statusEl.textContent = '';
+      statusEl.classList.add('hidden');
     }
   }
 
   if (btnLastFmOpen && lastfmModal) {
     btnLastFmOpen.addEventListener('click', () => {
-      const userInp = document.getElementById('lastfm-input-user');
-      const keyInp = document.getElementById('lastfm-input-key');
-      const secretInp = document.getElementById('lastfm-input-secret');
-      if (userInp && !userInp.value) userInp.value = lastfmState.username || '';
-      if (keyInp && !keyInp.value) keyInp.value = lastfmState.apiKey || '';
-      if (secretInp && !secretInp.value) secretInp.value = lastfmState.apiSecret || '';
-      const statusEl = document.getElementById('lastfm-modal-status');
-      if (statusEl) {
-        statusEl.textContent = '';
-        statusEl.classList.add('hidden');
-      }
+      clearLastFmSecretInputs();
+      setLastFmModalStatus('');
+      refreshLastFmStatus();
       if (typeof openModal === 'function') {
         openModal(lastfmModal);
       } else {
@@ -12402,186 +12719,186 @@ function bindCoverHoldZoom(wrapEl) {
     btnLastFmToggle.addEventListener('click', () => {
       lastfmState.enabled = !lastfmState.enabled;
       localStorage.setItem('eclipse_lastfm_enabled', String(lastfmState.enabled));
+      if (lastfmTracker && !lastfmState.enabled) lastfmTracker.reset();
       syncLastFmUI();
+    });
+  }
+
+  if (btnLastFmSaveCreds) {
+    btnLastFmSaveCreds.addEventListener('click', async () => {
+      const keyInp = document.getElementById('lastfm-input-key');
+      const secretInp = document.getElementById('lastfm-input-secret');
+      const apiKey = (keyInp?.value || '').trim();
+      const apiSecret = (secretInp?.value || '').trim();
+      if (!apiKey || !apiSecret) {
+        setLastFmModalStatus('Enter both API Key and Shared Secret.');
+        return;
+      }
+      if (!window.electronAPI || typeof window.electronAPI.lastfmSaveCredentials !== 'function') {
+        setLastFmModalStatus('Secure vault IPC is unavailable.');
+        return;
+      }
+      try {
+        const res = await window.electronAPI.lastfmSaveCredentials({ apiKey, apiSecret });
+        clearLastFmSecretInputs();
+        if (!res || !res.success) {
+          setLastFmModalStatus((res && res.error) || 'Failed to save API credentials.');
+          return;
+        }
+        applyLastFmPublicStatus(res.status);
+        syncLastFmUI();
+        setLastFmModalStatus('API credentials saved to encrypted vault.');
+      } catch (err) {
+        clearLastFmSecretInputs();
+        setLastFmModalStatus('Failed to save API credentials.');
+      }
+    });
+  }
+
+  if (btnLastFmClearCreds) {
+    btnLastFmClearCreds.addEventListener('click', async () => {
+      cancelLastFmPoll(true);
+      clearLastFmSecretInputs();
+      if (!window.electronAPI || typeof window.electronAPI.lastfmClearCredentials !== 'function') {
+        setLastFmModalStatus('Secure vault IPC is unavailable.');
+        return;
+      }
+      try {
+        const res = await window.electronAPI.lastfmClearCredentials();
+        if (!res || !res.success) {
+          setLastFmModalStatus((res && res.error) || 'Failed to clear API credentials.');
+          return;
+        }
+        applyLastFmPublicStatus(res.status);
+        if (lastfmTracker) lastfmTracker.reset();
+        syncLastFmUI();
+        setLastFmModalStatus('Saved API credentials cleared.');
+      } catch (_) {
+        setLastFmModalStatus('Failed to clear API credentials.');
+      }
     });
   }
 
   if (btnLastFmWebAuth) {
     btnLastFmWebAuth.addEventListener('click', async () => {
-      const statusEl = document.getElementById('lastfm-modal-status');
-      const keyInp = document.getElementById('lastfm-input-key');
-      const secretInp = document.getElementById('lastfm-input-secret');
-      const customKey = (keyInp?.value || '').trim();
-      const customSecret = (secretInp?.value || '').trim();
-      if (customKey && customSecret) {
-        lastfmState.apiKey = customKey;
-        lastfmState.apiSecret = customSecret;
-        localStorage.setItem('eclipse_lastfm_apikey', customKey);
-        localStorage.setItem('eclipse_lastfm_apisecret', customSecret);
-      } else {
-        lastfmState.apiKey = '';
-        lastfmState.apiSecret = '';
-        localStorage.removeItem('eclipse_lastfm_apikey');
-        localStorage.removeItem('eclipse_lastfm_apisecret');
+      if (!lastfmState.configured) {
+        setLastFmModalStatus('Save your Last.fm API credentials first.');
+        return;
       }
-      if (statusEl) {
-        statusEl.textContent = 'Requesting Last.fm authorization...';
-        statusEl.classList.remove('hidden');
-      }
+      cancelLastFmPoll(true);
+      clearLastFmSecretInputs();
+      setLastFmModalStatus('Requesting Last.fm authorization...');
+      lastfmState.authInFlight = true;
+      syncLastFmUI();
       try {
         const port = state.serverPort || 38472;
+        const controller = new AbortController();
+        lastfmState.pollAbort = controller;
         const res = await fetch(`http://127.0.0.1:${port}/api/lastfm/token`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            apiKey: lastfmState.apiKey,
-            apiSecret: lastfmState.apiSecret
-          })
+          headers: getLastFmServerHeaders(),
+          body: '{}',
+          signal: controller.signal
         });
-        const data = await res.json();
-        if (!data.success || !data.token || !data.authUrl) {
-          if (statusEl) statusEl.textContent = data.error || 'Failed to get auth token';
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success || !data.authUrl) {
+          cancelLastFmPoll(false);
+          setLastFmModalStatus(data.error || 'Failed to start authorization.');
           return;
         }
-        if (window.electronAPI && window.electronAPI.openExternal) window.electronAPI.openExternal(data.authUrl);
-        else window.open(data.authUrl, '_blank');
-
-        if (statusEl) {
-          statusEl.textContent = 'Waiting for authorization in browser...';
-          statusEl.classList.remove('hidden');
+        const validUrl = window.EclipseLastFmCore && typeof window.EclipseLastFmCore.isValidAuthUrl === 'function'
+          ? window.EclipseLastFmCore.isValidAuthUrl(data.authUrl)
+          : /^https:\/\/www\.last\.fm\/api\/auth\//i.test(String(data.authUrl));
+        if (!validUrl) {
+          cancelLastFmPoll(true);
+          setLastFmModalStatus('Rejected invalid authorization URL.');
+          return;
+        }
+        if (window.electronAPI && typeof window.electronAPI.openExternal === 'function') {
+          window.electronAPI.openExternal(data.authUrl);
+        } else {
+          window.open(data.authUrl, '_blank');
         }
 
-        if (lastfmState.pollTimer) clearInterval(lastfmState.pollTimer);
-        const token = data.token;
+        const timeoutMs = (window.EclipseLastFmCore && window.EclipseLastFmCore.POLL_TIMEOUT_MS) || (10 * 60 * 1000);
+        const intervalMs = (window.EclipseLastFmCore && window.EclipseLastFmCore.POLL_INTERVAL_MS) || 2500;
+        lastfmState.pollExpiresAt = Number(data.expiresAt) || (Date.now() + timeoutMs);
+        setLastFmModalStatus('Waiting for authorization in browser (expires in 10 minutes)...');
+
         lastfmState.pollTimer = setInterval(async () => {
+          if (!lastfmState.authInFlight) return;
+          if (Date.now() >= lastfmState.pollExpiresAt) {
+            cancelLastFmPoll(true);
+            setLastFmModalStatus('Authorization timed out. Please try again.');
+            return;
+          }
           try {
             const sRes = await fetch(`http://127.0.0.1:${port}/api/lastfm/session`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                token,
-                apiKey: lastfmState.apiKey,
-                apiSecret: lastfmState.apiSecret
-              })
+              headers: getLastFmServerHeaders(),
+              body: '{}',
+              signal: lastfmState.pollAbort ? lastfmState.pollAbort.signal : undefined
             });
-            const sData = await sRes.json();
-            if (sData.success && sData.sessionKey) {
-              clearInterval(lastfmState.pollTimer);
-              lastfmState.pollTimer = null;
-              lastfmState.sessionKey = sData.sessionKey;
-              lastfmState.username = sData.username;
-              localStorage.setItem('eclipse_lastfm_sk', sData.sessionKey);
-              localStorage.setItem('eclipse_lastfm_user', sData.username);
+            const sData = await sRes.json().catch(() => ({}));
+            if (sRes.ok && sData.success && sData.connected) {
+              cancelLastFmPoll(false);
+              applyLastFmPublicStatus(sData);
               syncLastFmUI();
-              if (typeof showToast === 'function') showToast('Connected to Last.fm as @' + sData.username, 'info');
+              if (typeof showToast === 'function' && sData.username) {
+                showToast('Connected to Last.fm as @' + sData.username, 'info');
+              }
               closeLastFmModal();
+              return;
             }
-          } catch (_) {}
-        }, 2500);
-      } catch (err) {
-        if (statusEl) {
-          statusEl.textContent = 'Error: ' + err.message;
-          statusEl.classList.remove('hidden');
-        }
-      }
-    });
-  }
-
-  if (btnLastFmLoginDirect) {
-    btnLastFmLoginDirect.addEventListener('click', async () => {
-      const statusEl = document.getElementById('lastfm-modal-status');
-      const userInp = document.getElementById('lastfm-input-user');
-      const passInp = document.getElementById('lastfm-input-pass');
-      const keyInp = document.getElementById('lastfm-input-key');
-      const secretInp = document.getElementById('lastfm-input-secret');
-      const username = (userInp?.value || '').trim();
-      const password = passInp?.value || '';
-      const customKey = (keyInp?.value || '').trim();
-      const customSecret = (secretInp?.value || '').trim();
-
-      if (!username || !password) {
-        if (statusEl) {
-          statusEl.textContent = 'Please enter username and password';
-          statusEl.classList.remove('hidden');
-        }
-        return;
-      }
-
-      if (customKey) {
-        lastfmState.apiKey = customKey;
-        localStorage.setItem('eclipse_lastfm_apikey', customKey);
-      }
-      if (customSecret) {
-        lastfmState.apiSecret = customSecret;
-        localStorage.setItem('eclipse_lastfm_apisecret', customSecret);
-      }
-
-      if (statusEl) {
-        statusEl.textContent = 'Signing in...';
-        statusEl.classList.remove('hidden');
-      }
-
-      try {
-        const port = state.serverPort || 38472;
-        const res = await fetch(`http://127.0.0.1:${port}/api/lastfm/mobile-session`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            username,
-            password,
-            apiKey: lastfmState.apiKey,
-            apiSecret: lastfmState.apiSecret
-          })
-        });
-        const data = await res.json();
-        if (data.success && data.sessionKey) {
-          lastfmState.sessionKey = data.sessionKey;
-          lastfmState.username = data.username || username;
-          localStorage.setItem('eclipse_lastfm_sk', data.sessionKey);
-          localStorage.setItem('eclipse_lastfm_user', lastfmState.username);
-          if (passInp) passInp.value = '';
-          if (statusEl) {
-            statusEl.textContent = `Connected as @${lastfmState.username}!`;
-            statusEl.classList.remove('hidden');
+            if (sData && sData.pending) return;
+            if (sRes.status === 410 || (sData && sData.expired)) {
+              cancelLastFmPoll(false);
+              setLastFmModalStatus(sData.error || 'Authorization expired. Please try again.');
+              return;
+            }
+            if (sRes.status >= 400 && !(sData && sData.retryable)) {
+              cancelLastFmPoll(false);
+              setLastFmModalStatus(sData.error || 'Authorization failed.');
+            }
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
           }
-          syncLastFmUI();
-          if (typeof showToast === 'function') showToast(`Connected to Last.fm as @${lastfmState.username}`, 'info');
-        } else {
-          if (statusEl) {
-            statusEl.textContent = data.error || 'Authentication failed';
-            statusEl.classList.remove('hidden');
-          }
-        }
+        }, intervalMs);
       } catch (err) {
-        if (statusEl) {
-          statusEl.textContent = 'Error: ' + err.message;
-          statusEl.classList.remove('hidden');
-        }
+        if (err && err.name === 'AbortError') return;
+        cancelLastFmPoll(false);
+        setLastFmModalStatus('Error: ' + ((err && err.message) || 'request failed'));
       }
     });
   }
 
   if (btnLastFmDisconnect) {
-    btnLastFmDisconnect.addEventListener('click', () => {
-      lastfmState.sessionKey = '';
-      lastfmState.username = '';
-      localStorage.removeItem('eclipse_lastfm_sk');
-      localStorage.removeItem('eclipse_lastfm_user');
-      if (lastfmState.pollTimer) {
-        clearInterval(lastfmState.pollTimer);
-        lastfmState.pollTimer = null;
-      }
-      const statusEl = document.getElementById('lastfm-modal-status');
-      if (statusEl) {
-        statusEl.textContent = '';
-        statusEl.classList.add('hidden');
-      }
+    btnLastFmDisconnect.addEventListener('click', async () => {
+      cancelLastFmPoll(true);
+      try {
+        if (window.electronAPI && typeof window.electronAPI.lastfmClearSession === 'function') {
+          const res = await window.electronAPI.lastfmClearSession();
+          if (res && res.success && res.status) applyLastFmPublicStatus(res.status);
+        } else {
+          const port = state.serverPort || 38472;
+          const r = await fetch(`http://127.0.0.1:${port}/api/lastfm/disconnect`, {
+            method: 'POST',
+            headers: getLastFmServerHeaders(),
+            body: '{}'
+          });
+          const d = await r.json().catch(() => ({}));
+          if (d && d.status) applyLastFmPublicStatus(d.status);
+        }
+      } catch (_) {}
+      if (lastfmTracker) lastfmTracker.reset();
+      setLastFmModalStatus('');
       syncLastFmUI();
       if (typeof showToast === 'function') showToast('Disconnected from Last.fm', 'info');
     });
   }
 
   syncLastFmUI();
+  refreshLastFmStatus();
 
   let trackToDownload = null;
   let downloadBatch = null;
