@@ -7121,6 +7121,14 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   async function performSearch(query) {
     if (!query || !query.trim()) return;
 
+    if (typeof window !== 'undefined' && window.EclipseShare && typeof window.EclipseShare.payloadFrom === 'function' && /[#?&]p=/.test(query)) {
+      const sharedPayload = window.EclipseShare.payloadFrom(query);
+      if (sharedPayload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(sharedPayload);
+        return;
+      }
+    }
+
     cancelSearchPrefetch('new_search');
     const searchToken = (state.searchToken || 0) + 1;
     state.searchToken = searchToken;
@@ -12279,6 +12287,21 @@ function bindCoverHoldZoom(wrapEl) {
         }
       });
     }
+  }
+
+  if (window.electronAPI && typeof window.electronAPI.onDeepLinkPlaylist === 'function') {
+    window.electronAPI.onDeepLinkPlaylist((data) => {
+      if (data && data.payload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(data.payload);
+      }
+    });
+  }
+  if (window.electronAPI && typeof window.electronAPI.consumePendingDeepLink === 'function') {
+    window.electronAPI.consumePendingDeepLink().then((pending) => {
+      if (pending && pending.payload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(pending.payload);
+      }
+    }).catch(() => {});
   }
 
   const btnSkipSilence = document.getElementById('btn-skip-silence');

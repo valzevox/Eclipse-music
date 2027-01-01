@@ -430,6 +430,11 @@
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                 <span id="btn-download-playlist-label">Download all</span>
               </button>
+              <button class="btn-outline-pill" id="btn-share-playlist-link" title="Copy shareable playlist link" aria-label="Share playlist link">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+                <span>Share link</span>
+                <span class="badge-new" style="font-size:9px;padding:1px 5px;margin-left:4px;">NEW</span>
+              </button>
               <button class="btn-outline-pill" id="btn-export-playlist" title="Export as JSON" aria-label="Export as JSON">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <span>Export as JSON</span>
@@ -4183,6 +4188,20 @@
     </div>
   </div>
 
+  <div class="modal-backdrop hidden" id="shared-playlist-preview-modal">
+    <div class="dialog-card" style="width: 480px; max-width: min(480px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 12px;">
+      <h3 style="margin: 0;">Import shared playlist <span class="badge-new" style="font-size:9px;padding:1px 5px;margin-left:4px;">NEW</span></h3>
+      <div id="shared-pl-name" style="font-size: 16px; font-weight: 600; color: var(--md-sys-color-on-surface); word-break: break-word;"></div>
+      <div id="shared-pl-summary" style="font-size: 13px; color: var(--md-sys-color-on-surface-variant);"></div>
+      <div id="shared-pl-collision-note" class="hidden" style="font-size: 12px; color: var(--md-sys-color-primary, #c084fc);"></div>
+      <div id="shared-pl-tracks-preview" style="max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);"></div>
+      <div class="dialog-actions" style="margin-top: 4px;">
+        <button class="btn-outline-pill" id="btn-cancel-shared-pl-import" type="button">Cancel</button>
+        <button class="btn-pill-primary" id="btn-confirm-shared-pl-import" type="button">Import playlist</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop hidden" id="add-to-playlist-modal">
     <div class="dialog-card" style="width: 440px; max-width: min(440px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 14px;">
       <div class="dialog-header" style="display: flex; justify-content: space-between; align-items: center;">
@@ -5110,6 +5129,7 @@
   <script src="modules/settings-ui.js"></script>
   <script src="modules/settings-shell.js"></script>
   <script src="modules/integration-center.js"></script>
+  <script src="../shared/share-link.js"></script>
   <script src="modules/import.js"></script>
   <script src="modules/lan-sync.js"></script>
   <script src="app.js"></script>

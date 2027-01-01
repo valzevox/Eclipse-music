@@ -183,20 +183,41 @@ function runGUI() {
   }
   const { startServer, PORT, getServerToken } = require('../server/server');
   const discordRPC = require('./discord');
+  const { createDeepLinkRouter, registerProtocol } = require('./deep-link');
 
   let mainWindow = null;
+  const deepLinkRouter = createDeepLinkRouter({
+    onDispatch: (entry) => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed() && !mainWindow.webContents.isLoading()) {
+        safeSend(mainWindow, 'deep-link:playlist', entry);
+        return true;
+      }
+      return false;
+    }
+  });
   const allowMulti = !!readStartupConfig().multiInstance;
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock && !allowMulti) { app.quit(); return; }
   if (!gotLock && allowMulti) app.setPath('userData', `${app.getPath('userData')}-instance-${process.pid}`);
-  app.on('second-instance', () => {
-    if (allowMulti) return;
+  app.on('open-url', (event, rawUrl) => {
+    event.preventDefault();
+    deepLinkRouter.handleUrl(rawUrl);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
     }
   });
+  app.on('second-instance', (_event, argv) => {
+    if (allowMulti) return;
+    deepLinkRouter.handleArgv(argv);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+  deepLinkRouter.handleArgv(process.argv);
   let serverPort = PORT;
   let tray = null;
   let isQuitting = false;
@@ -639,6 +660,14 @@ function runGUI() {
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
       shell.openExternal(url);
       return { action: 'deny' };
+    });
+
+    mainWindow.once('closed', () => {
+      deepLinkRouter.resetRendererReady();
+    });
+
+    mainWindow.webContents.on('did-start-loading', () => {
+      deepLinkRouter.resetRendererReady();
     });
 
     mainWindow.webContents.on('did-finish-load', () => {
@@ -1884,6 +1913,8 @@ ipcMain.on('window-minimize', () => {
       });
 
       ipcMain.handle('get-app-version', () => app.getVersion());
+
+      ipcMain.handle('deep-link:consume-pending', () => deepLinkRouter.consumePending());
 
       ipcMain.handle('save-playlists-json', async (event, payload) => {
         const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
@@ -3823,6 +3854,7 @@ ipcMain.on('window-minimize', () => {
 
       let stemIpcInitialized = false;
       app.whenReady().then(() => {
+        registerProtocol(app, process);
         (async () => {
           try {
             await externalSessionService.initialize();

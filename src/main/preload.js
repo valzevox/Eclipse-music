@@ -196,6 +196,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchYouTubeAlbumTracks: (albumId, opts) => ipcRenderer.invoke('fetch-youtube-album-tracks', albumId, opts),
   savePlaylistsJson: (payload) => ipcRenderer.invoke('save-playlists-json', payload),
   showPlaylistContextMenu: (playlistId) => ipcRenderer.invoke('show-playlist-context-menu', playlistId),
+  consumePendingDeepLink: () => ipcRenderer.invoke('deep-link:consume-pending'),
+  onDeepLinkPlaylist: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const sub = (_e, data) => cb(data);
+    ipcRenderer.on('deep-link:playlist', sub);
+    return () => ipcRenderer.removeListener('deep-link:playlist', sub);
+  },
   accountExport: (payload) => ipcRenderer.invoke('account-export', payload),
   accountImport: () => ipcRenderer.invoke('account-import'),
   storageInitSync: () => ipcRenderer.sendSync('storage-get-all-sync'),
