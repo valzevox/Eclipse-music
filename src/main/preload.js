@@ -77,7 +77,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onPrepareQuit: (cb) => ipcRenderer.on('prepare-quit', () => cb()),
   notifyQuitReady: () => ipcRenderer.send('prepare-quit-ack'),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
-  checkForUpdates: () => ipcRenderer.invoke('update-check'),
+  checkForUpdates: (requestId) => ipcRenderer.invoke('update-check', requestId),
   cleanOldVersions: () => ipcRenderer.invoke('clean-old-versions'),
   updateAction: (action) => ipcRenderer.send('update-action', action),
   installUpdateNow: () => ipcRenderer.invoke('install-update-now'),

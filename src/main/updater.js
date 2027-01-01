@@ -933,12 +933,14 @@ function initUpdater(getWindow, hooks = {}) {
     if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
   };
 
-  const checkForUpdates = async (isManual = false) => {
+  const checkForUpdates = async (isManual = false, requestId = null) => {
     if (checkInFlight) {
       try { await checkInFlight; } catch (_) {}
       if (!isManual) return;
     }
     if (isManual) manualCheck = true;
+    const reqId = isManual && requestId ? String(requestId) : null;
+    const withReqId = (payload) => (reqId ? { ...payload, requestId: reqId } : payload);
 
     const run = (async () => {
       try {
@@ -952,7 +954,7 @@ function initUpdater(getWindow, hooks = {}) {
         if (!manifest) {
           const errMsg = 'Update check failed: empty manifest after 304 without cache.';
           logStage('check-error', errMsg);
-          if (manualCheck) send('update-error', { stage: 'check', message: errMsg });
+          if (manualCheck) send('update-error', withReqId({ stage: 'check', message: errMsg }));
           manualCheck = false;
           return;
         }
@@ -964,25 +966,25 @@ function initUpdater(getWindow, hooks = {}) {
         const minCheck = evaluateMinSupported(manifest, currentVer);
         if (!minCheck.supported) {
           logStage('guard', `Current version ${currentVer} is below minSupported ${minCheck.minSupported}`);
-          send('update-mandatory', { current: currentVer, minSupported: minCheck.minSupported });
+          send('update-mandatory', withReqId({ current: currentVer, minSupported: minCheck.minSupported }));
         }
 
         // 2. Blocked evaluation
         const blockCheck = evaluateBlockedVersion(manifest, currentVer, remoteVer);
         if (blockCheck.status === 'no-safe-target') {
           logStage('guard-blocked', 'Both current and target versions are blocked. Halting update attempts.');
-          send('update-no-safe-target', { current: currentVer, target: remoteVer, reason: blockCheck.reason });
+          send('update-no-safe-target', withReqId({ current: currentVer, target: remoteVer, reason: blockCheck.reason }));
           manualCheck = false;
           return;
         }
         if (blockCheck.currentBlocked) {
           logStage('guard-blocked', `Current version ${currentVer} is revoked/blocked!`);
-          send('update-current-blocked', { current: currentVer, target: remoteVer });
+          send('update-current-blocked', withReqId({ current: currentVer, target: remoteVer }));
         }
         if (blockCheck.targetBlocked) {
           logStage('guard-blocked', `Remote target version ${remoteVer} is blocked from installation.`);
           if (manualCheck) {
-            send('update-error', { stage: 'check', message: `Update v${remoteVer} is blocked from installation.` });
+            send('update-error', withReqId({ stage: 'check', message: `Update v${remoteVer} is blocked from installation.` }));
           }
           manualCheck = false;
           return;
@@ -993,7 +995,7 @@ function initUpdater(getWindow, hooks = {}) {
         if (state.failedVersions && state.failedVersions[remoteVer] >= 2) {
           logStage('guard-rollback', `Skipping auto-update to ${remoteVer}: crashed 2+ times previously.`);
           if (manualCheck) {
-            send('update-error', { stage: 'check', message: `Bản v${remoteVer} đã bị tạm ngưng tự động do lỗi crash trước đó. Hãy tải thủ công.` });
+            send('update-error', withReqId({ stage: 'check', message: `Bản v${remoteVer} đã bị tạm ngưng tự động do lỗi crash trước đó. Hãy tải thủ công.` }));
           }
           manualCheck = false;
           return;
@@ -1004,7 +1006,7 @@ function initUpdater(getWindow, hooks = {}) {
           if (!manifest.url) {
             const missingMsg = `No compatible installer found for ${process.platform}/${process.arch} in v${remoteVer}.`;
             logStage('check-error', missingMsg, { version: remoteVer, platform: process.platform, arch: process.arch });
-            if (manualCheck) send('update-error', { stage: 'check', message: missingMsg });
+            if (manualCheck) send('update-error', withReqId({ stage: 'check', message: missingMsg }));
             manualCheck = false;
             return;
           }
@@ -1029,22 +1031,22 @@ function initUpdater(getWindow, hooks = {}) {
             } catch (_) {}
           }
 
-          send('update-available', {
+          send('update-available', withReqId({
             version: remoteVer,
             releaseNotes: notes || 'Cập nhật phiên bản mới, sửa lỗi và nâng cấp hiệu năng.',
             downloadUrl: manifest.url,
             canInstall: !!manifest.url,
             sha512: manifest.sha512
-          });
+          }));
         } else {
           logStage('check-no-update', `Application is up to date (v${currentVer})`);
-          if (manualCheck) send('update-not-available', { version: currentVer, manual: true });
+          if (manualCheck) send('update-not-available', withReqId({ version: currentVer, manual: true }));
         }
         manualCheck = false;
       } catch (err) {
         logStage('check-error', err.message);
         if (manualCheck) {
-          send('update-error', { stage: 'check', message: err.message || 'Không thể kiểm tra cập nhật' });
+          send('update-error', withReqId({ stage: 'check', message: err.message || 'Không thể kiểm tra cập nhật' }));
         }
         manualCheck = false;
       }
@@ -1125,9 +1127,9 @@ function initUpdater(getWindow, hooks = {}) {
   };
 
   // IPC Handlers
-  ipcMain.handle('update-check', async () => {
-    await checkForUpdates(true);
-    return { ok: true };
+  ipcMain.handle('update-check', async (_event, requestId = null) => {
+    await checkForUpdates(true, requestId);
+    return { ok: true, requestId: requestId || null };
   });
 
   ipcMain.handle('install-update-now', async () => {

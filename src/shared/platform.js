@@ -85,7 +85,118 @@ function writeStartupConfig(patch) {
     return true;
   } catch (e) { return false; }
 }
-function tutorialDone() { return fs.existsSync(TUTORIAL_MARKER) || fs.existsSync(TUTORIAL_MARKER_FALLBACK); }
+function safeExists(filePath, existsFn = fs.existsSync) {
+  try {
+    return Boolean(filePath && existsFn(filePath));
+  } catch (_) {
+    return false;
+  }
+}
+
+function isNonEmptyJsonFile(filePath, existsFn = fs.existsSync, readFileFn = fs.readFileSync) {
+  if (!safeExists(filePath, existsFn)) return false;
+  try {
+    const raw = readFileFn(filePath, 'utf8');
+    if (typeof raw !== 'string' || !raw.trim()) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    return Object.keys(parsed).length > 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+function isNonEmptySqliteFile(filePath, existsFn = fs.existsSync, statFn = fs.statSync, openFn = fs.openSync, readFn = fs.readSync, closeFn = fs.closeSync) {
+  if (!safeExists(filePath, existsFn)) return false;
+  let fd = null;
+  try {
+    const st = statFn(filePath);
+    if (!st || (typeof st.isFile === 'function' && !st.isFile()) || st.size < 16) return false;
+    fd = openFn(filePath, 'r');
+    const header = Buffer.alloc(16);
+    const bytesRead = readFn(fd, header, 0, 16, 0);
+    if (bytesRead < 16) return false;
+    return header.toString('utf8') === 'SQLite format 3\0';
+  } catch (_) {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { closeFn(fd); } catch (_) {}
+    }
+  }
+}
+
+function tutorialDone(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const pathImpl = opts.pathImpl || path;
+  const existsFn = typeof opts.existsSync === 'function' ? opts.existsSync : fs.existsSync;
+  const readFileFn = typeof opts.readFileSync === 'function' ? opts.readFileSync : fs.readFileSync;
+  const statFn = typeof opts.statSync === 'function' ? opts.statSync : fs.statSync;
+  const openFn = typeof opts.openSync === 'function' ? opts.openSync : fs.openSync;
+  const readFn = typeof opts.readSync === 'function' ? opts.readSync : fs.readSync;
+  const closeFn = typeof opts.closeSync === 'function' ? opts.closeSync : fs.closeSync;
+
+  const dataDir = typeof opts.dataDir === 'string' && opts.dataDir.trim()
+    ? pathImpl.resolve(pathImpl.normalize(opts.dataDir.trim()))
+    : DATA_DIR;
+
+  const rawUserDataPath = typeof opts.userDataPath === 'string'
+    ? opts.userDataPath.trim()
+    : '';
+  const userDataPath = rawUserDataPath ? pathImpl.resolve(pathImpl.normalize(rawUserDataPath)) : '';
+
+  const legacyMarker = IS_WIN ? 'C:\\Eclipse\\.rifftutorial' : pathImpl.join(os.homedir(), '.rifftutorial');
+  const legacyFallback = pathImpl.join(dataDir, '.rifftutorial');
+  const tutorialFallback = pathImpl.join(dataDir, '.eclipsetutorial');
+
+  const markerCandidates = [
+    TUTORIAL_MARKER,
+    tutorialFallback,
+    legacyMarker,
+    legacyFallback,
+  ];
+  if (userDataPath) {
+    markerCandidates.push(
+      pathImpl.join(userDataPath, '.eclipsetutorial'),
+      pathImpl.join(userDataPath, '.rifftutorial')
+    );
+  }
+  if (markerCandidates.some((candidate) => safeExists(candidate, existsFn))) {
+    return true;
+  }
+
+  const jsonCandidates = [
+    pathImpl.join(dataDir, 'storage.json'),
+    pathImpl.join(dataDir, 'profile-autosave.json'),
+  ];
+  if (typeof opts.fallbackStorageFile === 'string' && opts.fallbackStorageFile.trim()) {
+    jsonCandidates.push(pathImpl.resolve(pathImpl.normalize(opts.fallbackStorageFile.trim())));
+  }
+  if (typeof opts.autosaveProfileFile === 'string' && opts.autosaveProfileFile.trim()) {
+    jsonCandidates.push(pathImpl.resolve(pathImpl.normalize(opts.autosaveProfileFile.trim())));
+  }
+  if (userDataPath) {
+    jsonCandidates.push(
+      pathImpl.join(userDataPath, 'storage.json'),
+      pathImpl.join(userDataPath, 'profile-autosave.json')
+    );
+  }
+  if (jsonCandidates.some((candidate) => isNonEmptyJsonFile(candidate, existsFn, readFileFn))) {
+    return true;
+  }
+
+  const dbCandidates = [
+    pathImpl.join(dataDir, 'eclipse-library.db'),
+  ];
+  if (userDataPath) {
+    dbCandidates.push(pathImpl.join(userDataPath, 'eclipse-library.db'));
+  }
+  if (dbCandidates.some((candidate) => isNonEmptySqliteFile(candidate, existsFn, statFn, openFn, readFn, closeFn))) {
+    return true;
+  }
+
+  return false;
+}
 function markTutorialDone() {
   for (const file of [TUTORIAL_MARKER, TUTORIAL_MARKER_FALLBACK]) {
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, '1'); return true; } catch (e) {}
