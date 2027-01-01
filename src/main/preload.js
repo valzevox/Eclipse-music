@@ -22,6 +22,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getServerPort: () => ipcRenderer.invoke('get-server-port'),
   setAppProxy: (proxyUrl) => ipcRenderer.invoke('set-app-proxy', proxyUrl),
   getGpuCompositing: () => ipcRenderer.invoke('get-gpu-compositing'),
+  isOnBatteryPower: () => ipcRenderer.invoke('power:is-on-battery'),
+  onBatteryState: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_e, onBattery) => cb(!!onBattery);
+    ipcRenderer.on('power:battery-state', handler);
+    return () => ipcRenderer.removeListener('power:battery-state', handler);
+  },
   pickMedia: () => ipcRenderer.invoke('pick-media'),
   importAudioFiles: () => ipcRenderer.invoke('import-audio-files'),
   pickLocalFiles: () => ipcRenderer.invoke('pick-local-files'),
@@ -190,29 +197,50 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchYouTubeAlbumTracks: (albumId, opts) => ipcRenderer.invoke('fetch-youtube-album-tracks', albumId, opts),
   savePlaylistsJson: (payload) => ipcRenderer.invoke('save-playlists-json', payload),
   showPlaylistContextMenu: (playlistId) => ipcRenderer.invoke('show-playlist-context-menu', playlistId),
+  consumePendingDeepLink: () => ipcRenderer.invoke('deep-link:consume-pending'),
+  onDeepLinkPlaylist: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const sub = (_e, data) => cb(data);
+    ipcRenderer.on('deep-link:playlist', sub);
+    return () => ipcRenderer.removeListener('deep-link:playlist', sub);
+  },
   accountExport: (payload) => ipcRenderer.invoke('account-export', payload),
   accountImport: () => ipcRenderer.invoke('account-import'),
   storageInitSync: () => ipcRenderer.sendSync('storage-get-all-sync'),
   storageSaveBatch: (data) => ipcRenderer.send('storage-save-batch', data),
   storageSaveSync: (data) => ipcRenderer.sendSync('storage-save-sync', data),
+  profilesGetActiveSync: () => ipcRenderer.sendSync('profiles-get-active-sync'),
+  profilesGetActive: () => ipcRenderer.invoke('profiles:get-active'),
+  profilesSetActive: (profileId, opts) => ipcRenderer.invoke('profiles:set-active', {
+    profileId,
+    reload: !(opts && opts.reload === false),
+    snapshot: opts && opts.snapshot ? opts.snapshot : undefined
+  }),
+  profilesDeleteData: (profileId) => ipcRenderer.invoke('profiles:delete-data', { profileId }),
+  profilesExportBackup: (payload) => ipcRenderer.invoke('profiles:export-backup', payload),
+  profilesImportBackup: () => ipcRenderer.invoke('profiles:import-backup'),
+  lastfmGetStatus: () => ipcRenderer.invoke('lastfm:get-status'),
+  lastfmSaveCredentials: (payload) => ipcRenderer.invoke('lastfm:save-credentials', payload),
+  lastfmClearSession: () => ipcRenderer.invoke('lastfm:clear-session'),
+  lastfmClearCredentials: () => ipcRenderer.invoke('lastfm:clear-credentials'),
   getI18nDictSync: (lang) => ipcRenderer.sendSync('get-i18n-dict-sync', lang),
   getI18nDict: (lang) => ipcRenderer.invoke('get-i18n-dict', lang),
   libraryDb: {
-    loadAll: (accountId) => ipcRenderer.invoke('library-db:load-all', accountId),
-    saveAlbums: (albums, accountId) => ipcRenderer.invoke('library-db:save-albums', { albums, accountId }),
-    replaceAlbums: (albums, accountId) => ipcRenderer.invoke('library-db:replace-albums', { albums, accountId }),
-    replaceAllAlbums: (albums) => ipcRenderer.invoke('library-db:replace-all-albums', { albums }),
-    deleteAlbum: (id, accountId, entityType) => ipcRenderer.invoke('library-db:delete-album', { id, accountId, entityType }),
-    savePlaylists: (playlists, accountId) => ipcRenderer.invoke('library-db:save-playlists', { playlists, accountId }),
-    replacePlaylists: (playlists, accountId) => ipcRenderer.invoke('library-db:replace-playlists', { playlists, accountId }),
-    replaceAllPlaylists: (playlists) => ipcRenderer.invoke('library-db:replace-all-playlists', { playlists }),
-    deletePlaylist: (id) => ipcRenderer.invoke('library-db:delete-playlist', { id }),
-    saveFavorites: (tracks, accountId) => ipcRenderer.invoke('library-db:save-favorites', { tracks, accountId }),
-    addFavorite: (track, accountId) => ipcRenderer.invoke('library-db:add-favorite', { track, accountId }),
-    removeFavorite: (trackId, accountId) => ipcRenderer.invoke('library-db:remove-favorite', { trackId, accountId }),
-    recordHistory: (track, source) => ipcRenderer.invoke('library-db:record-history', { track, source }),
-    getHistory: (limit) => ipcRenderer.invoke('library-db:get-history', { limit }),
-    migrateLegacy: (payload, accountId) => ipcRenderer.invoke('library-db:migrate-legacy', { payload, accountId })
+    loadAll: (accountId, profileId) => ipcRenderer.invoke('library-db:load-all', accountId, profileId),
+    saveAlbums: (albums, accountId, profileId) => ipcRenderer.invoke('library-db:save-albums', { albums, accountId, profileId }),
+    replaceAlbums: (albums, accountId, profileId) => ipcRenderer.invoke('library-db:replace-albums', { albums, accountId, profileId }),
+    replaceAllAlbums: (albums, profileId) => ipcRenderer.invoke('library-db:replace-all-albums', { albums, profileId }),
+    deleteAlbum: (id, accountId, entityType, profileId) => ipcRenderer.invoke('library-db:delete-album', { id, accountId, entityType, profileId }),
+    savePlaylists: (playlists, accountId, profileId) => ipcRenderer.invoke('library-db:save-playlists', { playlists, accountId, profileId }),
+    replacePlaylists: (playlists, accountId, profileId) => ipcRenderer.invoke('library-db:replace-playlists', { playlists, accountId, profileId }),
+    replaceAllPlaylists: (playlists, profileId) => ipcRenderer.invoke('library-db:replace-all-playlists', { playlists, profileId }),
+    deletePlaylist: (id, profileId) => ipcRenderer.invoke('library-db:delete-playlist', { id, profileId }),
+    saveFavorites: (tracks, accountId, profileId) => ipcRenderer.invoke('library-db:save-favorites', { tracks, accountId, profileId }),
+    addFavorite: (track, accountId, profileId) => ipcRenderer.invoke('library-db:add-favorite', { track, accountId, profileId }),
+    removeFavorite: (trackId, accountId, profileId) => ipcRenderer.invoke('library-db:remove-favorite', { trackId, accountId, profileId }),
+    recordHistory: (track, source, profileId) => ipcRenderer.invoke('library-db:record-history', { track, source, profileId }),
+    getHistory: (limit, profileId) => ipcRenderer.invoke('library-db:get-history', { limit, profileId }),
+    migrateLegacy: (payload, accountId, profileId) => ipcRenderer.invoke('library-db:migrate-legacy', { payload, accountId, profileId })
   },
   separation: {
     getCapabilities: () => ipcRenderer.invoke('separation:get-capabilities'),
@@ -252,5 +280,36 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onRemoteHandoff: (cb) => ipcRenderer.on('lanSync:remoteHandoff', (_e, data) => cb(data)),
     onMergeRequest: (cb) => ipcRenderer.on('lanSync:mergeRequest', (_e, data) => cb(data)),
     onStateRequest: (cb) => ipcRenderer.on('lanSync:stateRequest', (_e, data) => cb(data))
+  },
+  syncVault: {
+    getSummary: () => ipcRenderer.invoke('sync:get-summary'),
+    getPeerAuthState: () => ipcRenderer.invoke('sync:get-peer-auth-state'),
+    ensureIdentity: () => ipcRenderer.invoke('sync:ensure-identity'),
+    updateConfig: (patch) => ipcRenderer.invoke('sync:update-config', patch),
+    createGroup: (opts) => ipcRenderer.invoke('sync:create-group', opts),
+    leaveGroup: () => ipcRenderer.invoke('sync:leave-group'),
+    addPairedDevice: (device) => ipcRenderer.invoke('sync:add-paired-device', device),
+    removePairedDevice: (deviceId) => ipcRenderer.invoke('sync:remove-paired-device', { deviceId }),
+    computeProof: (params) => ipcRenderer.invoke('sync:compute-proof', params),
+    verifyProof: (params) => ipcRenderer.invoke('sync:verify-proof', params),
+    createPairingSession: () => ipcRenderer.invoke('sync:create-pairing'),
+    cancelPairingSession: () => ipcRenderer.invoke('sync:cancel-pairing'),
+    issuePairingChallenge: (params) => ipcRenderer.invoke('sync:issue-pairing-challenge', params),
+    verifyPairingAndAccept: (params) => ipcRenderer.invoke('sync:verify-pairing-challenge', params),
+    prepareJoinProof: (params) => ipcRenderer.invoke('sync:prepare-join-proof', params),
+    acceptPairing: (params) => ipcRenderer.invoke('sync:accept-pairing', params),
+    consumePendingLink: () => ipcRenderer.invoke('sync:consume-pending-link'),
+    onDeepLinkCode: (cb) => {
+      if (typeof cb !== 'function') return () => {};
+      const handler = (_e, code) => cb(code);
+      ipcRenderer.on('sync:deep-link-code', handler);
+      return () => ipcRenderer.removeListener('sync:deep-link-code', handler);
+    },
+    onPowerResume: (cb) => {
+      if (typeof cb !== 'function') return () => {};
+      const handler = () => cb();
+      ipcRenderer.on('sync:power-resume', handler);
+      return () => ipcRenderer.removeListener('sync:power-resume', handler);
+    }
   }
 });

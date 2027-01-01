@@ -48,6 +48,10 @@
       <div class="app-logo" aria-label="Eclipse"><span class="titlebar-eclipse-icon"></span></div>
     </div>
     <div class="titlebar-controls window-controls">
+      <button type="button" class="profile-switch-btn" id="profile-switch" title="Switch profile" aria-label="Switch profile" aria-haspopup="menu" aria-expanded="false">
+        <span class="profile-switch-emoji" id="profile-switch-emoji">🎧</span>
+        <span class="profile-switch-name" id="profile-switch-name">Default</span>
+      </button>
       <button class="titlebar-btn win-btn" id="btn-mini-lyrics" title="Lyrics" aria-label="Lyrics">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
       </button>
@@ -429,6 +433,11 @@
               <button class="btn-outline-pill" id="btn-download-playlist" title="Download all songs" aria-label="Download all songs">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                 <span id="btn-download-playlist-label">Download all</span>
+              </button>
+              <button class="btn-outline-pill" id="btn-share-playlist-link" title="Copy shareable playlist link" aria-label="Share playlist link">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+                <span>Share link</span>
+                <span class="badge-new" style="font-size:9px;padding:1px 5px;margin-left:4px;">NEW</span>
               </button>
               <button class="btn-outline-pill" id="btn-export-playlist" title="Export as JSON" aria-label="Export as JSON">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
@@ -1229,16 +1238,28 @@
               <div class="setting-item-top">
                 <span class="setting-name">Seasonal Effects</span>
               </div>
-              <button type="button" class="holiday-card" id="btn-holiday-theme" aria-pressed="false">
-                <span class="holiday-card-icon" aria-hidden="true">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M3.3 7l17.4 10M20.7 7 3.3 17M9 3.5l3 2.5 3-2.5M9 20.5l3-2.5 3 2.5"/></svg>
-                </span>
-                <span class="holiday-card-meta">
-                  <span class="holiday-card-title">Christmas Theme</span>
-                  <span class="holiday-card-desc">Winter sky, snowmen, string lights &amp; falling snow (Dec 1 – Jan 6)</span>
-                </span>
-                <span class="holiday-card-pill" aria-hidden="true"></span>
-              </button>
+              <div class="seasonal-cards">
+                <button type="button" class="holiday-card tet-card" id="btn-tet-theme" aria-pressed="false">
+                  <span class="holiday-card-icon tet-card-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M12 10C8.5 6.5 9.5 3 12 3s3.5 3.5 0 7M13.9 11.4c1.2-4.8 4.9-5 5.7-2.6s-1.8 4.4-5.7 2.6M13.2 13.6c4.9.4 5.3 4 3.2 5.5s-4.8-.7-3.2-5.5M10.8 13.6c1.6 4.8-1.1 7-3.2 5.5s-1.7-5.1 3.2-5.5M10.1 11.4c-3.9 1.8-6.5-.2-5.7-2.6s4.5-2.2 5.7 2.6"/></svg>
+                  </span>
+                  <span class="holiday-card-meta">
+                    <span class="holiday-card-title">Vietnamese Tết Theme <span class="badge-new">NEW</span></span>
+                    <span class="holiday-card-desc">Warm crimson sky, lanterns, apricot &amp; peach blossoms, and falling petals (40 days before Tết – 15th day)</span>
+                  </span>
+                  <span class="holiday-card-pill" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="holiday-card" id="btn-holiday-theme" aria-pressed="false">
+                  <span class="holiday-card-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M3.3 7l17.4 10M20.7 7 3.3 17M9 3.5l3 2.5 3-2.5M9 20.5l3-2.5 3 2.5"/></svg>
+                  </span>
+                  <span class="holiday-card-meta">
+                    <span class="holiday-card-title">Christmas Theme</span>
+                    <span class="holiday-card-desc">Winter sky, snowmen, string lights &amp; falling snow (Dec 1 – Jan 6)</span>
+                  </span>
+                  <span class="holiday-card-pill" aria-hidden="true"></span>
+                </button>
+              </div>
             </div>
 
             <div class="setting-item" id="setting-palette-style">
@@ -1866,6 +1887,106 @@
                 <p class="settings-cat-desc" data-i18n>Connected services, cloud sync, scrobbling, presence, and playlist import.</p>
               </div>
             </div>
+            <div class="m3-group">
+            <div class="setting-item profile-settings-card" id="card-profiles">
+              <div class="setting-item-top profile-settings-head">
+                <div class="profile-settings-title-wrap">
+                  <span class="setting-name">Profiles</span>
+                  <span class="eclipse-new-badge" aria-label="New feature">NEW</span>
+                </div>
+                <div class="profile-settings-head-actions">
+                  <button type="button" class="btn-outline-pill profile-action-btn" id="btn-profiles-export-backup">Export Backup</button>
+                  <button type="button" class="btn-outline-pill profile-action-btn" id="btn-profiles-import-backup">Import Backup</button>
+                  <button type="button" class="btn-pill-primary profile-action-btn" id="btn-profiles-create">+ New Profile</button>
+                </div>
+              </div>
+              <p class="profile-settings-desc">Isolated local library, playlists, favorites, history, queue, appearance, sync group, and encrypted provider vaults per profile. Device settings stay shared.</p>
+              <div class="profiles-settings-list" id="profiles-settings-list"></div>
+              <p class="profile-legacy-note">Portable Backup (v1) uses an allowlist and excludes secrets and sync keys. Legacy .rfacc uses a fixed key for compatibility only and strips secrets on export/import.</p>
+            </div>
+
+            <div class="setting-item p2p-sync-card" id="card-p2p-sync">
+              <div class="setting-item-top p2p-sync-head">
+                <div class="p2p-sync-title-wrap">
+                  <span class="setting-name">Peer-to-Peer Sync</span>
+                  <span class="eclipse-new-badge" aria-label="New feature">NEW</span>
+                  <span class="p2p-sync-status-pill" id="p2p-sync-status">Off</span>
+                </div>
+                <div class="p2p-sync-head-actions">
+                  <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-now">Sync now</button>
+                  <button type="button" class="effect-switch-btn" id="btn-p2p-sync-toggle" aria-pressed="false" title="Enable Peer-to-Peer Sync"><span class="thumb"></span></button>
+                </div>
+              </div>
+              <p class="p2p-sync-notice">Requires both devices online together. The signaling server only relays encrypted WebRTC connection setup — there is no offline cloud relay or backup.</p>
+
+              <div class="p2p-sync-row">
+                <label class="p2p-sync-label" for="p2p-sync-server-input">Signaling server (wss://)</label>
+                <div class="p2p-sync-input-group">
+                  <input type="url" class="p2p-sync-input" id="p2p-sync-server-input" placeholder="wss://your-signaling-server.example/ws" autocomplete="off" spellcheck="false">
+                  <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-save-server">Save</button>
+                </div>
+              </div>
+
+              <div class="p2p-sync-pair-grid">
+                <div class="p2p-sync-pair-box">
+                  <div class="p2p-sync-subhead">Link another device</div>
+                  <button type="button" class="btn-pill-primary p2p-sync-btn" id="btn-p2p-sync-gen-code">Generate 8-char code</button>
+                  <div class="p2p-sync-code-box hidden" id="p2p-sync-code-box">
+                    <span class="p2p-sync-code-display" id="p2p-sync-code-display"></span>
+                    <span class="p2p-sync-code-countdown" id="p2p-sync-code-countdown"></span>
+                    <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-cancel-code">Cancel</button>
+                  </div>
+                </div>
+                <div class="p2p-sync-pair-box">
+                  <div class="p2p-sync-subhead">Join existing group</div>
+                  <div class="p2p-sync-input-group">
+                    <input type="text" class="p2p-sync-input p2p-sync-code-input" id="p2p-sync-join-input" maxlength="8" placeholder="ABCD2345" autocomplete="off" spellcheck="false">
+                    <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-join">Join</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="p2p-sync-confirm hidden" id="p2p-sync-confirm-banner" role="alert">
+                <span>Pair this profile with link code <strong id="p2p-sync-confirm-code"></strong>? Only confirm if you generated this code on your other device.</span>
+                <div class="p2p-sync-confirm-actions">
+                  <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-cancel-join">Cancel</button>
+                  <button type="button" class="btn-pill-primary p2p-sync-btn" id="btn-p2p-sync-confirm-join">Confirm pairing</button>
+                </div>
+              </div>
+
+              <div class="p2p-sync-cats">
+                <div class="p2p-sync-cat-item">
+                  <span>Library</span>
+                  <button type="button" class="effect-switch-btn active" id="btn-p2p-cat-library" aria-pressed="true" title="Sync playlists, favorites, albums, and artists"><span class="thumb"></span></button>
+                </div>
+                <div class="p2p-sync-cat-item">
+                  <span>History</span>
+                  <button type="button" class="effect-switch-btn active" id="btn-p2p-cat-history" aria-pressed="true" title="Sync recent history and listening stats when available"><span class="thumb"></span></button>
+                </div>
+                <div class="p2p-sync-cat-item">
+                  <span>Settings</span>
+                  <button type="button" class="effect-switch-btn active" id="btn-p2p-cat-settings" aria-pressed="true" title="Sync appearance and playback preferences (excludes credentials and device hardware)"><span class="thumb"></span></button>
+                </div>
+                <div class="p2p-sync-cat-item">
+                  <span>Continue listening</span>
+                  <button type="button" class="effect-switch-btn active" id="btn-p2p-cat-continue" aria-pressed="true" title="Sync recent active track handoff"><span class="thumb"></span></button>
+                </div>
+              </div>
+
+              <div class="p2p-sync-devices-wrap">
+                <div class="p2p-sync-subhead">Paired devices</div>
+                <div class="p2p-sync-devices-list" id="p2p-sync-devices-list">
+                  <div class="p2p-sync-empty">No paired devices yet.</div>
+                </div>
+              </div>
+
+              <div class="p2p-sync-footer">
+                <span class="p2p-sync-vault-note">Group keys stay encrypted per profile in OS secure storage. Credentials and device settings are never synced.</span>
+                <button type="button" class="btn-outline-pill p2p-sync-btn p2p-sync-leave-btn" id="btn-p2p-sync-leave">Leave group</button>
+              </div>
+            </div>
+            </div>
+
             <span class="settings-section-title">Integrations</span>
 
             <div class="m3-group">
@@ -1883,7 +2004,7 @@
               </div>
             </div>
 
-            <div class="setting-item" id="card-lastfm">
+            <div class="setting-item glass-control-card" id="card-lastfm">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
                   <span style="width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: #d51007;">
@@ -1892,7 +2013,7 @@
                     </svg>
                   </span>
                   <div style="display: flex; flex-direction: column; min-width: 0;">
-                    <span class="setting-name" data-i18n>Last.fm Scrobbling</span>
+                    <span class="setting-name"><span data-i18n>Last.fm Scrobbling</span> <span class="badge-new">NEW</span></span>
                     <span id="lastfm-status-label" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Not connected</span>
                   </div>
                 </div>
@@ -4171,6 +4292,20 @@
     </div>
   </div>
 
+  <div class="modal-backdrop hidden" id="shared-playlist-preview-modal">
+    <div class="dialog-card" style="width: 480px; max-width: min(480px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 12px;">
+      <h3 style="margin: 0;">Import shared playlist <span class="badge-new" style="font-size:9px;padding:1px 5px;margin-left:4px;">NEW</span></h3>
+      <div id="shared-pl-name" style="font-size: 16px; font-weight: 600; color: var(--md-sys-color-on-surface); word-break: break-word;"></div>
+      <div id="shared-pl-summary" style="font-size: 13px; color: var(--md-sys-color-on-surface-variant);"></div>
+      <div id="shared-pl-collision-note" class="hidden" style="font-size: 12px; color: var(--md-sys-color-primary, #c084fc);"></div>
+      <div id="shared-pl-tracks-preview" style="max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);"></div>
+      <div class="dialog-actions" style="margin-top: 4px;">
+        <button class="btn-outline-pill" id="btn-cancel-shared-pl-import" type="button">Cancel</button>
+        <button class="btn-pill-primary" id="btn-confirm-shared-pl-import" type="button">Import playlist</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop hidden" id="add-to-playlist-modal">
     <div class="dialog-card" style="width: 440px; max-width: min(440px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 14px;">
       <div class="dialog-header" style="display: flex; justify-content: space-between; align-items: center;">
@@ -4757,6 +4892,9 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
+      <div id="lastfm-modal-reauth-banner" class="hidden" style="padding: 10px 14px; border-radius: 12px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35); font-size: calc(12px * var(--font-scale, 1)); color: #fbbf24;">
+        Your Last.fm session expired or was revoked. Please reconnect in your browser.
+      </div>
       <div id="lastfm-modal-connected-box" class="hidden" style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-radius: 16px; background: var(--md-sys-color-surface-container);">
         <div style="display: flex; flex-direction: column; gap: 2px;">
           <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);" data-i18n>Connected account</span>
@@ -4765,22 +4903,26 @@
         <button type="button" class="btn-outline-pill" id="btn-lastfm-disconnect" style="height: 34px; padding: 0 14px;" data-i18n>Log out</button>
       </div>
       <div id="lastfm-modal-auth-box" style="display: flex; flex-direction: column; gap: 12px;">
-        <button type="button" class="btn-pill-primary" id="btn-lastfm-web-auth" style="width: 100%;" data-i18n>Connect in browser (1-click)</button>
-        <div style="text-align: center; font-size: calc(11px * var(--font-scale, 1)); color: var(--md-sys-color-outline);" data-i18n>or sign in with Last.fm credentials</div>
-        <input type="text" id="lastfm-input-user" class="pill-text-input" placeholder="Last.fm username" autocomplete="off">
-        <input type="password" id="lastfm-input-pass" class="pill-text-input" placeholder="Last.fm password" autocomplete="off">
-        <details style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant);">
-          <summary style="cursor: pointer; padding: 4px 0;" data-i18n>Custom API key (optional)</summary>
-          <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
-            <input type="text" id="lastfm-input-key" class="pill-text-input" placeholder="API Key (optional)" autocomplete="off">
-            <input type="password" id="lastfm-input-secret" class="pill-text-input" placeholder="Shared Secret (optional)" autocomplete="off">
-          </div>
-        </details>
-        <div id="lastfm-modal-status" class="hidden" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-primary); text-align: center;"></div>
-        <div class="dialog-actions" style="margin-top: 4px;">
-          <button type="button" class="btn-outline-pill" id="btn-cancel-lastfm-modal" data-i18n>Cancel</button>
-          <button type="button" class="btn-pill-primary" id="btn-lastfm-login-direct" data-i18n>Sign in</button>
+        <div id="lastfm-modal-not-configured-hint" class="hidden" style="padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant);">
+          Enter your own Last.fm API Key and Shared Secret below (stored encrypted per profile), or set ECLIPSE_LASTFM_API_KEY and ECLIPSE_LASTFM_API_SECRET environment variables.
         </div>
+        <button type="button" class="btn-pill-primary" id="btn-lastfm-web-auth" style="width: 100%;" data-i18n disabled>Connect in browser</button>
+        <div id="lastfm-modal-status" class="hidden" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-primary); text-align: center;"></div>
+      </div>
+      <details id="lastfm-creds-details" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant);">
+        <summary style="cursor: pointer; padding: 4px 0;" data-i18n>API credentials (encrypted vault)</summary>
+        <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
+          <span id="lastfm-key-source-label" style="font-size: calc(11px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Source: Not configured</span>
+          <input type="text" id="lastfm-input-key" class="pill-text-input" placeholder="Last.fm API Key" autocomplete="off">
+          <input type="password" id="lastfm-input-secret" class="pill-text-input" placeholder="Last.fm Shared Secret" autocomplete="off">
+          <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 2px;">
+            <button type="button" class="btn-outline-pill" id="btn-lastfm-clear-creds" style="height: 32px; padding: 0 12px;" data-i18n disabled>Clear Saved Key</button>
+            <button type="button" class="btn-pill-primary" id="btn-lastfm-save-creds" style="height: 32px; padding: 0 14px;" data-i18n>Save Credentials</button>
+          </div>
+        </div>
+      </details>
+      <div class="dialog-actions" style="margin-top: 4px;">
+        <button type="button" class="btn-outline-pill" id="btn-cancel-lastfm-modal" data-i18n>Close</button>
       </div>
     </div>
   </div>
@@ -4826,10 +4968,13 @@
   <script src="../shared/playback-diagnostic.js"></script>
   <script src="../shared/ab-loop-core.js"></script>
   <script src="../shared/ryd-core.js"></script>
+  <script src="../shared/sponsorblock-core.js"></script>
+  <script src="../shared/lastfm-core.js"></script>
   <script src="../shared/listenbrainz-core.js"></script>
   <script src="../shared/replaygain-core.js"></script>
   <script src="../shared/smart-playlist-core.js"></script>
   <script src="../shared/audio-match-client.js"></script>
+  <script src="../shared/encore-core.js"></script>
   <script src="modules/port-features.js"></script>
   <script src="mv/mv-player.js"></script>
   <script src="audio/track-source-ui.js"></script>
@@ -4856,6 +5001,7 @@
   <script src="features/listening-receipt.js"></script>
   <script src="ui/theme-presets.js"></script>
   <script src="features/song-dna.js"></script>
+  <script src="features/encore.js"></script>
   <script src="features/eclipse-analytics.js"></script>
   <script src="ui/frame-governor.js"></script>
   <script src="ui/integration-bridge.js"></script>
@@ -5095,9 +5241,61 @@
   <script src="modules/settings-ui.js"></script>
   <script src="modules/settings-shell.js"></script>
   <script src="modules/integration-center.js"></script>
+  <script src="../shared/share-link.js"></script>
   <script src="modules/import.js"></script>
   <script src="modules/lan-sync.js"></script>
+  <div class="profile-switch-menu hidden" id="profile-switch-menu" role="menu" aria-label="User profiles">
+    <div class="profile-switch-menu-header">Profiles</div>
+    <div class="profile-switch-menu-list" id="profile-switch-menu-list"></div>
+    <div class="profile-switch-menu-footer">
+      <button type="button" class="profile-menu-footer-btn" id="btn-profile-menu-create">+ New Profile</button>
+      <button type="button" class="profile-menu-footer-btn" id="btn-profile-menu-manage">Manage...</button>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="profile-editor-modal" role="dialog" aria-modal="true" aria-labelledby="profile-editor-title">
+    <div class="dialog-card profile-modal-card">
+      <h3 class="dialog-title" id="profile-editor-title">Create profile</h3>
+      <div class="profile-editor-field">
+        <label for="profile-editor-name">Name</label>
+        <input type="text" id="profile-editor-name" maxlength="24" placeholder="Profile name" autocomplete="off">
+      </div>
+      <div class="profile-editor-field">
+        <label for="profile-editor-emoji">Icon</label>
+        <input type="text" id="profile-editor-emoji" maxlength="16" placeholder="🎧" autocomplete="off">
+        <div class="profile-emoji-choices" id="profile-emoji-choices"></div>
+      </div>
+      <div class="profile-editor-field">
+        <label for="profile-editor-color">Accent color</label>
+        <div class="profile-color-row">
+          <input type="color" id="profile-editor-color" value="#8b5cf6">
+          <div class="profile-color-swatches" id="profile-color-swatches"></div>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn-outline-pill" id="btn-profile-editor-cancel">Cancel</button>
+        <button type="button" class="btn-pill-primary" id="btn-profile-editor-save">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="profile-delete-modal" role="dialog" aria-modal="true" aria-labelledby="profile-delete-title">
+    <div class="dialog-card profile-modal-card">
+      <h3 class="dialog-title" id="profile-delete-title">Delete profile</h3>
+      <p class="profile-delete-copy">Delete <strong id="profile-delete-target-name">this profile</strong>? Only this profile's library rows, namespaced settings, and encrypted vault folder will be removed. Shared audio cache and other profiles remain intact.</p>
+      <div class="dialog-actions">
+        <button type="button" class="btn-outline-pill" id="btn-profile-delete-cancel">Cancel</button>
+        <button type="button" class="btn-pill-primary profile-delete-confirm-btn" id="btn-profile-delete-confirm">Delete profile</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="../shared/profiles-core.js"></script>
+  <script src="../shared/sync-core.js"></script>
   <script src="app.js"></script>
+  <script src="features/sync-transport.js"></script>
+  <script src="features/sync.js"></script>
+  <script src="features/profiles.js"></script>
 
     
     <!-- Donate Modal -->

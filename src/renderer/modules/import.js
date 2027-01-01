@@ -1890,6 +1890,15 @@ async function handleLinkImportAction() {
     return;
   }
 
+  if (typeof window !== 'undefined' && window.EclipseShare && typeof window.EclipseShare.payloadFrom === 'function') {
+    const sharedPayload = window.EclipseShare.payloadFrom(url);
+    if (sharedPayload) {
+      closeLinkImportModal();
+      await openSharedPlaylistFromPayload(sharedPayload);
+      return;
+    }
+  }
+
   closeLinkImportModal();
   showImportSpinnerToast('Importing playlist...');
 
@@ -2215,6 +2224,247 @@ if (btnExportPl) {
   });
 }
 
+let pendingSharedPlaylistImport = null;
+
+function persistPlaylistsState() {
+  try {
+    localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists || []));
+  } catch (_) {}
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand('copy');
+  ta.remove();
+  if (!ok) throw new Error('clipboard copy failed');
+}
+
+async function sharePlaylistById(playlistId) {
+  if (!window.EclipseShare || typeof window.EclipseShare.encode !== 'function') {
+    if (typeof showToast === 'function') showToast('Share link module is unavailable', 'error');
+    return null;
+  }
+  const pl = (state.playlists || []).find((p) => p.id === playlistId);
+  if (!pl) return null;
+  try {
+    const encoded = await window.EclipseShare.encode({
+      name: pl.name || 'Playlist',
+      tracks: Array.isArray(pl.tracks) ? pl.tracks : [],
+    });
+    if (!encoded || encoded.count === 0) {
+      if (typeof showToast === 'function') {
+        showToast('No shareable tracks in this playlist (local files cannot be shared)', 'error');
+      }
+      return null;
+    }
+    const link = window.EclipseShare.webLink(encoded.payload);
+    await copyTextToClipboard(link);
+    const notes = [];
+    if (encoded.skippedLocal > 0) notes.push(`${encoded.skippedLocal} local skipped`);
+    if (encoded.skippedInvalid > 0) notes.push(`${encoded.skippedInvalid} unsupported skipped`);
+    if (encoded.capped) notes.push(`capped at ${window.EclipseShare.MAX_TRACKS}`);
+    const suffix = notes.length ? ` (${notes.join(', ')})` : '';
+    if (typeof showToast === 'function') {
+      showToast(`Playlist link copied (${encoded.count} track${encoded.count === 1 ? '' : 's'})${suffix}`, 'success');
+    }
+    return { link, ...encoded };
+  } catch (err) {
+    if (typeof showToast === 'function') {
+      showToast((err && err.message) || 'Failed to create share link', 'error');
+    }
+    return null;
+  }
+}
+
+function closeSharedPlaylistPreviewModal() {
+  pendingSharedPlaylistImport = null;
+  const modal = document.getElementById('shared-playlist-preview-modal');
+  if (modal) {
+    if (typeof closeModal === 'function') closeModal(modal);
+    else modal.classList.add('hidden');
+  }
+}
+
+async function openSharedPlaylistFromPayload(payload) {
+  if (!window.EclipseShare || typeof window.EclipseShare.decode !== 'function') {
+    if (typeof showToast === 'function') showToast('Share link module is unavailable', 'error');
+    return false;
+  }
+  let decoded;
+  try {
+    decoded = await window.EclipseShare.decode(payload);
+  } catch (err) {
+    if (typeof showToast === 'function') {
+      showToast('Invalid or unsupported playlist link', 'error');
+    }
+    return false;
+  }
+  if (!decoded || !Array.isArray(decoded.tracks) || decoded.tracks.length === 0) {
+    if (typeof showToast === 'function') {
+      showToast('Shared playlist has no playable tracks', 'error');
+    }
+    return false;
+  }
+
+  const summary = window.EclipseShare.summarizeDecodedPlaylist(decoded);
+  const existingNames = (state.playlists || []).map((p) => p && p.name);
+  const unique = window.EclipseShare.resolveUniquePlaylistName(decoded.name, existingNames);
+  pendingSharedPlaylistImport = { decoded, resolvedName: unique.name };
+
+  const modal = document.getElementById('shared-playlist-preview-modal');
+  if (!modal) {
+    if (typeof showToast === 'function') showToast('Import preview modal is unavailable', 'error');
+    pendingSharedPlaylistImport = null;
+    return false;
+  }
+
+  const nameEl = document.getElementById('shared-pl-name');
+  if (nameEl) nameEl.textContent = decoded.name || 'Shared playlist';
+
+  const summaryEl = document.getElementById('shared-pl-summary');
+  if (summaryEl) {
+    const parts = [`${summary.total} track${summary.total === 1 ? '' : 's'}`];
+    if (summary.videoCount > 0) parts.push(`${summary.videoCount} video`);
+    if (summary.streamCount > 0) parts.push(`${summary.streamCount} stream`);
+    if (summary.webLinkCount > 0) parts.push(`${summary.webLinkCount} web link`);
+    if (summary.skippedInvalid > 0) parts.push(`${summary.skippedInvalid} invalid skipped`);
+    if (summary.capped) parts.push(`capped at ${window.EclipseShare.MAX_TRACKS}`);
+    summaryEl.textContent = parts.join(' • ');
+  }
+
+  const collisionEl = document.getElementById('shared-pl-collision-note');
+  if (collisionEl) {
+    if (unique.renamed) {
+      collisionEl.textContent = `A playlist with this name already exists. It will be saved as "${unique.name}".`;
+      collisionEl.classList.remove('hidden');
+    } else {
+      collisionEl.textContent = '';
+      collisionEl.classList.add('hidden');
+    }
+  }
+
+  const listEl = document.getElementById('shared-pl-tracks-preview');
+  if (listEl) {
+    listEl.textContent = '';
+    const previewLimit = 50;
+    const shown = decoded.tracks.slice(0, previewLimit);
+    shown.forEach((track, idx) => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;padding:4px 6px;border-radius:8px;background:rgba(255,255,255,0.02);';
+      const left = document.createElement('span');
+      left.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--md-sys-color-on-surface);';
+      const titleText = track.title || 'Unknown';
+      const artistText = track.artist ? ` — ${track.artist}` : '';
+      left.textContent = `${idx + 1}. ${titleText}${artistText}`;
+      const tag = document.createElement('span');
+      tag.style.cssText = 'font-size:11px;opacity:0.7;flex-shrink:0;text-transform:uppercase;';
+      tag.textContent = track.platform === 'external' ? 'link' : (track.platform || 'track');
+      row.appendChild(left);
+      row.appendChild(tag);
+      listEl.appendChild(row);
+    });
+    if (decoded.tracks.length > previewLimit) {
+      const more = document.createElement('div');
+      more.style.cssText = 'font-size:12px;opacity:0.7;padding:4px 6px;';
+      more.textContent = `+ ${decoded.tracks.length - previewLimit} more track${decoded.tracks.length - previewLimit === 1 ? '' : 's'}`;
+      listEl.appendChild(more);
+    }
+  }
+
+  if (typeof openModal === 'function') openModal(modal);
+  else modal.classList.remove('hidden');
+  return true;
+}
+
+function commitSharedPlaylistImport() {
+  const pending = pendingSharedPlaylistImport;
+  if (!pending || !pending.decoded) {
+    closeSharedPlaylistPreviewModal();
+    return null;
+  }
+  const decoded = pending.decoded;
+  const existingNames = (state.playlists || []).map((p) => p && p.name);
+  const unique = window.EclipseShare && typeof window.EclipseShare.resolveUniquePlaylistName === 'function'
+    ? window.EclipseShare.resolveUniquePlaylistName(decoded.name, existingNames)
+    : { name: pending.resolvedName || decoded.name || 'Shared playlist' };
+
+  const now = Date.now();
+  const stampFn = typeof stampAddedAt === 'function' ? stampAddedAt : (t) => ({ ...t, addedAt: now });
+  const newTracks = decoded.tracks.map((t) => stampFn({ ...t }));
+  const newPl = {
+    id: `pl_share_${now}_${Math.floor(Math.random() * 1000)}`,
+    name: unique.name,
+    description: '',
+    tracks: newTracks,
+    cover: (newTracks.find((t) => t && t.thumbnail) || {}).thumbnail || '',
+    createdAt: now,
+  };
+
+  state.playlists = Array.isArray(state.playlists) ? state.playlists : [];
+  state.playlists.push(newPl);
+  persistPlaylistsState();
+  closeSharedPlaylistPreviewModal();
+
+  if (typeof renderPlaylistsList === 'function') renderPlaylistsList();
+  if (typeof renderPlaylistsGrid === 'function') renderPlaylistsGrid();
+  if (typeof openPlaylistDetail === 'function') openPlaylistDetail(newPl.id);
+  if (typeof showToast === 'function') {
+    showToast(`Imported "${newPl.name}" (${newTracks.length} track${newTracks.length === 1 ? '' : 's'})`, 'success');
+  }
+
+  const needsMeta = newTracks.some((t) => t && t.needsInfo);
+  if (needsMeta && window.EclipseShare && typeof window.EclipseShare.fillInfo === 'function') {
+    window.EclipseShare.fillInfo(newTracks).then(() => {
+      persistPlaylistsState();
+      if (state.currentPlaylistId === newPl.id && typeof openPlaylistDetail === 'function') {
+        openPlaylistDetail(newPl.id);
+      }
+    }).catch(() => {});
+  }
+  return newPl;
+}
+
+const btnSharePlaylistLink = document.getElementById('btn-share-playlist-link');
+if (btnSharePlaylistLink) {
+  btnSharePlaylistLink.addEventListener('click', () => {
+    if (state.currentPlaylistId) {
+      sharePlaylistById(state.currentPlaylistId);
+    }
+  });
+}
+
+const btnCancelSharedPlImport = document.getElementById('btn-cancel-shared-pl-import');
+if (btnCancelSharedPlImport) {
+  btnCancelSharedPlImport.addEventListener('click', closeSharedPlaylistPreviewModal);
+}
+
+const btnConfirmSharedPlImport = document.getElementById('btn-confirm-shared-pl-import');
+if (btnConfirmSharedPlImport) {
+  btnConfirmSharedPlImport.addEventListener('click', commitSharedPlaylistImport);
+}
+
+const sharedPlModalEl = document.getElementById('shared-playlist-preview-modal');
+if (sharedPlModalEl) {
+  sharedPlModalEl.addEventListener('click', (e) => {
+    if (e.target === sharedPlModalEl) closeSharedPlaylistPreviewModal();
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.sharePlaylistById = sharePlaylistById;
+  window.openSharedPlaylistFromPayload = openSharedPlaylistFromPayload;
+}
+
 const btnExportAllPl = document.getElementById('btn-export-all-playlists');
 if (btnExportAllPl) {
   btnExportAllPl.addEventListener('click', () => {
@@ -2421,23 +2671,27 @@ window.confirmChain = confirmChain;
 const btnExportAccount = document.getElementById('btn-export-account');
 if (btnExportAccount) {
   btnExportAccount.addEventListener('click', async () => {
+    const core = window.EclipseProfilesCore || null;
     const dump = {};
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k) dump[k] = localStorage.getItem(k);
+        if (!k) continue;
+        if (core && (core.isSecretKey(k) || core.isDeviceKey(k))) continue;
+        dump[k] = localStorage.getItem(k);
       }
     } catch (_) {}
     const payload = {
       app: 'Eclipse',
       version: '1.0',
+      legacyFormatNote: 'Compatibility format using a fixed key; credentials and secrets are excluded.',
       exportedAt: Date.now(),
       localStorage: dump
     };
     if (window.electronAPI && window.electronAPI.accountExport) {
       const res = await window.electronAPI.accountExport(payload);
       if (res && res.success) {
-        showToast('Account exported successfully', 'success');
+        showToast('Legacy .rfacc exported (secrets excluded; use Profile Backup v1 for portable backups)', 'success');
       } else if (res && !res.canceled) {
         showToast(res.error || 'Account export failed', 'error');
       }
@@ -2449,8 +2703,8 @@ const btnImportAccount = document.getElementById('btn-import-account');
 if (btnImportAccount) {
   btnImportAccount.onclick = async () => {
     const confirmed = await confirmChain({
-      title: 'Import Eclipse account',
-      message: 'Importing an account will replace your existing playlists, favorites, custom styles, and settings. Eclipse will restart immediately.',
+      title: 'Import legacy .rfacc into active profile',
+      message: 'This legacy format uses a fixed key for compatibility only (no secrecy). Secrets, sync keys, and device settings are stripped. Active profile library and settings will be replaced before restarting.',
       confirmLabel: 'Import & Restart',
       seconds: 3
     });
@@ -2464,8 +2718,13 @@ if (btnImportAccount) {
       return;
     }
     const data = res.data;
-    const store = data.localStorage || data;
-    if (typeof store === 'object' && store !== null) {
+    const rawStore = data.localStorage || data;
+    if (typeof rawStore === 'object' && rawStore !== null) {
+      const core = window.EclipseProfilesCore || null;
+      const filteredResult = (core && typeof core.filterLegacyImportKeys === 'function')
+        ? core.filterLegacyImportKeys(rawStore)
+        : { filtered: rawStore, strippedKeys: [] };
+      const store = filteredResult.filtered;
       try { localStorage.clear(); } catch (_) {}
       for (const [key, val] of Object.entries(store)) {
         if (val !== undefined && val !== null) {
@@ -2477,8 +2736,12 @@ if (btnImportAccount) {
       if (window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
         try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
       }
+      if (filteredResult.strippedKeys && filteredResult.strippedKeys.length > 0) {
+        showToast(`Legacy import complete (${filteredResult.strippedKeys.length} secret/device keys skipped). Restarting...`, 'success');
+      } else {
+        showToast('Account imported! Restarting...', 'success');
+      }
     }
-    showToast('Account imported! Restarting...', 'success');
     setTimeout(() => {
       if (window.electronAPI && window.electronAPI.restartApp) {
         window.electronAPI.restartApp();

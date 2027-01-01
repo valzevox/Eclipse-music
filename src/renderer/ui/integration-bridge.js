@@ -335,14 +335,29 @@
             await preloadManager.fetchSponsorSegments(track);
             return;
           }
-          const vid = track.id || track.videoId || '';
-          if (typeof vid !== 'string' || vid.length !== 11) return;
+          const sbCore = typeof window !== 'undefined' ? window.EclipseSponsorBlockCore : null;
+          const vid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
+            ? sbCore.getEligibleVideoId(track)
+            : (() => {
+                if (track.isLocal === true || track.path || track.filePath) return '';
+                const p = String(track.platform || '').trim().toLowerCase();
+                if (p && !['youtube', 'ytmusic', 'ytm_library', 'ytm_search', 'ytm'].includes(p)) return '';
+                const id = track.videoId || track.id || '';
+                return (typeof id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(id)) ? id : '';
+              })();
+          if (!vid) return;
           try {
             const tkn = getInternalApiToken();
-            const res = await fetch(`${getInternalApiBase()}/api/sponsorblock?videoId=${encodeURIComponent(vid)}&token=${encodeURIComponent(tkn)}`);
+            const headers = tkn ? { 'X-Eclipse-Token': tkn } : undefined;
+            const res = await fetch(`${getInternalApiBase()}/api/sponsorblock?videoId=${encodeURIComponent(vid)}&token=${encodeURIComponent(tkn)}`, {
+              headers
+            });
+            if (!res || !res.ok) return;
             const data = await res.json();
             if (data && data.success && Array.isArray(data.segments)) {
-              track.sponsorSegments = data.segments;
+              track.sponsorSegments = sbCore && typeof sbCore.parseSegments === 'function'
+                ? sbCore.parseSegments(data.segments, vid)
+                : data.segments;
             }
           } catch (_) {}
         }

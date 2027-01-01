@@ -130,7 +130,7 @@
     'slider-viz-sens': ['visualizer', 'sensitivity', 'reactivity', 'wave'],
     'btn-perf-mode': ['performance', 'perf', 'fast', 'cpu', 'gpu', 'lag', 'battery', 'low spec'],
     'setting-sidebar-home-customizer': ['sidebar', 'home', 'order', 'drag', 'layout', 'reorder'],
-    'setting-seasonal-effects': ['holiday', 'christmas', 'snow', 'snowfall', 'winter', 'seasonal', 'effects'],
+    'setting-seasonal-effects': ['holiday', 'christmas', 'snow', 'snowfall', 'winter', 'tet', 'lunar new year', 'new year', 'blossom', 'lantern', 'hoa mai', 'hoa dao', 'seasonal', 'effects'],
     'setting-palette-style': ['palette', 'color scheme', 'tonal', 'accent'],
     'setting-eclipse-studio-palettes': ['palette', 'preset', 'studio', 'neon', 'color', 'theme'],
     'settings-custom-color-input': ['accent', 'color', 'hex', 'hue', 'tint', 'primary'],
@@ -178,6 +178,8 @@
     'setting-word-source-row': ['lyrics', 'word by word', 'karaoke', 'synced'],
     'setting-lyrics-wordstyle-row': ['lyrics', 'word style', 'karaoke', 'highlight'],
     'setting-lyrics-tightness-row': ['lyrics', 'gradient', 'tightness', 'karaoke'],
+    'card-profiles': ['profile', 'profiles', 'user', 'workspace', 'switch', 'multi profile', 'backup', 'export', 'import', 'isolated'],
+    'card-p2p-sync': ['peer to peer', 'p2p', 'sync', 'webrtc', 'pair', 'link code', 'devices', 'signaling', 'tombstone'],
     'card-discord-rpc': ['rich presence', 'rpc', 'status', 'activity'],
     'card-lastfm': ['scrobble', 'scrobbling', 'history', 'account'],
     'card-listenbrainz': ['scrobble', 'scrobbling', 'history', 'token'],
@@ -413,7 +415,7 @@
   ];
 
   // Never read values from these controls or subtrees.
-  const SECRET_SELECTOR = 'input[type="password"], #proxy-list-container, #proxy-input-url, #input-listenbrainz-token, #lastfm-modal, #integration-center-dialog';
+  const SECRET_SELECTOR = 'input[type="password"], #proxy-list-container, #proxy-input-url, #listenbrainz-token-input, #lastfm-modal, #integration-center-dialog';
 
   let registry = [];
   let countsByCat = new Map();
@@ -894,7 +896,7 @@
     const themeEl = document.getElementById('settings-status-theme');
     if (themeEl) {
       const mode = document.body.classList.contains('light') ? 'Light' : 'Dark';
-      const seasonal = document.body.classList.contains('holiday-on');
+      const seasonal = document.body.classList.contains('holiday-on') || document.body.classList.contains('tet-on');
       themeEl.textContent = seasonal ? `${mode} · Seasonal` : mode;
     }
 

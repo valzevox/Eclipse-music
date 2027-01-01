@@ -266,8 +266,11 @@ function captureSongQualitySnapshot(requestedValue) {
   try {
     localStorageReadback = localStorage.getItem('eclipse_audio_quality');
   } catch (_) {}
+  const rawQualityKey = (typeof window !== 'undefined' && window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
+    ? window.EclipseProfiles.rawKey('eclipse_audio_quality')
+    : 'eclipse_audio_quality';
   const storageMapValue = (typeof window !== 'undefined' && window.__RIFF_STORAGE_MAP__ && typeof window.__RIFF_STORAGE_MAP__ === 'object')
-    ? (Object.prototype.hasOwnProperty.call(window.__RIFF_STORAGE_MAP__, 'eclipse_audio_quality') ? window.__RIFF_STORAGE_MAP__['eclipse_audio_quality'] : null)
+    ? (Object.prototype.hasOwnProperty.call(window.__RIFF_STORAGE_MAP__, rawQualityKey) ? window.__RIFF_STORAGE_MAP__[rawQualityKey] : null)
     : null;
   return {
     requestedValue: requestedValue ?? null,
