@@ -1923,7 +1923,7 @@
               </div>
             </div>
 
-            <div class="setting-item" id="card-lastfm">
+            <div class="setting-item glass-control-card" id="card-lastfm">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
                   <span style="width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: #d51007;">
@@ -1932,7 +1932,7 @@
                     </svg>
                   </span>
                   <div style="display: flex; flex-direction: column; min-width: 0;">
-                    <span class="setting-name" data-i18n>Last.fm Scrobbling</span>
+                    <span class="setting-name"><span data-i18n>Last.fm Scrobbling</span> <span class="badge-new">NEW</span></span>
                     <span id="lastfm-status-label" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Not connected</span>
                   </div>
                 </div>
@@ -4811,6 +4811,9 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
+      <div id="lastfm-modal-reauth-banner" class="hidden" style="padding: 10px 14px; border-radius: 12px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35); font-size: calc(12px * var(--font-scale, 1)); color: #fbbf24;">
+        Your Last.fm session expired or was revoked. Please reconnect in your browser.
+      </div>
       <div id="lastfm-modal-connected-box" class="hidden" style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-radius: 16px; background: var(--md-sys-color-surface-container);">
         <div style="display: flex; flex-direction: column; gap: 2px;">
           <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);" data-i18n>Connected account</span>
@@ -4819,22 +4822,26 @@
         <button type="button" class="btn-outline-pill" id="btn-lastfm-disconnect" style="height: 34px; padding: 0 14px;" data-i18n>Log out</button>
       </div>
       <div id="lastfm-modal-auth-box" style="display: flex; flex-direction: column; gap: 12px;">
-        <button type="button" class="btn-pill-primary" id="btn-lastfm-web-auth" style="width: 100%;" data-i18n>Connect in browser (1-click)</button>
-        <div style="text-align: center; font-size: calc(11px * var(--font-scale, 1)); color: var(--md-sys-color-outline);" data-i18n>or sign in with Last.fm credentials</div>
-        <input type="text" id="lastfm-input-user" class="pill-text-input" placeholder="Last.fm username" autocomplete="off">
-        <input type="password" id="lastfm-input-pass" class="pill-text-input" placeholder="Last.fm password" autocomplete="off">
-        <details style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant);">
-          <summary style="cursor: pointer; padding: 4px 0;" data-i18n>Custom API key (optional)</summary>
-          <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
-            <input type="text" id="lastfm-input-key" class="pill-text-input" placeholder="API Key (optional)" autocomplete="off">
-            <input type="password" id="lastfm-input-secret" class="pill-text-input" placeholder="Shared Secret (optional)" autocomplete="off">
-          </div>
-        </details>
-        <div id="lastfm-modal-status" class="hidden" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-primary); text-align: center;"></div>
-        <div class="dialog-actions" style="margin-top: 4px;">
-          <button type="button" class="btn-outline-pill" id="btn-cancel-lastfm-modal" data-i18n>Cancel</button>
-          <button type="button" class="btn-pill-primary" id="btn-lastfm-login-direct" data-i18n>Sign in</button>
+        <div id="lastfm-modal-not-configured-hint" class="hidden" style="padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant);">
+          Enter your own Last.fm API Key and Shared Secret below (stored encrypted per profile), or set ECLIPSE_LASTFM_API_KEY and ECLIPSE_LASTFM_API_SECRET environment variables.
         </div>
+        <button type="button" class="btn-pill-primary" id="btn-lastfm-web-auth" style="width: 100%;" data-i18n disabled>Connect in browser</button>
+        <div id="lastfm-modal-status" class="hidden" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-primary); text-align: center;"></div>
+      </div>
+      <details id="lastfm-creds-details" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant);">
+        <summary style="cursor: pointer; padding: 4px 0;" data-i18n>API credentials (encrypted vault)</summary>
+        <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
+          <span id="lastfm-key-source-label" style="font-size: calc(11px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Source: Not configured</span>
+          <input type="text" id="lastfm-input-key" class="pill-text-input" placeholder="Last.fm API Key" autocomplete="off">
+          <input type="password" id="lastfm-input-secret" class="pill-text-input" placeholder="Last.fm Shared Secret" autocomplete="off">
+          <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 2px;">
+            <button type="button" class="btn-outline-pill" id="btn-lastfm-clear-creds" style="height: 32px; padding: 0 12px;" data-i18n disabled>Clear Saved Key</button>
+            <button type="button" class="btn-pill-primary" id="btn-lastfm-save-creds" style="height: 32px; padding: 0 14px;" data-i18n>Save Credentials</button>
+          </div>
+        </div>
+      </details>
+      <div class="dialog-actions" style="margin-top: 4px;">
+        <button type="button" class="btn-outline-pill" id="btn-cancel-lastfm-modal" data-i18n>Close</button>
       </div>
     </div>
   </div>
@@ -4881,6 +4888,7 @@
   <script src="../shared/ab-loop-core.js"></script>
   <script src="../shared/ryd-core.js"></script>
   <script src="../shared/sponsorblock-core.js"></script>
+  <script src="../shared/lastfm-core.js"></script>
   <script src="../shared/listenbrainz-core.js"></script>
   <script src="../shared/replaygain-core.js"></script>
   <script src="../shared/smart-playlist-core.js"></script>

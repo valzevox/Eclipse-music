@@ -12,6 +12,7 @@ const { executeGoogleLogout, refreshAccessToken, revokeToken } = require('./goog
 const { fetchChannelIdentity, fetchYouTubeLibrary, YTM_OAUTH_CAPABILITIES, YTM_OAUTH_LIMITATIONS } = require('./youtube-data');
 const { LibraryDatabase } = require('./db/library-database');
 const { DEFAULT_ID, validId, assertValidId, getProfileVaultPaths, removeProfileVaultDirs, resolveActiveProfileIdFromStorage } = require('./profile-paths');
+const { createLastFmVault } = require('./lastfm-vault');
 const { ACTIVE_KEY: PROFILE_ACTIVE_KEY, BACKUP_MAX_BYTES, list: listProfiles, validateProfileBackup } = require('../shared/profiles-core');
 // Legacy .rfacc uses a fixed key solely for backward-compatible file parsing; it provides no secrecy for credentials.
 const RFACC_KEY = crypto.createHash('sha256').update('riff-account-key-v1').digest();
@@ -310,6 +311,12 @@ function runGUI() {
   let latestStorageSnapshot = readStorageDiskSync();
   let activeProfileId = resolveActiveProfileIdFromStorage(latestStorageSnapshot);
   let profileSwitchGeneration = 0;
+  const lastfmVault = createLastFmVault({
+    userDataDir: app.getPath('userData'),
+    dataDir: DATA_DIR,
+    safeStorage,
+    getProfileId: () => activeProfileId
+  });
 
   function resolveAuthorizedProfileId(candidate) {
     if (candidate === undefined || candidate === null || candidate === '') {
@@ -648,7 +655,7 @@ function runGUI() {
   }
 
   async function createWindow() {
-    serverPort = await startServer(PORT, { userDataDir: app.getPath('userData'), profileId: activeProfileId });
+    serverPort = await startServer(PORT, { userDataDir: app.getPath('userData'), profileId: activeProfileId, lastfmVault });
     const firstRun = !tutorialDone();
     const initialBounds = getResponsiveWindowBounds();
     const savedState = readWindowState();
@@ -2869,6 +2876,7 @@ ipcMain.on('window-minimize', () => {
         latestYtmOAuthMeta = null;
 
         activeProfilePaths = getProfileVaultPaths({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, nextProfileId);
+        lastfmVault.clearPendingAuth();
         TV_OAUTH_FILE = activeProfilePaths.ytmTvOAuthEnc;
         YT_LOGOUT_FLAG = activeProfilePaths.ytLogoutFlag;
         GOOGLE_OAUTH_FILE = activeProfilePaths.googleOAuthEnc;
@@ -2943,6 +2951,75 @@ ipcMain.on('window-minimize', () => {
         }
       });
 
+      ipcMain.handle('lastfm:get-status', (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          return { success: true, status: lastfmVault.getPublicStatus(activeProfileId) };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'LASTFM_STATUS_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('lastfm:save-credentials', (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return { success: false, code: 'INVALID_CREDENTIALS', error: 'Invalid credentials payload' };
+          }
+          const status = lastfmVault.saveCredentials(activeProfileId, {
+            apiKey: typeof payload.apiKey === 'string' ? payload.apiKey : '',
+            apiSecret: typeof payload.apiSecret === 'string' ? payload.apiSecret : ''
+          });
+          return { success: true, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'LASTFM_SAVE_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('lastfm:clear-session', (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const status = lastfmVault.clearSession(activeProfileId);
+          return { success: true, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'LASTFM_CLEAR_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('lastfm:clear-credentials', (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const status = lastfmVault.clearCredentials(activeProfileId);
+          return { success: true, status };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'LASTFM_CLEAR_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
       ipcMain.handle('profiles:delete-data', async (event, payload) => {
         if (!isValidMainWindowIpcSender(event)) {
           return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
@@ -2955,6 +3032,7 @@ ipcMain.on('window-minimize', () => {
           if (targetId === activeProfileId) {
             return { success: false, code: 'ACTIVE_PROFILE', error: 'Cannot delete the active profile' };
           }
+          lastfmVault.clearPendingAuth(targetId);
           const deletedDb = getLibraryDb().deleteProfileData(targetId);
           const removedDirs = removeProfileVaultDirs({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, targetId);
           try {

@@ -23,12 +23,20 @@ const { parseForLyrics, pickBest, cleanTitle: lmCleanTitle, cleanArtist: lmClean
 const PORT = 38472;
 const { DATA_DIR, CACHE_DIR, CUSTOM_LYRICS_DIR, LYRICS_DIR, THUMBNAILS_DIR, METADATA_PATH, LIBRARY_DIR, LIBRARY_PATH, ytDlpCommand, resolveDownloadDir, defaultDownloadDir, resolveBinary, clearBinaryCache, cookieJarHasYtLogin, findInPath } = require('../shared/platform');
 const { DEFAULT_ID, resolveContainedProfileDir } = require('../main/profile-paths');
+const lastfmCore = require('../shared/lastfm-core');
+const { createLastFmVault } = require('../main/lastfm-vault');
 
 // Services for Phases 1-8
 const YtmAuthManager = require('./ytm-auth');
 const { YtmLibraryService } = require('./ytm-library-service');
 let activeProfileId = DEFAULT_ID;
 let profileSwitchGeneration = 0;
+let lastfmVault = createLastFmVault({
+  userDataDir: DATA_DIR,
+  dataDir: DATA_DIR,
+  safeStorage: null,
+  getProfileId: () => activeProfileId
+});
 let ytmAuth = new YtmAuthManager(DATA_DIR);
 let ytmLibraryService = new YtmLibraryService(ytmAuth);
 const { getTempCookieManager, isCookiePayloadAuthenticated } = require('../shared/temp-cookie-manager');
@@ -3352,9 +3360,10 @@ async function fetchKworbChart(chartPath) {
 
 async function fetchLastFmCountryChart(country) {
   const lfmCountry = LASTFM_COUNTRY_NAMES[country];
-  if (!lfmCountry) return [];
+  const apiKey = getConfiguredLastFmApiKey();
+  if (!lfmCountry || !apiKey) return [];
   try {
-    const urlStr = `https://ws.audioscrobbler.com/2.0/?method=geo.gettoptracks&country=${encodeURIComponent(lfmCountry)}&api_key=${DEFAULT_LFM_KEY}&format=json&limit=28`;
+    const urlStr = `https://ws.audioscrobbler.com/2.0/?method=geo.gettoptracks&country=${encodeURIComponent(lfmCountry)}&api_key=${encodeURIComponent(apiKey)}&format=json&limit=28`;
     const data = await httpGetJson(urlStr, 4000).catch(() => null);
     const list = Array.isArray(data?.tracks?.track) ? data.tracks.track : [];
     const pairs = list
@@ -4476,15 +4485,18 @@ async function fetchMusicBio(artistName) {
   const clean = (artistName || '').trim();
   if (!clean) return '';
 
-  try {
-    const lfmUrl = `https://ws.audioscrobbler.com/2.0/?method=artist.getinfo&artist=${encodeURIComponent(clean)}&api_key=4cb074e4b8ec4ee9ad3eb37d6f7eb240&format=json`;
-    const lfmData = await httpGetJson(lfmUrl, 3500);
-    const bioSummary = lfmData?.artist?.bio?.summary || lfmData?.artist?.bio?.content || '';
-    if (bioSummary) {
-      const cleanBio = bioSummary.replace(/<[^>]*>/g, '').replace(/\s*Read more on Last\.fm.*/i, '').trim();
-      if (cleanBio.length > 20) return cleanBio;
-    }
-  } catch (_) {}
+  const lfmApiKey = getConfiguredLastFmApiKey();
+  if (lfmApiKey) {
+    try {
+      const lfmUrl = `https://ws.audioscrobbler.com/2.0/?method=artist.getinfo&artist=${encodeURIComponent(clean)}&api_key=${encodeURIComponent(lfmApiKey)}&format=json`;
+      const lfmData = await httpGetJson(lfmUrl, 3500);
+      const bioSummary = lfmData?.artist?.bio?.summary || lfmData?.artist?.bio?.content || '';
+      if (bioSummary) {
+        const cleanBio = bioSummary.replace(/<[^>]*>/g, '').replace(/\s*Read more on Last\.fm.*/i, '').trim();
+        if (cleanBio.length > 20) return cleanBio;
+      }
+    } catch (_) {}
+  }
 
   const cleanLower = clean.toLowerCase();
   const isRu = /[а-яё]/i.test(clean) || clean.toUpperCase() === 'FACE';
@@ -4796,7 +4808,7 @@ async function fetchArchivedAlbums(artistName) {
 
 async function fetchLastFmArtistPhotos(artistName) {
   const clean = (artistName || '').trim();
-  if (!clean) return [];
+  if (!clean || !getConfiguredLastFmApiKey()) return [];
   try {
     const artistSlug = encodeURIComponent(clean).replace(/%20/g, '+');
     const fetched = await fetchHtmlWithRedirects(`https://www.last.fm/music/${artistSlug}/+images`, 4, 6000);
@@ -8436,6 +8448,14 @@ const TOKEN_PROTECTED_ROUTES = new Set([
   '/api/track-source',
   '/api/track-source/block',
   '/api/track-source/reset',
+  '/api/lastfm/status',
+  '/api/lastfm/token',
+  '/api/lastfm/session',
+  '/api/lastfm/cancel',
+  '/api/lastfm/disconnect',
+  '/api/lastfm/now-playing',
+  '/api/lastfm/scrobble',
+  '/api/listenbrainz/submit',
   '/api/sponsorblock',
   '/api/audio-proxy',
   '/proxy'
@@ -11279,24 +11299,63 @@ async function handleHotPicks(req, res, parsedUrl) {
   }
 }
 
-const DEFAULT_LFM_KEY = '4b4f73bda181868353f9b438604adf52';
-const DEFAULT_LFM_SECRET = '716cc0a784bb62835de5bd674e65eb57';
+const LASTFM_BODY_LIMIT_BYTES = 64 * 1024;
+const LASTFM_MAX_META_LEN = 512;
+
+function setLastFmVault(vault) {
+  if (vault && typeof vault.getServerCredentials === 'function' && typeof vault.getPublicStatus === 'function') {
+    lastfmVault = vault;
+  } else {
+    lastfmVault = createLastFmVault({
+      userDataDir: DATA_DIR,
+      dataDir: DATA_DIR,
+      safeStorage: null,
+      getProfileId: () => activeProfileId
+    });
+  }
+}
+
+function getConfiguredLastFmApiKey() {
+  try {
+    const creds = lastfmVault ? lastfmVault.getServerCredentials(activeProfileId) : null;
+    if (creds && creds.configured && creds.apiKey) return creds.apiKey;
+  } catch (_) {}
+  const envKey = String(process.env.ECLIPSE_LASTFM_API_KEY || '').trim();
+  const envSecret = String(process.env.ECLIPSE_LASTFM_API_SECRET || '').trim();
+  return (envKey && envSecret) ? envKey : '';
+}
+
+function sanitizeLastFmText(raw, secrets = []) {
+  let msg = String(raw || '').trim();
+  for (const s of secrets) {
+    const val = typeof s === 'string' ? s.trim() : '';
+    if (val && val.length >= 4) {
+      msg = msg.split(val).join('[REDACTED]');
+    }
+  }
+  msg = msg.replace(/(api_key|api_sig|sk|token|secret)=[^&\s]+/gi, '$1=[REDACTED]');
+  return msg.slice(0, 240);
+}
 
 function signLastFmParams(params, secret) {
-  const keys = Object.keys(params).filter(k => k !== 'format' && k !== 'callback').sort();
-  let sigStr = '';
-  for (const k of keys) sigStr += k + String(params[k]);
-  sigStr += (secret || DEFAULT_LFM_SECRET);
-  return crypto.createHash('md5').update(sigStr, 'utf8').digest('hex');
+  return lastfmCore.buildApiSig(params, secret, (str) =>
+    crypto.createHash('md5').update(str, 'utf8').digest('hex')
+  );
 }
 
 function callLastFmApi(params, secret, method = 'POST') {
   return new Promise((resolve) => {
-    const apiKey = params.api_key || DEFAULT_LFM_KEY;
-    const apiSecret = secret || DEFAULT_LFM_SECRET;
-    const fullParams = { ...params, api_key: apiKey };
+    const apiKey = String((params && params.api_key) || '').trim();
+    const apiSecret = String(secret || '').trim();
+    if (!apiKey || !apiSecret) {
+      resolve({ error: -1, message: 'Last.fm API credentials are not configured' });
+      return;
+    }
+    const secretsToRedact = [apiKey, apiSecret, params.sk, params.token];
+    const fullParams = Object.assign({}, params, { api_key: apiKey });
     fullParams.api_sig = signLastFmParams(fullParams, apiSecret);
     fullParams.format = 'json';
+    secretsToRedact.push(fullParams.api_sig);
     const bodyData = new URLSearchParams(fullParams).toString();
     const isGet = method === 'GET';
     const reqPath = isGet ? ('/2.0/?' + bodyData) : '/2.0/';
@@ -11304,114 +11363,343 @@ function callLastFmApi(params, secret, method = 'POST') {
       hostname: 'ws.audioscrobbler.com',
       path: reqPath,
       method,
-      headers: isGet ? { 'User-Agent': 'Eclipse-Desktop-Player/43.0' } : {
-        'User-Agent': 'Eclipse-Desktop-Player/43.0',
+      headers: isGet ? { 'User-Agent': 'Eclipse' } : {
+        'User-Agent': 'Eclipse',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': Buffer.byteLength(bodyData)
       },
       timeout: 10000
     }, (res) => {
       let raw = '';
-      res.on('data', chunk => { raw += chunk; });
+      res.on('data', (chunk) => {
+        if (raw.length < 256 * 1024) raw += chunk;
+      });
       res.on('end', () => {
-        try { resolve(JSON.parse(raw)); } catch (_) { resolve({ error: 1, message: 'Invalid Last.fm response' }); }
+        try {
+          resolve(JSON.parse(raw));
+        } catch (_) {
+          resolve({ error: -1, message: 'Invalid Last.fm response' });
+        }
       });
     });
-    req.on('error', (e) => resolve({ error: 1, message: e.message }));
-    req.on('timeout', () => { req.destroy(); resolve({ error: 1, message: 'Last.fm request timeout' }); });
+    req.on('error', (e) => resolve({ error: -1, message: sanitizeLastFmText(e && e.message, secretsToRedact) || 'Network error' }));
+    req.on('timeout', () => { req.destroy(); resolve({ error: -1, message: 'Last.fm request timeout' }); });
     if (!isGet) req.write(bodyData);
     req.end();
   });
 }
 
-async function handleLastFmRoute(req, res, pathname) {
-  let body = {};
-  if (req.method === 'POST') {
-    body = await new Promise((r) => {
-      let d = '';
-      req.on('data', c => { if (d.length < 100000) d += c; });
-      req.on('end', () => { try { r(JSON.parse(d || '{}')); } catch (_) { r({}); } });
+function sendLastFmJson(res, statusCode, payload) {
+  if (res.writableEnded) return;
+  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(payload));
+}
+
+function readLastFmJsonBody(req, res) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let totalBytes = 0;
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > LASTFM_BODY_LIMIT_BYTES) {
+        aborted = true;
+        chunks.length = 0;
+        req.removeAllListeners('end');
+        sendLastFmJson(res, 413, { success: false, error: 'payload too large' });
+        req.resume();
+        resolve({ ok: false, handled: true });
+        return;
+      }
+      chunks.push(buf);
     });
+    req.on('end', () => {
+      if (aborted) return;
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({ ok: true, body: {} });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          sendLastFmJson(res, 400, { success: false, error: 'invalid payload' });
+          resolve({ ok: false, handled: true });
+          return;
+        }
+        resolve({ ok: true, body: parsed });
+      } catch (_) {
+        sendLastFmJson(res, 400, { success: false, error: 'invalid json' });
+        resolve({ ok: false, handled: true });
+      }
+    });
+    req.on('error', () => {
+      if (aborted) return;
+      aborted = true;
+      sendLastFmJson(res, 400, { success: false, error: 'request read error' });
+      resolve({ ok: false, handled: true });
+    });
+  });
+}
+
+function sanitizeMetaField(value, maxLen = LASTFM_MAX_META_LEN) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLen);
+}
+
+async function handleLastFmRoute(req, res, pathname) {
+  if (pathname === '/api/lastfm/mobile-session') {
+    sendLastFmJson(res, 410, {
+      success: false,
+      error: 'Password authentication has been removed. Use browser authorization.'
+    });
+    return;
   }
-  const hasCustomPair = Boolean(body.apiKey && String(body.apiKey).trim() && body.apiSecret && String(body.apiSecret).trim());
-  const apiKey = hasCustomPair ? String(body.apiKey).trim() : DEFAULT_LFM_KEY;
-  const apiSecret = hasCustomPair ? String(body.apiSecret).trim() : DEFAULT_LFM_SECRET;
+
+  const allowedRoutes = new Set([
+    '/api/lastfm/status',
+    '/api/lastfm/token',
+    '/api/lastfm/session',
+    '/api/lastfm/cancel',
+    '/api/lastfm/disconnect',
+    '/api/lastfm/now-playing',
+    '/api/lastfm/scrobble'
+  ]);
+  if (!allowedRoutes.has(pathname)) {
+    sendLastFmJson(res, 404, { success: false, error: 'not found' });
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    res.writeHead(405, { 'Content-Type': 'application/json', 'Allow': 'POST' });
+    res.end(JSON.stringify({ success: false, error: 'method not allowed' }));
+    return;
+  }
+
+  const parsedReq = await readLastFmJsonBody(req, res);
+  if (!parsedReq.ok) return;
+  const body = parsedReq.body;
+
+  if (pathname === '/api/lastfm/status') {
+    sendLastFmJson(res, 200, Object.assign({ success: true }, lastfmVault.getPublicStatus(activeProfileId)));
+    return;
+  }
+
+  if (pathname === '/api/lastfm/cancel') {
+    lastfmVault.clearPendingAuth(activeProfileId);
+    sendLastFmJson(res, 200, { success: true });
+    return;
+  }
+
+  if (pathname === '/api/lastfm/disconnect') {
+    try {
+      const status = lastfmVault.clearSession(activeProfileId);
+      sendLastFmJson(res, 200, { success: true, status });
+    } catch (err) {
+      sendLastFmJson(res, 500, {
+        success: false,
+        code: (err && err.code) || 'LASTFM_DISCONNECT_FAILED',
+        error: 'Failed to clear Last.fm session'
+      });
+    }
+    return;
+  }
+
+  // Always read credentials and session keys from the server-side vault; never accept sk/apiKey/apiSecret from renderer.
+  const creds = lastfmVault.getServerCredentials(activeProfileId);
 
   if (pathname === '/api/lastfm/token') {
-    const r = await callLastFmApi({ method: 'auth.getToken', api_key: apiKey }, apiSecret, 'GET');
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      success: !!r.token,
-      token: r.token || '',
-      authUrl: r.token ? ('https://www.last.fm/api/auth/?api_key=' + encodeURIComponent(apiKey) + '&token=' + encodeURIComponent(r.token)) : '',
-      error: r.message || ''
-    }));
+    if (creds.vaultStatus === 'SECURE_STORAGE_UNAVAILABLE' || creds.vaultStatus === 'CORRUPTED_VAULT') {
+      sendLastFmJson(res, 503, { success: false, status: 'vault_error', configured: false, error: creds.vaultStatus });
+      return;
+    }
+    if (!creds.configured || !creds.apiKey || !creds.apiSecret) {
+      sendLastFmJson(res, 409, {
+        success: false,
+        status: 'not_configured',
+        configured: false,
+        error: 'Last.fm API key and shared secret are not configured'
+      });
+      return;
+    }
+    const r = await callLastFmApi({ method: 'auth.getToken', api_key: creds.apiKey }, creds.apiSecret, 'GET');
+    if (!r || !r.token) {
+      const cls = lastfmCore.classifyLastFmResponse(r);
+      sendLastFmJson(res, cls.retryable ? 503 : 502, {
+        success: false,
+        status: cls.status,
+        retryable: cls.retryable,
+        errorCode: cls.errorCode,
+        error: sanitizeLastFmText(cls.message || 'Failed to obtain authorization token', [creds.apiKey, creds.apiSecret])
+      });
+      return;
+    }
+    const authUrl = 'https://www.last.fm/api/auth/?api_key=' + encodeURIComponent(creds.apiKey) + '&token=' + encodeURIComponent(String(r.token));
+    if (!lastfmCore.isValidAuthUrl(authUrl)) {
+      sendLastFmJson(res, 502, { success: false, status: 'error', error: 'Invalid Last.fm authorization URL' });
+      return;
+    }
+    try {
+      const pending = lastfmVault.setPendingAuth(activeProfileId, {
+        token: String(r.token),
+        apiKey: creds.apiKey,
+        apiSecret: creds.apiSecret,
+        ttlMs: lastfmCore.POLL_TIMEOUT_MS
+      });
+      sendLastFmJson(res, 200, {
+        success: true,
+        authUrl,
+        expiresAt: pending.expiresAt,
+        expiresInMs: pending.expiresInMs
+      });
+    } catch (_) {
+      sendLastFmJson(res, 500, { success: false, status: 'error', error: 'Failed to initialize authorization flow' });
+    }
     return;
   }
 
   if (pathname === '/api/lastfm/session') {
-    const r = await callLastFmApi({ method: 'auth.getSession', api_key: apiKey, token: String(body.token || '') }, apiSecret, 'GET');
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      success: !!(r.session && r.session.key),
-      sessionKey: r.session?.key || '',
-      username: r.session?.name || '',
-      error: r.message || ''
-    }));
+    const pending = lastfmVault.getPendingAuth(activeProfileId);
+    if (!pending) {
+      sendLastFmJson(res, 409, { success: false, status: 'no_pending_auth', error: 'No active Last.fm authorization request' });
+      return;
+    }
+    if (pending.expired) {
+      sendLastFmJson(res, 410, { success: false, status: 'expired', expired: true, error: 'Authorization timed out. Please try again.' });
+      return;
+    }
+    const r = await callLastFmApi({ method: 'auth.getSession', api_key: pending.apiKey, token: pending.token }, pending.apiSecret, 'GET');
+    if (r && r.session && r.session.key && r.session.name) {
+      try {
+        const publicStatus = lastfmVault.saveSession(activeProfileId, {
+          sessionKey: String(r.session.key),
+          username: String(r.session.name)
+        });
+        sendLastFmJson(res, 200, Object.assign({ success: true, status: 'connected' }, publicStatus));
+      } catch (err) {
+        lastfmVault.clearPendingAuth(activeProfileId);
+        sendLastFmJson(res, 500, {
+          success: false,
+          status: 'vault_error',
+          code: (err && err.code) || 'VAULT_PERSISTENCE_FAILED',
+          error: 'Failed to persist encrypted Last.fm session'
+        });
+      }
+      return;
+    }
+    const errCode = Number(r && r.error);
+    if (errCode === 14) {
+      sendLastFmJson(res, 200, { success: false, status: 'pending', pending: true });
+      return;
+    }
+    if (errCode === 4 || errCode === 15) {
+      lastfmVault.clearPendingAuth(activeProfileId);
+      sendLastFmJson(res, 410, {
+        success: false,
+        status: 'expired',
+        expired: true,
+        error: 'Authorization expired or was rejected. Please try again.'
+      });
+      return;
+    }
+    const cls = lastfmCore.classifyLastFmResponse(r);
+    if (!cls.retryable) {
+      lastfmVault.clearPendingAuth(activeProfileId);
+    }
+    sendLastFmJson(res, cls.retryable ? 503 : 502, {
+      success: false,
+      status: cls.status,
+      retryable: cls.retryable,
+      errorCode: cls.errorCode,
+      error: sanitizeLastFmText(cls.message || 'Authorization check failed', [pending.apiKey, pending.apiSecret, pending.token])
+    });
     return;
   }
 
-  if (pathname === '/api/lastfm/mobile-session') {
-    const r = await callLastFmApi({
-      method: 'auth.getMobileSession',
-      api_key: apiKey,
-      username: String(body.username || '').trim(),
-      password: String(body.password || '')
-    }, apiSecret, 'POST');
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      success: !!(r.session && r.session.key),
-      sessionKey: r.session?.key || '',
-      username: r.session?.name || '',
-      error: r.message || ''
-    }));
+  if (creds.vaultStatus === 'SECURE_STORAGE_UNAVAILABLE' || creds.vaultStatus === 'CORRUPTED_VAULT') {
+    sendLastFmJson(res, 503, { success: false, status: 'vault_error', error: creds.vaultStatus });
+    return;
+  }
+  if (!creds.configured || !creds.apiKey || !creds.apiSecret) {
+    sendLastFmJson(res, 409, { success: false, status: 'not_configured', configured: false, error: 'Last.fm API credentials are not configured' });
+    return;
+  }
+  if (creds.reauthRequired) {
+    sendLastFmJson(res, 401, { success: false, status: 'reauth', reauthRequired: true, retryable: false, error: 'Session expired. Please reconnect Last.fm.' });
+    return;
+  }
+  if (!creds.sessionKey) {
+    sendLastFmJson(res, 409, { success: false, status: 'not_connected', error: 'Last.fm account is not connected' });
+    return;
+  }
+
+  const artist = sanitizeMetaField(body.artist);
+  const track = sanitizeMetaField(body.track);
+  const album = sanitizeMetaField(body.album);
+  const durationNum = Number(body.duration);
+  if (!artist || !track) {
+    sendLastFmJson(res, 400, { success: false, error: 'Missing artist or track' });
     return;
   }
 
   if (pathname === '/api/lastfm/now-playing') {
-    if (!body.sk || !body.artist || !body.track) {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: false, error: 'Missing sk/artist/track' }));
+    const p = { method: 'track.updateNowPlaying', api_key: creds.apiKey, sk: creds.sessionKey, artist, track };
+    if (album) p.album = album;
+    if (Number.isFinite(durationNum) && durationNum > 0) p.duration = String(Math.round(durationNum));
+    const r = await callLastFmApi(p, creds.apiSecret, 'POST');
+    const cls = lastfmCore.classifyLastFmResponse(r);
+    if (cls.reauthRequired) {
+      try { lastfmVault.markReauthRequired(activeProfileId); } catch (_) {}
+      sendLastFmJson(res, 401, { success: false, status: 'reauth', reauthRequired: true, retryable: false, errorCode: cls.errorCode, error: 'Session expired. Please reconnect Last.fm.' });
       return;
     }
-    const p = { method: 'track.updateNowPlaying', api_key: apiKey, sk: body.sk, artist: body.artist, track: body.track };
-    if (body.album) p.album = body.album;
-    if (body.duration && Number(body.duration) > 0) p.duration = String(Math.round(Number(body.duration)));
-    const r = await callLastFmApi(p, apiSecret, 'POST');
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ success: !r.error, data: r, error: r.message || '' }));
+    if (cls.retryable) {
+      sendLastFmJson(res, 503, { success: false, status: 'retryable', retryable: true, errorCode: cls.errorCode, error: sanitizeLastFmText(cls.message, [creds.apiKey, creds.apiSecret, creds.sessionKey]) });
+      return;
+    }
+    if (!cls.ok) {
+      sendLastFmJson(res, 502, { success: false, status: cls.status, errorCode: cls.errorCode, error: sanitizeLastFmText(cls.message, [creds.apiKey, creds.apiSecret, creds.sessionKey]) });
+      return;
+    }
+    sendLastFmJson(res, 200, { success: true, status: 'ok' });
     return;
   }
 
   if (pathname === '/api/lastfm/scrobble') {
-    if (!body.sk || !body.artist || !body.track) {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: false, error: 'Missing sk/artist/track' }));
-      return;
-    }
+    const clampedTs = lastfmCore.clampScrobbleTimestamp(body.timestamp);
     const p = {
       method: 'track.scrobble',
-      api_key: apiKey,
-      sk: body.sk,
-      'artist[0]': body.artist,
-      'track[0]': body.track,
-      'timestamp[0]': String(body.timestamp || Math.floor(Date.now() / 1000))
+      api_key: creds.apiKey,
+      sk: creds.sessionKey,
+      'artist[0]': artist,
+      'track[0]': track,
+      'timestamp[0]': String(clampedTs),
+      'chosenByUser[0]': '1'
     };
-    if (body.album) p['album[0]'] = body.album;
-    if (body.duration && Number(body.duration) > 0) p['duration[0]'] = String(Math.round(Number(body.duration)));
-    const r = await callLastFmApi(p, apiSecret, 'POST');
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ success: !r.error, data: r, error: r.message || '' }));
+    if (album) p['album[0]'] = album;
+    if (Number.isFinite(durationNum) && durationNum > 0) p['duration[0]'] = String(Math.round(durationNum));
+    const r = await callLastFmApi(p, creds.apiSecret, 'POST');
+    const cls = lastfmCore.classifyLastFmResponse(r);
+    if (cls.reauthRequired) {
+      try { lastfmVault.markReauthRequired(activeProfileId); } catch (_) {}
+      sendLastFmJson(res, 401, { success: false, status: 'reauth', reauthRequired: true, retryable: false, errorCode: cls.errorCode, error: 'Session expired. Please reconnect Last.fm.' });
+      return;
+    }
+    if (cls.ignored) {
+      sendLastFmJson(res, 200, { success: false, status: 'ignored', ignored: true, ignoredCode: cls.ignoredCode, error: sanitizeLastFmText(cls.message, [creds.apiKey, creds.apiSecret, creds.sessionKey]) });
+      return;
+    }
+    if (cls.retryable) {
+      sendLastFmJson(res, 503, { success: false, status: 'retryable', retryable: true, errorCode: cls.errorCode, error: sanitizeLastFmText(cls.message, [creds.apiKey, creds.apiSecret, creds.sessionKey]) });
+      return;
+    }
+    if (!cls.ok) {
+      sendLastFmJson(res, 502, { success: false, status: cls.status, errorCode: cls.errorCode, error: sanitizeLastFmText(cls.message, [creds.apiKey, creds.apiSecret, creds.sessionKey]) });
+      return;
+    }
+    sendLastFmJson(res, 200, { success: true, status: 'ok', accepted: true, timestamp: clampedTs });
     return;
   }
 }
@@ -11451,12 +11739,15 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
-  if (pathname.startsWith('/api/lastfm/')) { handleLastFmRoute(req, res, pathname); return; }
-
   const reqToken = req.headers['x-eclipse-token'] || (parsedUrl.query && (parsedUrl.query.token || parsedUrl.query['x-eclipse-token']));
-  if (TOKEN_PROTECTED_ROUTES.has(parsedUrl.pathname) && !tokenMatches(reqToken)) {
+  if ((TOKEN_PROTECTED_ROUTES.has(parsedUrl.pathname) || pathname.startsWith('/api/lastfm/')) && !tokenMatches(reqToken)) {
     res.writeHead(403, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ success: false, error: 'forbidden' }));
+  }
+
+  if (pathname.startsWith('/api/lastfm/')) {
+    handleLastFmRoute(req, res, pathname);
+    return;
   }
 
   if (parsedUrl.pathname === '/api/audio-output-info' && req.method === 'GET') {
@@ -13676,6 +13967,9 @@ async function setActiveProfile(profileId = DEFAULT_ID, options = {}) {
     }
   } catch (_) {}
   clearProfileScopedCaches();
+  if (lastfmVault && typeof lastfmVault.clearPendingAuth === 'function') {
+    lastfmVault.clearPendingAuth();
+  }
   activeProfileId = profileId;
   ytmAuth = new YtmAuthManager(nextProfileDir);
   ytmLibraryService = new YtmLibraryService(ytmAuth);
@@ -13721,6 +14015,9 @@ function applyStartupProfile(profileId) {
 
 function applyStartupOptions(options) {
   if (!options) return;
+  if (options.lastfmVault) {
+    setLastFmVault(options.lastfmVault);
+  }
   if (options.profileId) applyStartupProfile(options.profileId);
   if (options.userDataDir) {
     try {
@@ -14226,7 +14523,7 @@ async function resolveAndDownloadTrack(trackId, options = {}) {
 
 function stopServer() { ytmAuth.stopRotationTimer(); return new Promise((resolve) => { if (!server || !server.listening) return resolve(); server.close(() => resolve()); }); }
 
-module.exports = { stopServer, setActiveProfile, getActiveProfileId, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, sponsorBlockCache, fetchSponsorBlockSegments, computeSponsorBlockHashPrefix, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl, findCachedFile, findCachedFileByMeta, findDownloadedFile, findDownloadedFileById, getDownloadsDir, getLibraryItemPath, downloadTrackToDisk, cacheResolvedStreamToDisk, resolveAndDownloadTrack };
+module.exports = { stopServer, setActiveProfile, getActiveProfileId, setLastFmVault, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, sponsorBlockCache, fetchSponsorBlockSegments, computeSponsorBlockHashPrefix, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl, findCachedFile, findCachedFileByMeta, findDownloadedFile, findDownloadedFileById, getDownloadsDir, getLibraryItemPath, downloadTrackToDisk, cacheResolvedStreamToDisk, resolveAndDownloadTrack };
 
 if (require.main === module) {
   startServer();
