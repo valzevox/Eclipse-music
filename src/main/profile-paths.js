@@ -6,6 +6,27 @@ const fs = require('fs');
 const path = require('path');
 const { DEFAULT_ID, validId, assertValidId, getActiveId } = require('../shared/profiles-core');
 
+function pathExistsNoFollow(p) {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+function assertNotSymlink(p, message) {
+  if (!pathExistsNoFollow(p)) return false;
+  const stat = fs.lstatSync(p);
+  if (stat.isSymbolicLink()) {
+    const err = new Error(message || 'Refusing to follow symlink for profile directory');
+    err.code = 'UNSAFE_SYMLINK';
+    throw err;
+  }
+  return true;
+}
+
 function resolveContainedProfileDir(baseDir, profileId) {
   const id = assertValidId(profileId);
   if (typeof baseDir !== 'string' || !baseDir.trim()) {
@@ -24,6 +45,29 @@ function resolveContainedProfileDir(baseDir, profileId) {
     const err = new Error('Profile directory escapes profiles root');
     err.code = 'PATH_TRAVERSAL';
     throw err;
+  }
+
+  const rootExists = assertNotSymlink(profilesRoot, 'Refusing to follow symlinked profiles root directory');
+  const targetExists = assertNotSymlink(target, 'Refusing to follow symlinked profile directory');
+
+  if (rootExists && pathExistsNoFollow(resolvedBase)) {
+    const realBase = fs.realpathSync(resolvedBase);
+    const realRoot = fs.realpathSync(profilesRoot);
+    const rootRel = path.relative(realBase, realRoot);
+    if (!rootRel || rootRel !== 'profiles' || rootRel.startsWith('..') || path.isAbsolute(rootRel)) {
+      const err = new Error('Profiles root escapes base directory');
+      err.code = 'PATH_TRAVERSAL';
+      throw err;
+    }
+    if (targetExists) {
+      const realTarget = fs.realpathSync(target);
+      const targetRel = path.relative(realRoot, realTarget);
+      if (!targetRel || targetRel !== id || targetRel.startsWith('..') || path.isAbsolute(targetRel)) {
+        const err = new Error('Profile directory escapes profiles root');
+        err.code = 'PATH_TRAVERSAL';
+        throw err;
+      }
+    }
   }
   return target;
 }
@@ -68,6 +112,9 @@ function removeProfileVaultDirs({ userDataDir, dataDir }, profileId) {
   const removed = [];
   for (const base of bases) {
     const profilesRoot = path.resolve(base, 'profiles');
+    if (assertNotSymlink(profilesRoot, 'Refusing to follow symlinked profiles root while deleting profile directory') === false) {
+      continue;
+    }
     const target = resolveContainedProfileDir(base, id);
     const rel = path.relative(profilesRoot, target);
     if (!rel || rel !== id || rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -75,11 +122,15 @@ function removeProfileVaultDirs({ userDataDir, dataDir }, profileId) {
       err.code = 'PATH_TRAVERSAL';
       throw err;
     }
-    if (!fs.existsSync(target)) continue;
-    const stat = fs.lstatSync(target);
-    if (stat.isSymbolicLink()) {
-      const err = new Error('Refusing to follow symlink while deleting profile directory');
-      err.code = 'UNSAFE_SYMLINK';
+    if (!assertNotSymlink(target, 'Refusing to follow symlink while deleting profile directory')) {
+      continue;
+    }
+    const realRoot = fs.realpathSync(profilesRoot);
+    const realTarget = fs.realpathSync(target);
+    const realRel = path.relative(realRoot, realTarget);
+    if (!realRel || realRel !== id || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      const err = new Error('Refusing to delete resolved path outside profiles root');
+      err.code = 'PATH_TRAVERSAL';
       throw err;
     }
     fs.rmSync(target, { recursive: true, force: true });

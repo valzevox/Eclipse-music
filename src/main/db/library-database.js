@@ -1033,7 +1033,7 @@ class LibraryDatabase {
   }
 
   // --- PROFILE DELETION ---
-  // Strictly validates profileId and deletes ONLY rows belonging to that profile.
+  // Strictly validates profileId, refuses deleting 'default', and deletes ONLY rows belonging to that profile.
   // Never removes shared songs catalog entries or any other profile's records.
   deleteProfileData(profileId) {
     if (typeof profileId !== 'string' || !profileId.trim()) {
@@ -1042,6 +1042,11 @@ class LibraryDatabase {
       throw err;
     }
     const pid = assertValidId(profileId.trim());
+    if (pid === DEFAULT_ID) {
+      const err = new Error('Cannot delete the default profile');
+      err.code = 'PROTECTED_PROFILE';
+      throw err;
+    }
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const albumsRes = this.db.prepare('DELETE FROM albums WHERE profile_id = ?').run(pid);
@@ -1049,9 +1054,7 @@ class LibraryDatabase {
       const playlistsRes = this.db.prepare('DELETE FROM playlists WHERE profile_id = ?').run(pid);
       const favoritesRes = this.db.prepare('DELETE FROM favorites WHERE profile_id = ?').run(pid);
       const historyRes = this.db.prepare('DELETE FROM playback_history WHERE profile_id = ?').run(pid);
-      const metaRes = pid === DEFAULT_ID
-        ? this.db.prepare("DELETE FROM library_metadata WHERE key LIKE 'legacy_migrated:%'").run()
-        : this.db.prepare('DELETE FROM library_metadata WHERE key LIKE ?').run(`p:${pid}:%`);
+      const metaRes = this.db.prepare('DELETE FROM library_metadata WHERE key LIKE ?').run(`p:${pid}:%`);
       this.db.exec('COMMIT');
       return {
         success: true,

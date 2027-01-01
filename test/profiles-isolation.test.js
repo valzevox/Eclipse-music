@@ -177,6 +177,8 @@ describe('SQLite v2 migration & profile_id isolation', () => {
 
       assert.throws(() => db.deleteProfileData(''), /Profile ID is required/);
       assert.throws(() => db.deleteProfileData('../evil'), /Invalid profile ID/);
+      assert.throws(() => db.deleteProfileData('default'), /Cannot delete the default profile/);
+      assert.equal(db.getSavedAlbums(null, 'default').length, 1);
 
       const del = db.deleteProfileData('work01');
       assert.equal(del.success, true);
@@ -259,6 +261,41 @@ describe('Main-process vault path isolation', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('rejects symlink/junction escapes for both profiles root and profile subdir', () => {
+    const dir = makeTempDir('eclipse-prof-link-');
+    const dataDir = path.join(dir, 'data');
+    const userDataDir = path.join(dir, 'userData');
+    const outsideDir = path.join(dir, 'outside');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.mkdirSync(userDataDir, { recursive: true });
+      fs.mkdirSync(outsideDir, { recursive: true });
+      const sentinel = path.join(outsideDir, 'keep.txt');
+      fs.writeFileSync(sentinel, 'do-not-delete');
+
+      // Case 1: profile subdir is a junction/symlink escaping profiles/
+      const profilesRoot = path.join(dataDir, 'profiles');
+      fs.mkdirSync(profilesRoot, { recursive: true });
+      const escProfile = path.join(profilesRoot, 'esc01');
+      fs.symlinkSync(outsideDir, escProfile, linkType);
+      assert.throws(() => resolveContainedProfileDir(dataDir, 'esc01'), /symlink/i);
+      assert.throws(() => removeProfileVaultDirs({ dataDir, userDataDir }, 'esc01'), /symlink/i);
+      assert.equal(fs.existsSync(sentinel), true);
+
+      // Case 2: profiles/ root itself is a junction/symlink escaping baseDir
+      const escRoot = path.join(userDataDir, 'profiles');
+      fs.symlinkSync(outsideDir, escRoot, linkType);
+      assert.throws(() => resolveContainedProfileDir(userDataDir, 'alt01'), /symlink/i);
+      assert.throws(() => removeProfileVaultDirs({ userDataDir }, 'alt01'), /symlink/i);
+      assert.equal(fs.existsSync(sentinel), true);
+    } finally {
+      try { fs.unlinkSync(path.join(dataDir, 'profiles', 'esc01')); } catch (_) {}
+      try { fs.unlinkSync(path.join(userDataDir, 'profiles')); } catch (_) {}
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Server profile switch & renderer static wiring', () => {
@@ -267,11 +304,13 @@ describe('Server profile switch & renderer static wiring', () => {
     const prev = server.getActiveProfileId();
     try {
       server.streamUrlCache.set('k1', { url: 'http://example.invalid', ts: Date.now() });
+      server.scStreamMetaByUrl.set('https://example.invalid/s', { id: 'sc1' });
       await assert.rejects(() => server.setActiveProfile('../bad', { init: false }), /Invalid profile ID/);
       const sw = await server.setActiveProfile('prof99', { init: false });
       assert.equal(sw.profileId, 'prof99');
       assert.equal(server.getActiveProfileId(), 'prof99');
       assert.equal(server.streamUrlCache.size, 0);
+      assert.equal(server.scStreamMetaByUrl.size, 0);
     } finally {
       await server.setActiveProfile(prev, { init: false });
     }

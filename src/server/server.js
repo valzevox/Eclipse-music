@@ -3134,6 +3134,7 @@ async function fetchYoutubeAccountProfileFromCookies() {
         if (name || handle || avatar) {
           const profile = { name, handle, avatar, avatarUrl: avatar };
           try {
+            fs.mkdirSync(path.dirname(YT_PROFILE_CACHE_FILE), { recursive: true });
             fs.writeFileSync(YT_PROFILE_CACHE_FILE, JSON.stringify(profile), 'utf8');
           } catch (_) {}
           return profile;
@@ -13561,9 +13562,13 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
 });
 
 function clearProfileScopedCaches() {
+  memorySessionCookie = '';
   for (const col of [
     searchCache,
     streamUrlCache,
+    streamInfoInflight,
+    streamInitialChunkCache,
+    scStreamMetaByUrl,
     lyricsCache,
     artistCache,
     vibeCache,

@@ -12,7 +12,7 @@ const { executeGoogleLogout, refreshAccessToken, revokeToken } = require('./goog
 const { fetchChannelIdentity, fetchYouTubeLibrary, YTM_OAUTH_CAPABILITIES, YTM_OAUTH_LIMITATIONS } = require('./youtube-data');
 const { LibraryDatabase } = require('./db/library-database');
 const { DEFAULT_ID, validId, assertValidId, getProfileVaultPaths, removeProfileVaultDirs, resolveActiveProfileIdFromStorage } = require('./profile-paths');
-const { ACTIVE_KEY: PROFILE_ACTIVE_KEY, BACKUP_MAX_BYTES, validateProfileBackup } = require('../shared/profiles-core');
+const { ACTIVE_KEY: PROFILE_ACTIVE_KEY, BACKUP_MAX_BYTES, list: listProfiles, validateProfileBackup } = require('../shared/profiles-core');
 // Legacy .rfacc uses a fixed key solely for backward-compatible file parsing; it provides no secrecy for credentials.
 const RFACC_KEY = crypto.createHash('sha256').update('riff-account-key-v1').digest();
 
@@ -2336,15 +2336,17 @@ ipcMain.on('window-minimize', () => {
           readOAuthData: readGoogleOAuthData,
           cleanLocalSession: async () => {
             abortActiveTvLibraryImports();
-            fs.mkdirSync(DATA_DIR, { recursive: true });
+            fs.mkdirSync(path.dirname(YT_LOGOUT_FLAG), { recursive: true });
             fs.writeFileSync(YT_LOGOUT_FLAG, '1', 'utf8');
             if (!tvSessionManager) {
               removeTvOAuthVault(TV_OAUTH_FILE);
             }
             removeGoogleOAuthVault(GOOGLE_OAUTH_FILE);
             latestYtmOAuthMeta = null;
-            const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt');
-            if (fs.existsSync(legacyJar)) fs.unlinkSync(legacyJar);
+            if (typeof activeProfileId === 'undefined' || activeProfileId === DEFAULT_ID) {
+              const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt');
+              if (fs.existsSync(legacyJar)) fs.unlinkSync(legacyJar);
+            }
             mainTempCookieMgr.sweepStaleCookieJars();
             const partName = (typeof activeProfilePaths !== 'undefined' && activeProfilePaths && activeProfilePaths.storagePartition)
               ? activeProfilePaths.storagePartition
@@ -2832,26 +2834,31 @@ ipcMain.on('window-minimize', () => {
         }
         try {
           const nextProfileId = assertValidId(payload && typeof payload.profileId === 'string' ? payload.profileId.trim() : '');
-          const gen = ++profileSwitchGeneration;
+          const baseSnapshot = (payload && payload.snapshot && typeof payload.snapshot === 'object' && !Array.isArray(payload.snapshot))
+            ? payload.snapshot
+            : (latestStorageSnapshot && typeof latestStorageSnapshot === 'object' ? latestStorageSnapshot : (readStorageDiskSync() || {}));
 
-          // Flush pending outgoing storage before switching authoritative active profile.
+          const registered = listProfiles(baseSnapshot);
+          if (!registered.some((p) => p.id === nextProfileId)) {
+            return { success: false, code: 'PROFILE_NOT_FOUND', error: 'Profile not found' };
+          }
+
+          const gen = ++profileSwitchGeneration;
+          const candidateSnapshot = Object.assign({}, baseSnapshot, { [PROFILE_ACTIVE_KEY]: nextProfileId });
+
+          // Persist candidate snapshot BEFORE mutating authoritative in-memory state.
+          const persisted = writeStorageDiskSync(candidateSnapshot);
+          if (!persisted) {
+            return { success: false, code: 'STORAGE_WRITE_FAILED', error: 'Failed to persist profile switch' };
+          }
+
           if (storageFlushTimer) {
             clearTimeout(storageFlushTimer);
             storageFlushTimer = null;
           }
-          if (payload && payload.snapshot && typeof payload.snapshot === 'object' && !Array.isArray(payload.snapshot)) {
-            latestStorageSnapshot = payload.snapshot;
-          }
-          if (!latestStorageSnapshot || typeof latestStorageSnapshot !== 'object') {
-            latestStorageSnapshot = readStorageDiskSync() || {};
-          }
+          latestStorageSnapshot = candidateSnapshot;
           activeProfileId = nextProfileId;
-          latestStorageSnapshot = Object.assign({}, latestStorageSnapshot, { [PROFILE_ACTIVE_KEY]: nextProfileId });
           storageDirty = false;
-          const persisted = writeStorageDiskSync(latestStorageSnapshot);
-          if (!persisted) {
-            return { success: false, code: 'STORAGE_WRITE_FAILED', error: 'Failed to persist profile switch' };
-          }
 
           try { discordRPC.clearPresence?.(); } catch (_) {}
           try { require('./lan-sync').stop?.(); } catch (_) {}
