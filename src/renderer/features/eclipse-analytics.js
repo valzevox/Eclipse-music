@@ -662,6 +662,19 @@
       return dataUrl;
     }
 
+    closeDashboardModal() {
+      if (typeof document === 'undefined') return;
+      const modal = document.getElementById('eclipse-analytics-modal');
+      if (modal) {
+        modal.classList.remove('visible');
+        modal.classList.add('hidden');
+      }
+      if (this._modalKeydownHandler && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', this._modalKeydownHandler);
+        this._modalKeydownHandler = null;
+      }
+    }
+
     openDashboardModal(period = this.currentPeriod) {
       if (typeof document === 'undefined') return null;
       this.currentPeriod = period;
@@ -676,6 +689,22 @@
         document.body.appendChild(modal);
       }
       modal.classList.remove('hidden');
+      modal.classList.add('visible');
+      if (!modal._eclipseBackdropBound && typeof modal.addEventListener === 'function') {
+        modal._eclipseBackdropBound = true;
+        modal.addEventListener('click', (e) => {
+          if (e && e.target === modal) this.closeDashboardModal();
+        });
+      }
+      if (typeof document.addEventListener === 'function') {
+        if (this._modalKeydownHandler && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('keydown', this._modalKeydownHandler);
+        }
+        this._modalKeydownHandler = (e) => {
+          if (e && e.key === 'Escape') this.closeDashboardModal();
+        };
+        document.addEventListener('keydown', this._modalKeydownHandler);
+      }
 
       const deltaSign = data.delta.minutesPct >= 0 ? '+' : '';
       const topTracksHtml = (data.topTracks.length ? data.topTracks : [{ title: 'Play tracks to build analytics', artist: 'Eclipse Studio', plays: 1 }])
@@ -767,7 +796,7 @@
 
       const closeBtn = modal.querySelector('#btn-close-eclipse-analytics');
       if (closeBtn) {
-        closeBtn.addEventListener('click', () => modal.classList.add('hidden'));
+        closeBtn.addEventListener('click', () => this.closeDashboardModal());
       }
 
       const exportBtn = modal.querySelector('#btn-export-persona-png');

@@ -290,27 +290,61 @@ test('EclipseAnalyticsManager consumes real Encore stats, falls back to history 
   assert.equal(realAnalytics.hourlyClock.peakHour, 22);
   assert.equal(realAnalytics.topTracks[0].title, xssTitle);
 
-  // 3. openDashboardModal escapes untrusted metadata in innerHTML
+  // 3. openDashboardModal escapes untrusted metadata in innerHTML and toggles .visible/.hidden
+  const modalClasses = new Set(['modal-backdrop', 'hidden']);
+  const modalListeners = new Map();
+  const docListeners = new Map();
+  const closeBtnListeners = new Map();
+  const mockCloseBtn = {
+    addEventListener(type, fn) { closeBtnListeners.set(type, fn); }
+  };
   const mockModal = {
     id: 'eclipse-analytics-modal',
     innerHTML: '',
-    classList: { remove() {}, add() {} },
+    classList: {
+      remove(cls) { modalClasses.delete(cls); },
+      add(cls) { modalClasses.add(cls); },
+      contains(cls) { return modalClasses.has(cls); }
+    },
+    addEventListener(type, fn) { modalListeners.set(type, fn); },
     querySelectorAll() { return []; },
-    querySelector() { return null; }
+    querySelector(sel) { return sel === '#btn-close-eclipse-analytics' ? mockCloseBtn : null; }
   };
   const origDoc = global.document;
   global.document = {
     getElementById: (id) => (id === 'eclipse-analytics-modal' ? mockModal : null),
     createElement: () => mockModal,
+    addEventListener(type, fn) { docListeners.set(type, fn); },
+    removeEventListener(type, fn) { if (docListeners.get(type) === fn) docListeners.delete(type); },
     body: { appendChild() {} }
   };
   try {
     const liveMgr = new EclipseAnalyticsManager({ storage, encore: liveRuntime });
     liveMgr.openDashboardModal('30d');
+    assert.ok(!modalClasses.has('hidden'), 'openDashboardModal must remove hidden');
+    assert.ok(modalClasses.has('visible'), 'openDashboardModal must add visible');
     assert.ok(!mockModal.innerHTML.includes('<img src=x'), 'raw img tag must not render');
     assert.ok(!mockModal.innerHTML.includes('<script>evil()'), 'raw script tag must not render');
     assert.ok(mockModal.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'), 'title HTML-escaped');
     assert.ok(mockModal.innerHTML.includes('&lt;script&gt;evil()&lt;/script&gt;'), 'artist HTML-escaped');
+
+    // Close button removes .visible and restores .hidden
+    closeBtnListeners.get('click')();
+    assert.ok(!modalClasses.has('visible'), 'close button must remove visible');
+    assert.ok(modalClasses.has('hidden'), 'close button must add hidden');
+    assert.ok(!docListeners.has('keydown'), 'close must detach keydown listener');
+
+    // Reopen + backdrop click closes cleanly
+    liveMgr.openDashboardModal('30d');
+    assert.ok(modalClasses.has('visible') && !modalClasses.has('hidden'), 'reopen restores visible');
+    modalListeners.get('click')({ target: mockModal });
+    assert.ok(!modalClasses.has('visible') && modalClasses.has('hidden'), 'backdrop click closes modal');
+
+    // Reopen + Escape closes cleanly
+    liveMgr.openDashboardModal('30d');
+    assert.ok(modalClasses.has('visible') && !modalClasses.has('hidden'), 'reopen restores visible for Escape');
+    docListeners.get('keydown')({ key: 'Escape' });
+    assert.ok(!modalClasses.has('visible') && modalClasses.has('hidden'), 'Escape key closes modal');
   } finally {
     global.document = origDoc;
     emptyRuntime.destroy();
