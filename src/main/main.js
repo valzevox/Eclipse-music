@@ -475,7 +475,27 @@ function runGUI() {
     return libraryDb;
   }
 
+<<<<<<< HEAD
+  ipcMain.handle('set-seasonal-app-icon', async (_event, season) => {
+    try {
+      const iconFile = season === 'tet' ? 'icon-tet.png' : (process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+      const candidate = path.join(__dirname, '..', '..', 'assets', iconFile);
+      const fallback = path.join(__dirname, '..', '..', 'assets', 'icon.png');
+      const targetPath = fs.existsSync(candidate) ? candidate : fallback;
+      const img = nativeImage.createFromPath(targetPath);
+      if (!img.isEmpty()) {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setIcon(img);
+        if (tray && !tray.isDestroyed()) tray.setImage(img);
+      }
+      return { ok: true, iconPath: targetPath };
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : String(e) };
+    }
+  });
+  ipcMain.handle('library-db:load-all', async (event, accountId = 'default') => {
+=======
   ipcMain.handle('library-db:load-all', async (event, accountId = 'default', profileId) => {
+>>>>>>> origin/main
     try {
       const pid = resolveAuthorizedProfileId(profileId);
       return { success: true, data: getLibraryDb().loadAllLibrary(accountId, pid) };

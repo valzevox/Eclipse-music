@@ -922,7 +922,7 @@ function updateLikedCoverTint(hexColor, mode, intensity, brightness) {
       }
     };
     _likedBaseImg.onerror = initProceduralBase;
-    _likedBaseImg.src = '../../assets/liked.png';
+    _likedBaseImg.src = '../../assets/icon.png';
   }
 }
 

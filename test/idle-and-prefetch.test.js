@@ -139,7 +139,7 @@ describe('P1 Idle CPU & Section 8.2 Search Prefetch', () => {
         isHovered: false, hoverProgress: 0
       },
       window: {
-        RiffShapes: {
+        EclipseShapes: {
           K: 8, HOLD_MS: 1000, MORPH_MS: 500,
           ready: () => true,
           next: (i) => (i + 1) % 2,

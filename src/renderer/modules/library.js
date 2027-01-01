@@ -74,7 +74,7 @@ function setCtxTipCount(val) {
 function ensureTrackHoverTipEl() {
   if (!tgTipEl) {
     tgTipEl = document.createElement('div');
-    tgTipEl.className = 'riff-tg-tip';
+    tgTipEl.className = 'eclipse-tg-tip';
     document.body.appendChild(tgTipEl);
   }
   tgTipEl.textContent = typeof t === 'function' ? t('Tip: press right mouse button to see more features') : 'Tip: press right mouse button to see more features';
@@ -452,7 +452,7 @@ function openTrackContextMenu(e, track, options = {}) {
 
   if (!ctxMenuEl) {
     ctxMenuEl = document.createElement('div');
-    ctxMenuEl.className = 'riff-ctx-menu';
+    ctxMenuEl.className = 'eclipse-ctx-menu';
     document.body.appendChild(ctxMenuEl);
     document.addEventListener('pointerdown', (ev) => {
       if (!ctxMenuEl || !ctxMenuEl.classList.contains('open')) return;
@@ -674,14 +674,14 @@ function openTrackContextMenu(e, track, options = {}) {
   items.forEach((it) => {
     if (it.divider) {
       const div = document.createElement('div');
-      div.className = 'riff-ctx-divider';
+      div.className = 'eclipse-ctx-divider';
       ctxMenuEl.appendChild(div);
       return;
     }
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.dataset.ctxId = it.id || '';
-    btn.className = 'riff-ctx-item' + (it.active ? ' is-active' : '') + (it.danger ? ' danger' : '') + (it.disabled ? ' is-disabled' : '');
+    btn.className = 'eclipse-ctx-item' + (it.active ? ' is-active' : '') + (it.danger ? ' danger' : '') + (it.disabled ? ' is-disabled' : '');
     if (it.disabled) btn.disabled = true;
     const lbl = typeof t === 'function' ? t(it.label) : it.label;
     btn.innerHTML = `${it.icon}<span>${lbl}</span>`;

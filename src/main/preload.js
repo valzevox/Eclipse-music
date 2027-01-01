@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   minimizeWindow: () => ipcRenderer.send('window-minimize'),
   maximizeWindow: () => ipcRenderer.send('window-maximize'),
   closeWindow: () => ipcRenderer.send('window-close'),
+  setSeasonalAppIcon: (season) => ipcRenderer.invoke('set-seasonal-app-icon', season),
   getServerPort: () => ipcRenderer.invoke('get-server-port'),
   setAppProxy: (proxyUrl) => ipcRenderer.invoke('set-app-proxy', proxyUrl),
   getGpuCompositing: () => ipcRenderer.invoke('get-gpu-compositing'),

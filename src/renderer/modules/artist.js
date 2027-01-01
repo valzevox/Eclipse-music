@@ -1666,7 +1666,7 @@ function renderM3Loader(container, size = 52) {
   const svg = container.querySelector('.m3-search-loader');
   const path = svg ? svg.querySelector('path') : null;
   if (!svg || !path) return;
-  const S = window.RiffShapes;
+  const S = window.EclipseShapes;
   if (!S || !S.ready()) {
     container.innerHTML = `<div class="m3-loader-container" style="display:flex;justify-content:center;align-items:center;padding:48px 0;width:100%;"><svg class="g-spinner" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20"/></svg></div>`;
     return;

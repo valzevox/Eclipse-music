@@ -26,7 +26,7 @@ class ListenTogetherRoom {
     const port = (typeof window !== 'undefined' && (
       window.state?.serverPort ||
       window.ECLIPSE_SERVER_PORT ||
-      window.riffServerPort
+      window.eclipseServerPort
     )) || 38472;
     return `http://127.0.0.1:${port}`;
   }

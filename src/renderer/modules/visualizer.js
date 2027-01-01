@@ -1160,7 +1160,7 @@ function m3cSetImage(url) {
 }
 
 function m3cShapeRadii(now) {
-  const S = window.RiffShapes;
+  const S = window.EclipseShapes;
   if (!S || !S.ready()) return null;
   if (!m3c.start) { m3c.start = now; m3c.from = 0; m3c.to = 0; }
   if (now - m3c.start >= S.HOLD_MS) { m3c.from = m3c.to; m3c.to = S.next(m3c.from); m3c.start = now; }
@@ -1180,7 +1180,7 @@ function m3cGetCachedColors(now) {
 
 function m3cDraw(now) {
   const ctx = m3c.ctx;
-  const S = window.RiffShapes;
+  const S = window.EclipseShapes;
   if (!ctx || !S) return;
   const sh = m3cShapeRadii(now);
   if (!sh) return;

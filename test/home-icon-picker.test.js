@@ -5,14 +5,14 @@ const path = require('node:path');
 
 const rootDir = path.join(__dirname, '..');
 
-test('RIFF_APP_ICONS includes icon-christmas.png', () => {
+test('ECLIPSE_APP_ICONS includes icon-christmas.png', () => {
   const appJs = fs.readFileSync(path.join(rootDir, 'src/renderer/app.js'), 'utf8');
-  const match = appJs.match(/const\s+RIFF_APP_ICONS\s*=\s*\[([\s\S]*?)\];/);
-  assert.ok(match, 'RIFF_APP_ICONS array should exist in src/renderer/app.js');
+  const match = appJs.match(/const\s+ECLIPSE_APP_ICONS\s*=\s*\[([\s\S]*?)\];/);
+  assert.ok(match, 'ECLIPSE_APP_ICONS array should exist in src/renderer/app.js');
   assert.match(
     match[1],
     /\{\s*id:\s*['"]icon-christmas\.png['"]\s*,\s*label:\s*['"]Christmas \(Eclipse\)['"]\s*\}/,
-    'RIFF_APP_ICONS should include Christmas (Eclipse) icon-christmas.png'
+    'ECLIPSE_APP_ICONS should include Christmas (Eclipse) icon-christmas.png'
   );
   assert.ok(
     fs.existsSync(path.join(rootDir, 'assets/icon-christmas.png')),
