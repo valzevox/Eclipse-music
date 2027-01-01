@@ -13632,28 +13632,34 @@ function getActiveProfileId() {
   return activeProfileId;
 }
 
-function startServer(port = PORT, options = {}) {
-  if (options && options.profileId) {
-    const nextProfileDir = resolveContainedProfileDir(DATA_DIR, options.profileId);
-    if (options.profileId !== activeProfileId) {
-      try {
-        if (ytmAuth && typeof ytmAuth.stopRotationTimer === 'function') {
-          ytmAuth.stopRotationTimer();
-        }
-      } catch (_) {}
-      clearProfileScopedCaches();
-      activeProfileId = options.profileId;
-      ytmAuth = new YtmAuthManager(nextProfileDir);
-      ytmLibraryService = new YtmLibraryService(ytmAuth);
-      YT_PROFILE_CACHE_FILE = path.join(nextProfileDir, 'yt_profile.json');
+function applyStartupProfile(profileId) {
+  const nextProfileDir = resolveContainedProfileDir(DATA_DIR, profileId);
+  if (profileId === activeProfileId) return;
+  try {
+    if (ytmAuth && typeof ytmAuth.stopRotationTimer === 'function') {
+      ytmAuth.stopRotationTimer();
     }
-  }
-  if (options && options.userDataDir) {
+  } catch (_) {}
+  clearProfileScopedCaches();
+  activeProfileId = profileId;
+  ytmAuth = new YtmAuthManager(nextProfileDir);
+  ytmLibraryService = new YtmLibraryService(ytmAuth);
+  YT_PROFILE_CACHE_FILE = path.join(nextProfileDir, 'yt_profile.json');
+}
+
+function applyStartupOptions(options) {
+  if (!options) return;
+  if (options.profileId) applyStartupProfile(options.profileId);
+  if (options.userDataDir) {
     try {
       require('./mv-mapping-store').configure({ userDataDir: options.userDataDir });
       require('./track-source-store').configure({ userDataDir: options.userDataDir });
     } catch (_) {}
   }
+}
+
+function startServer(port = PORT, options = {}) {
+  applyStartupOptions(options);
   if (server.listening) {
     const address = server.address();
     const listeningPort = address && typeof address === 'object' ? address.port : port;
