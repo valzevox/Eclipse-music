@@ -1108,6 +1108,13 @@ ipcMain.on('window-minimize', () => {
         }
       });
       ipcMain.handle('get-gpu-compositing', () => { try { return String(app.getGPUFeatureStatus().gpu_compositing || ''); } catch (e) { return ''; } });
+      ipcMain.handle('power:is-on-battery', () => {
+        try {
+          return !!(powerMonitor && typeof powerMonitor.isOnBatteryPower === 'function' && powerMonitor.isOnBatteryPower());
+        } catch (_) {
+          return false;
+        }
+      });
       ipcMain.handle('launcher-info', () => getLauncherInfo());
       ipcMain.handle('install-launcher', () => installLauncher());
       ipcMain.handle('get-audio-output-info', async () => getSystemAudioOutputInfo());
@@ -1731,6 +1738,12 @@ ipcMain.on('window-minimize', () => {
       ipcMain.on('media-keys-active', () => { if (!mediaKeysActive) { mediaKeysActive = true; registerMediaKeys(); } });
       powerMonitor.on('resume', registerMediaKeys);
       powerMonitor.on('unlock-screen', registerMediaKeys);
+      const onPowerBattery = () => safeSend(mainWindow, 'power:battery-state', true);
+      const onPowerAc = () => safeSend(mainWindow, 'power:battery-state', false);
+      if (powerMonitor && typeof powerMonitor.on === 'function') {
+        powerMonitor.on('on-battery', onPowerBattery);
+        powerMonitor.on('on-ac', onPowerAc);
+      }
       let stemJobManager = null;
       let stemIpcRegistration = null;
       let stemShutdownPromise = null;
@@ -1768,6 +1781,10 @@ ipcMain.on('window-minimize', () => {
         safeStorage
       });
       app.on('will-quit', (event) => {
+        if (powerMonitor && typeof powerMonitor.removeListener === 'function') {
+          try { powerMonitor.removeListener('on-battery', onPowerBattery); } catch (_) {}
+          try { powerMonitor.removeListener('on-ac', onPowerAc); } catch (_) {}
+        }
         try {
           if (tvSessionManager && typeof tvSessionManager.dispose === 'function') {
             tvSessionManager.dispose();
