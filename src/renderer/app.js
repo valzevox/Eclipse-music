@@ -11832,6 +11832,7 @@ function bindCoverHoldZoom(wrapEl) {
     const btn = $('btn-check-updates');
     const originalBtnHtml = btn ? btn.innerHTML : 'Check for updates';
     let manualUpdateCheck = false;
+    let manualCheckSeq = 0;
     let checkTimeoutId = null;
     let fallbackReleaseUrl = 'https://github.com/valzevox/Eclipse-music/releases/latest';
     let canNativeInstall = false;
@@ -11877,7 +11878,7 @@ function bindCoverHoldZoom(wrapEl) {
       return { cleanText: text, bannerUrl };
     }
 
-    function populateOtaUpdateSheet(info) {
+    function populateOtaUpdateSheet(info, opts = {}) {
       const modal = document.getElementById('update-modal');
       const sheet = document.getElementById('update-sheet-card');
       const spinnerBox = document.getElementById('update-center-spinner');
@@ -11889,9 +11890,13 @@ function bindCoverHoldZoom(wrapEl) {
       const bodyGrid = document.getElementById('update-body-grid');
       if (!modal || !sheet || !notesEl) return;
 
+      const isManual = typeof opts.isManual === 'boolean' ? opts.isManual : manualUpdateCheck;
+      if (!isManual && !modal.classList.contains('hidden')) return;
+
       const rawVer = String(info?.version || '').replace(/^v/i, '');
       const ignoredVer = localStorage.getItem('eclipse_ignored_update_ver') || '';
-      if (!manualUpdateCheck && rawVer && ignoredVer === rawVer) return;
+      const snoozeUntil = parseInt(localStorage.getItem('eclipse_update_snooze') || '0', 10) || 0;
+      if (!isManual && rawVer && (ignoredVer === rawVer || snoozeUntil > Date.now())) return;
 
       const displayVer = rawVer.endsWith('.0.0') ? ('v' + rawVer.slice(0, -4)) : (rawVer.endsWith('.0') ? ('v' + rawVer.slice(0, -2)) : ('v' + rawVer));
       if (verEl) verEl.textContent = displayVer || 'v43.1';
@@ -11948,9 +11953,11 @@ function bindCoverHoldZoom(wrapEl) {
       return false;
     }
 
-    async function checkDirectFromRenderer() {
+    async function checkDirectFromRenderer(seq = manualCheckSeq) {
+      const wasManual = !!manualUpdateCheck;
       try {
         if (!navigator.onLine) {
+          if (seq !== manualCheckSeq) return;
           restoreButton();
           showToast('Could not check for updates', 'error');
           return;
@@ -11958,8 +11965,10 @@ function bindCoverHoldZoom(wrapEl) {
         const res = await fetch('https://api.github.com/repos/valzevox/Eclipse-music/releases/latest', {
           headers: { 'User-Agent': 'Eclipse-Player' }
         });
+        if (seq !== manualCheckSeq) return;
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
+        if (seq !== manualCheckSeq) return;
         const latestVersion = (json.tag_name || '').replace(/^v/i, '');
         fallbackReleaseUrl = json.html_url || 'https://github.com/valzevox/Eclipse-music/releases/latest';
         if (isNewerVersion(latestVersion, currentAppVersion)) {
@@ -11970,13 +11979,14 @@ function bindCoverHoldZoom(wrapEl) {
             htmlUrl: fallbackReleaseUrl,
             canInstall: false
           };
-          populateOtaUpdateSheet(latestUpdateInfo);
           restoreButton();
+          populateOtaUpdateSheet(latestUpdateInfo, { isManual: wasManual });
         } else {
           restoreButton();
           showToast('You are using the latest version of Eclipse!', 'success');
         }
       } catch (err) {
+        if (seq !== manualCheckSeq) return;
         restoreButton();
         showToast('Could not check for updates', 'error');
       }
@@ -11986,36 +11996,42 @@ function bindCoverHoldZoom(wrapEl) {
       btn.addEventListener('click', async () => {
         if (manualUpdateCheck) return;
         manualUpdateCheck = true;
+        const seq = ++manualCheckSeq;
         btn.disabled = true;
         btn.innerHTML = `<svg class="g-spinner" style="width:14px;height:14px;margin-right:6px;" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20"/></svg><span>Checking...</span>`;
 
         if (!api || !api.checkForUpdates) {
-          checkDirectFromRenderer();
+          checkDirectFromRenderer(seq);
           return;
         }
 
         checkTimeoutId = setTimeout(() => {
-          if (manualUpdateCheck) {
-            checkDirectFromRenderer();
+          if (manualUpdateCheck && seq === manualCheckSeq) {
+            checkDirectFromRenderer(seq);
           }
         }, 15000);
 
         try {
           const r = await api.checkForUpdates();
-          if (r && r.ok === false) {
+          if (r && r.ok === false && seq === manualCheckSeq) {
             if (checkTimeoutId) clearTimeout(checkTimeoutId);
-            checkDirectFromRenderer();
+            checkDirectFromRenderer(seq);
           }
         } catch (_) {
-          if (checkTimeoutId) clearTimeout(checkTimeoutId);
-          checkDirectFromRenderer();
+          if (seq === manualCheckSeq) {
+            if (checkTimeoutId) clearTimeout(checkTimeoutId);
+            checkDirectFromRenderer(seq);
+          }
         }
       });
     }
 
     if (api && api.onUpdateAvailable) {
       api.onUpdateAvailable(async (info) => {
+        const wasManual = !!manualUpdateCheck;
+        const seq = manualCheckSeq;
         restoreButton();
+        if (wasManual && seq !== manualCheckSeq) return;
         latestUpdateInfo = { ...(info || {}) };
         canNativeInstall = !!info?.canInstall;
 
@@ -12037,7 +12053,8 @@ function bindCoverHoldZoom(wrapEl) {
           } catch (_) {}
         }
 
-        populateOtaUpdateSheet(latestUpdateInfo);
+        if (wasManual && seq !== manualCheckSeq) return;
+        populateOtaUpdateSheet(latestUpdateInfo, { isManual: wasManual });
       });
     }
 

@@ -85,7 +85,14 @@ function writeStartupConfig(patch) {
     return true;
   } catch (e) { return false; }
 }
-function tutorialDone() { return fs.existsSync(TUTORIAL_MARKER) || fs.existsSync(TUTORIAL_MARKER_FALLBACK); }
+function tutorialDone() {
+  return (
+    fs.existsSync(TUTORIAL_MARKER) ||
+    fs.existsSync(TUTORIAL_MARKER_FALLBACK) ||
+    fs.existsSync(path.join(DATA_DIR, 'eclipse-library.db')) ||
+    fs.existsSync(path.join(DATA_DIR, 'storage.json'))
+  );
+}
 function markTutorialDone() {
   for (const file of [TUTORIAL_MARKER, TUTORIAL_MARKER_FALLBACK]) {
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, '1'); return true; } catch (e) {}
