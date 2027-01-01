@@ -211,29 +211,38 @@ function runGUI() {
 
   const PRIMARY_STORAGE_FILE = path.join(__dirname, '../storage.json');
   const FALLBACK_STORAGE_FILE = path.join(app.getPath('userData'), 'storage.json');
-  const AUTOSAVE_PROFILE_FILE = path.join(
-    process.platform === 'win32'
-      ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Eclipse')
-      : process.platform === 'darwin'
-      ? path.join(os.homedir(), 'Library', 'Application Support', 'Eclipse')
-      : path.join(os.homedir(), '.config', 'eclipse'),
-    'profile-autosave.json'
+  const hasExplicitDataDir = Boolean(
+    (process.env.ECLIPSE_DATA_DIR && String(process.env.ECLIPSE_DATA_DIR).trim()) ||
+    (app.commandLine && typeof app.commandLine.hasSwitch === 'function' && app.commandLine.hasSwitch('user-data-dir')) ||
+    process.argv.some((arg) => typeof arg === 'string' && (arg === '--user-data-dir' || arg.startsWith('--user-data-dir=')))
   );
+  const AUTOSAVE_PROFILE_FILE = hasExplicitDataDir
+    ? path.join(app.getPath('userData'), 'profile-autosave.json')
+    : path.join(
+        process.platform === 'win32'
+          ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Eclipse')
+          : process.platform === 'darwin'
+          ? path.join(os.homedir(), 'Library', 'Application Support', 'Eclipse')
+          : path.join(os.homedir(), '.config', 'eclipse'),
+        'profile-autosave.json'
+      );
 
   function getActiveStorageFile() {
     return FALLBACK_STORAGE_FILE;
   }
 
   function readStorageDiskSync() {
-    const candidates = [
-      FALLBACK_STORAGE_FILE,
-      AUTOSAVE_PROFILE_FILE,
-      path.join(app.getPath('appData'), 'riff', 'storage.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Eclipse', 'storage.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Riff', 'profile-autosave.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Riff', 'storage.json'),
-      PRIMARY_STORAGE_FILE
-    ];
+    const candidates = hasExplicitDataDir
+      ? [FALLBACK_STORAGE_FILE, AUTOSAVE_PROFILE_FILE]
+      : [
+          FALLBACK_STORAGE_FILE,
+          AUTOSAVE_PROFILE_FILE,
+          path.join(app.getPath('appData'), 'riff', 'storage.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Eclipse', 'storage.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Riff', 'profile-autosave.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Riff', 'storage.json'),
+          PRIMARY_STORAGE_FILE
+        ];
 
     for (const file of candidates) {
       try {
