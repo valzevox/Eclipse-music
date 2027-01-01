@@ -52,6 +52,14 @@ if (migrated) {
 window.electronAPI.storageSaveSync(diskMap);
 }
 
+const ProfilesCore = (typeof window !== 'undefined' && window.EclipseProfilesCore) ? window.EclipseProfilesCore : null;
+// main.js stamps authoritative eclipse_profile_active into the storage-get-all-sync snapshot.
+// Avoid a second blocking sync IPC so minimal renderer harnesses work unchanged.
+const initialActiveId = ProfilesCore ? ProfilesCore.getActiveId(diskMap) : 'default';
+// Freeze active profile ID for the entire page lifetime so unload/beforeunload
+// writes always land in the outgoing profile and never leak into the next profile.
+const activeProfileId = (ProfilesCore && ProfilesCore.validId(initialActiveId)) ? initialActiveId : 'default';
+
 const __libraryDbWriteQueues = Object.create(null);
 function enqueueLibraryDbWrite(kind, taskFn) {
   const prev = __libraryDbWriteQueues[kind] || Promise.resolve();
@@ -62,11 +70,17 @@ function enqueueLibraryDbWrite(kind, taskFn) {
   __libraryDbWriteQueues[kind] = next;
   return next;
 }
+async function flushLibraryDbWrites() {
+  const pending = Object.values(__libraryDbWriteQueues);
+  if (pending.length === 0) return;
+  try { await Promise.allSettled(pending); } catch (_) {}
+}
 if (typeof window !== 'undefined') {
   window.__eclipseEnqueueLibraryDbWrite = enqueueLibraryDbWrite;
+  window.__eclipseFlushLibraryDbWrites = flushLibraryDbWrites;
 }
 
-function flushAsync(key, val) {
+function flushAsync(key, val, targetProfileId = activeProfileId) {
 window.electronAPI.storageSaveBatch(diskMap);
 if (window.electronAPI && window.electronAPI.libraryDb) {
   try {
@@ -76,7 +90,7 @@ if (window.electronAPI && window.electronAPI.libraryDb) {
       const fallbackFn = window.electronAPI.libraryDb.replacePlaylists || window.electronAPI.libraryDb.savePlaylists;
       if (Array.isArray(parsed) && (typeof replaceAllFn === 'function' || typeof fallbackFn === 'function')) {
         enqueueLibraryDbWrite('playlists', async () => {
-          const res = typeof replaceAllFn === 'function' ? await replaceAllFn(parsed) : await fallbackFn(parsed, 'default');
+          const res = typeof replaceAllFn === 'function' ? await replaceAllFn(parsed, targetProfileId) : await fallbackFn(parsed, 'default', targetProfileId);
           if (res && res.success === false) console.error('[LibraryDB] replaceAllPlaylists error:', res.error);
           return res;
         });
@@ -85,7 +99,7 @@ if (window.electronAPI && window.electronAPI.libraryDb) {
       const parsed = JSON.parse(val);
       if (Array.isArray(parsed)) {
         enqueueLibraryDbWrite('favorites', async () => {
-          const res = await window.electronAPI.libraryDb.saveFavorites(parsed, 'default');
+          const res = await window.electronAPI.libraryDb.saveFavorites(parsed, 'default', targetProfileId);
           if (res && res.success === false) console.error('[LibraryDB] saveFavorites error:', res.error);
           return res;
         });
@@ -96,7 +110,7 @@ if (window.electronAPI && window.electronAPI.libraryDb) {
       const fallbackFn = window.electronAPI.libraryDb.replaceAlbums || window.electronAPI.libraryDb.saveAlbums;
       if (Array.isArray(parsed) && (typeof replaceAllFn === 'function' || typeof fallbackFn === 'function')) {
         enqueueLibraryDbWrite('albums', async () => {
-          const res = typeof replaceAllFn === 'function' ? await replaceAllFn(parsed) : await fallbackFn(parsed, 'default');
+          const res = typeof replaceAllFn === 'function' ? await replaceAllFn(parsed, targetProfileId) : await fallbackFn(parsed, 'default', targetProfileId);
           if (res && res.success === false) console.error('[LibraryDB] replaceAllAlbums error:', res.error);
           return res;
         });
@@ -108,52 +122,122 @@ if (window.electronAPI && window.electronAPI.libraryDb) {
 }
 }
 
+const profileView = ProfilesCore
+  ? ProfilesCore.createStorageView(diskMap, activeProfileId, {
+      onWrite: (logicalKey, val, _rawKey, frozenPid, op) => {
+        if (op === 'set') {
+          flushAsync(logicalKey, val, frozenPid);
+        } else {
+          window.electronAPI.storageSaveBatch(diskMap);
+        }
+      },
+      onError: (err, logicalKey) => {
+        console.warn('[Profiles] Storage write reverted for key:', logicalKey, err && err.message ? err.message : err);
+      }
+    })
+  : null;
+
+function persistRegistrySync() {
+  if (window.electronAPI && typeof window.electronAPI.storageSaveSync === 'function') {
+    return window.electronAPI.storageSaveSync(diskMap);
+  }
+  return true;
+}
+
+if (typeof window !== 'undefined') {
+  window.EclipseProfiles = {
+    getActiveId: () => activeProfileId,
+    rawKey: (logicalKey) => (ProfilesCore ? ProfilesCore.toRawKey(logicalKey, activeProfileId) : String(logicalKey)),
+    isDeviceKey: (key) => (ProfilesCore ? ProfilesCore.isDeviceKey(key) : false),
+    list: () => (ProfilesCore ? ProfilesCore.list(diskMap) : [{ id: 'default', name: 'Default', color: '#8b5cf6', emoji: '🎧', created: 0 }]),
+    getActive: () => {
+      const all = window.EclipseProfiles.list();
+      return all.find((p) => p.id === activeProfileId) || all[0];
+    },
+    create: (meta) => {
+      if (!ProfilesCore) throw new Error('Profiles core unavailable');
+      return ProfilesCore.create(diskMap, meta, { saveFn: persistRegistrySync });
+    },
+    update: (id, patch) => {
+      if (!ProfilesCore) throw new Error('Profiles core unavailable');
+      return ProfilesCore.update(diskMap, id, patch, { saveFn: persistRegistrySync });
+    },
+    remove: (id) => {
+      if (!ProfilesCore) throw new Error('Profiles core unavailable');
+      return ProfilesCore.remove(diskMap, id, activeProfileId, { saveFn: persistRegistrySync });
+    },
+    exportBackup: (profileId, opts) => {
+      if (!ProfilesCore) throw new Error('Profiles core unavailable');
+      return ProfilesCore.exportProfileBackup(diskMap, profileId || activeProfileId, opts);
+    },
+    importBackup: (rawOrObj, targetId) => {
+      if (!ProfilesCore) throw new Error('Profiles core unavailable');
+      return ProfilesCore.importProfileBackup(diskMap, rawOrObj, targetId || activeProfileId, { saveFn: persistRegistrySync });
+    },
+    filterLegacyImportKeys: (rawMap) => (ProfilesCore ? ProfilesCore.filterLegacyImportKeys(rawMap) : { filtered: rawMap, strippedKeys: [] })
+  };
+}
+
 Storage.prototype.getItem = function(key) {
 if (this === window.localStorage) {
-const k = String(key);
-return Object.prototype.hasOwnProperty.call(diskMap, k) ? diskMap[k] : null;
+  if (profileView) return profileView.getItem(key);
+  const k = String(key);
+  return Object.prototype.hasOwnProperty.call(diskMap, k) ? diskMap[k] : null;
 }
 return origGet.call(this, key);
 };
 
 Storage.prototype.setItem = function(key, val) {
 if (this === window.localStorage) {
-const k = String(key);
-const v = String(val);
-if (diskMap[k] === v) return;
-diskMap[k] = v;
-flushAsync(k, v);
-return;
+  if (profileView) {
+    profileView.setItem(key, val);
+    return;
+  }
+  const k = String(key);
+  const v = String(val);
+  if (diskMap[k] === v) return;
+  diskMap[k] = v;
+  flushAsync(k, v, activeProfileId);
+  return;
 }
 origSet.call(this, key, val);
 };
 
 Storage.prototype.removeItem = function(key) {
 if (this === window.localStorage) {
-const k = String(key);
-if (Object.prototype.hasOwnProperty.call(diskMap, k)) {
-delete diskMap[k];
-flushAsync();
-}
-return;
+  if (profileView) {
+    profileView.removeItem(key);
+    return;
+  }
+  const k = String(key);
+  if (Object.prototype.hasOwnProperty.call(diskMap, k)) {
+    delete diskMap[k];
+    flushAsync();
+  }
+  return;
 }
 origRemove.call(this, key);
 };
 
 Storage.prototype.clear = function() {
 if (this === window.localStorage) {
-diskMap = {};
-window.__RIFF_STORAGE_MAP__ = diskMap;
-flushAsync();
-return;
+  if (profileView) {
+    profileView.clear();
+    return;
+  }
+  diskMap = {};
+  window.__RIFF_STORAGE_MAP__ = diskMap;
+  flushAsync();
+  return;
 }
 origClear.call(this);
 };
 
 Storage.prototype.key = function(index) {
 if (this === window.localStorage) {
-const keys = Object.keys(diskMap);
-return keys[index] !== undefined ? keys[index] : null;
+  if (profileView) return profileView.key(index);
+  const keys = Object.keys(diskMap);
+  return keys[index] !== undefined ? keys[index] : null;
 }
 return origKey.call(this, index);
 };
@@ -162,7 +246,9 @@ try {
 Object.defineProperty(Storage.prototype, 'length', {
 configurable: true,
 get: function() {
-if (this === window.localStorage) return Object.keys(diskMap).length;
+if (this === window.localStorage) {
+  return profileView ? profileView.length : Object.keys(diskMap).length;
+}
 return 0;
 }
 });
@@ -4363,8 +4449,11 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       localStorage.setItem('eclipse_ui_lang', lang);
     }
     if (window.electronAPI && window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
-      if (window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] !== lang || (_lastSavedI18nLang !== lang && prevLang !== lang)) {
-        window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] = lang;
+      const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
+        ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
+        : 'eclipse_ui_lang';
+      if (window.__RIFF_STORAGE_MAP__[rawLangKey] !== lang || (_lastSavedI18nLang !== lang && prevLang !== lang)) {
+        window.__RIFF_STORAGE_MAP__[rawLangKey] = lang;
         try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
       }
       _lastSavedI18nLang = lang;
@@ -11013,8 +11102,10 @@ function bindCoverHoldZoom(wrapEl) {
           uiLangDropdown.classList.remove('open');
           
           if (window.electronAPI && window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
-            window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] = targetCode;
-            window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] = targetCode;
+            const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
+              ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
+              : 'eclipse_ui_lang';
+            window.__RIFF_STORAGE_MAP__[rawLangKey] = targetCode;
             try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
           }
           
@@ -11155,8 +11246,10 @@ function bindCoverHoldZoom(wrapEl) {
     btnConfirmLangRestart.addEventListener('click', () => {
       const cur = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
       if (window.electronAPI && window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
-        window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] = cur;
-        window.__RIFF_STORAGE_MAP__['eclipse_ui_lang'] = cur;
+        const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
+          ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
+          : 'eclipse_ui_lang';
+        window.__RIFF_STORAGE_MAP__[rawLangKey] = cur;
         try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
       }
       if (window.electronAPI && window.electronAPI.restartApp) {
@@ -17592,7 +17685,10 @@ function bindCoverHoldZoom(wrapEl) {
         }
       };
 
-      const res = await window.electronAPI.libraryDb.loadAll('default');
+      const activeProfile = (window.EclipseProfiles && typeof window.EclipseProfiles.getActiveId === 'function')
+        ? window.EclipseProfiles.getActiveId()
+        : 'default';
+      const res = await window.electronAPI.libraryDb.loadAll('default', activeProfile);
       if (!res || !res.success || !res.data) {
         console.error('[initSqliteLibraryStore] Failed to load SQLite library:', res && res.error ? res.error : 'Unknown DB read error');
         return;
@@ -17621,7 +17717,7 @@ function bindCoverHoldZoom(wrapEl) {
             favorites: localFavorites,
             history: localHistory
           };
-          const migRes = await window.electronAPI.libraryDb.migrateLegacy(migrationPayload, 'default');
+          const migRes = await window.electronAPI.libraryDb.migrateLegacy(migrationPayload, 'default', activeProfile);
           if (migRes && migRes.success) {
             // Backup legacy keys safely
             try {
@@ -17630,7 +17726,7 @@ function bindCoverHoldZoom(wrapEl) {
               if (localFavorites.length > 0) localStorage.setItem('devsize_favorites_backup_v1', JSON.stringify(localFavorites));
             } catch (_) {}
             // Re-read DB after migration to hydrate canonical state
-            const postMigRes = await window.electronAPI.libraryDb.loadAll('default');
+            const postMigRes = await window.electronAPI.libraryDb.loadAll('default', activeProfile);
             if (postMigRes && postMigRes.success && postMigRes.data) {
               hydrateFromDbData(postMigRes.data);
             } else {

@@ -2671,23 +2671,27 @@ window.confirmChain = confirmChain;
 const btnExportAccount = document.getElementById('btn-export-account');
 if (btnExportAccount) {
   btnExportAccount.addEventListener('click', async () => {
+    const core = window.EclipseProfilesCore || null;
     const dump = {};
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k) dump[k] = localStorage.getItem(k);
+        if (!k) continue;
+        if (core && (core.isSecretKey(k) || core.isDeviceKey(k))) continue;
+        dump[k] = localStorage.getItem(k);
       }
     } catch (_) {}
     const payload = {
       app: 'Eclipse',
       version: '1.0',
+      legacyFormatNote: 'Compatibility format using a fixed key; credentials and secrets are excluded.',
       exportedAt: Date.now(),
       localStorage: dump
     };
     if (window.electronAPI && window.electronAPI.accountExport) {
       const res = await window.electronAPI.accountExport(payload);
       if (res && res.success) {
-        showToast('Account exported successfully', 'success');
+        showToast('Legacy .rfacc exported (secrets excluded; use Profile Backup v1 for portable backups)', 'success');
       } else if (res && !res.canceled) {
         showToast(res.error || 'Account export failed', 'error');
       }
@@ -2699,8 +2703,8 @@ const btnImportAccount = document.getElementById('btn-import-account');
 if (btnImportAccount) {
   btnImportAccount.onclick = async () => {
     const confirmed = await confirmChain({
-      title: 'Import Eclipse account',
-      message: 'Importing an account will replace your existing playlists, favorites, custom styles, and settings. Eclipse will restart immediately.',
+      title: 'Import legacy .rfacc into active profile',
+      message: 'This legacy format uses a fixed key for compatibility only (no secrecy). Secrets, sync keys, and device settings are stripped. Active profile library and settings will be replaced before restarting.',
       confirmLabel: 'Import & Restart',
       seconds: 3
     });
@@ -2714,8 +2718,13 @@ if (btnImportAccount) {
       return;
     }
     const data = res.data;
-    const store = data.localStorage || data;
-    if (typeof store === 'object' && store !== null) {
+    const rawStore = data.localStorage || data;
+    if (typeof rawStore === 'object' && rawStore !== null) {
+      const core = window.EclipseProfilesCore || null;
+      const filteredResult = (core && typeof core.filterLegacyImportKeys === 'function')
+        ? core.filterLegacyImportKeys(rawStore)
+        : { filtered: rawStore, strippedKeys: [] };
+      const store = filteredResult.filtered;
       try { localStorage.clear(); } catch (_) {}
       for (const [key, val] of Object.entries(store)) {
         if (val !== undefined && val !== null) {
@@ -2727,8 +2736,12 @@ if (btnImportAccount) {
       if (window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
         try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
       }
+      if (filteredResult.strippedKeys && filteredResult.strippedKeys.length > 0) {
+        showToast(`Legacy import complete (${filteredResult.strippedKeys.length} secret/device keys skipped). Restarting...`, 'success');
+      } else {
+        showToast('Account imported! Restarting...', 'success');
+      }
     }
-    showToast('Account imported! Restarting...', 'success');
     setTimeout(() => {
       if (window.electronAPI && window.electronAPI.restartApp) {
         window.electronAPI.restartApp();

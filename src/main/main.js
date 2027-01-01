@@ -11,6 +11,9 @@ const zlib = require('zlib');
 const { executeGoogleLogout, refreshAccessToken, revokeToken } = require('./google-oauth');
 const { fetchChannelIdentity, fetchYouTubeLibrary, YTM_OAUTH_CAPABILITIES, YTM_OAUTH_LIMITATIONS } = require('./youtube-data');
 const { LibraryDatabase } = require('./db/library-database');
+const { DEFAULT_ID, validId, assertValidId, getProfileVaultPaths, removeProfileVaultDirs, resolveActiveProfileIdFromStorage } = require('./profile-paths');
+const { ACTIVE_KEY: PROFILE_ACTIVE_KEY, BACKUP_MAX_BYTES, list: listProfiles, validateProfileBackup } = require('../shared/profiles-core');
+// Legacy .rfacc uses a fixed key solely for backward-compatible file parsing; it provides no secrecy for credentials.
 const RFACC_KEY = crypto.createHash('sha256').update('riff-account-key-v1').digest();
 
 function encryptAccount(dataObj) {
@@ -181,7 +184,7 @@ function runGUI() {
   if (process.platform === 'win32') {
     app.setAppUserModelId('io.github.eclipse.app');
   }
-  const { startServer, PORT, getServerToken } = require('../server/server');
+  const { startServer, PORT, getServerToken, setActiveProfile: setServerActiveProfile } = require('../server/server');
   const discordRPC = require('./discord');
   const { createDeepLinkRouter, registerProtocol } = require('./deep-link');
 
@@ -229,29 +232,38 @@ function runGUI() {
 
   const PRIMARY_STORAGE_FILE = path.join(__dirname, '../storage.json');
   const FALLBACK_STORAGE_FILE = path.join(app.getPath('userData'), 'storage.json');
-  const AUTOSAVE_PROFILE_FILE = path.join(
-    process.platform === 'win32'
-      ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Eclipse')
-      : process.platform === 'darwin'
-      ? path.join(os.homedir(), 'Library', 'Application Support', 'Eclipse')
-      : path.join(os.homedir(), '.config', 'eclipse'),
-    'profile-autosave.json'
+  const hasExplicitDataDir = Boolean(
+    (process.env.ECLIPSE_DATA_DIR && String(process.env.ECLIPSE_DATA_DIR).trim()) ||
+    (app.commandLine && typeof app.commandLine.hasSwitch === 'function' && app.commandLine.hasSwitch('user-data-dir')) ||
+    process.argv.some((arg) => typeof arg === 'string' && (arg === '--user-data-dir' || arg.startsWith('--user-data-dir=')))
   );
+  const AUTOSAVE_PROFILE_FILE = hasExplicitDataDir
+    ? path.join(app.getPath('userData'), 'profile-autosave.json')
+    : path.join(
+        process.platform === 'win32'
+          ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Eclipse')
+          : process.platform === 'darwin'
+          ? path.join(os.homedir(), 'Library', 'Application Support', 'Eclipse')
+          : path.join(os.homedir(), '.config', 'eclipse'),
+        'profile-autosave.json'
+      );
 
   function getActiveStorageFile() {
     return FALLBACK_STORAGE_FILE;
   }
 
   function readStorageDiskSync() {
-    const candidates = [
-      FALLBACK_STORAGE_FILE,
-      AUTOSAVE_PROFILE_FILE,
-      path.join(app.getPath('appData'), 'riff', 'storage.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Eclipse', 'storage.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Riff', 'profile-autosave.json'),
-      path.join(process.env.LOCALAPPDATA || '', 'Riff', 'storage.json'),
-      PRIMARY_STORAGE_FILE
-    ];
+    const candidates = hasExplicitDataDir
+      ? [FALLBACK_STORAGE_FILE, AUTOSAVE_PROFILE_FILE]
+      : [
+          FALLBACK_STORAGE_FILE,
+          AUTOSAVE_PROFILE_FILE,
+          path.join(app.getPath('appData'), 'riff', 'storage.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Eclipse', 'storage.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Riff', 'profile-autosave.json'),
+          path.join(process.env.LOCALAPPDATA || '', 'Riff', 'storage.json'),
+          PRIMARY_STORAGE_FILE
+        ];
 
     for (const file of candidates) {
       try {
@@ -273,8 +285,9 @@ function runGUI() {
   }
 
   function writeStorageDiskSync(data) {
-    if (!data || typeof data !== 'object') return;
+    if (!data || typeof data !== 'object') return false;
     const targets = [FALLBACK_STORAGE_FILE, AUTOSAVE_PROFILE_FILE];
+    let wroteAny = false;
     for (const file of targets) {
       try {
         const dir = path.dirname(file);
@@ -282,26 +295,58 @@ function runGUI() {
         const tmpFile = file + '.tmp';
         fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf8');
         fs.renameSync(tmpFile, file);
+        wroteAny = true;
       } catch (_) {
         try {
           fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+          wroteAny = true;
         } catch (_) {}
       }
     }
+    return wroteAny;
   }
 
   let storageFlushTimer = null;
-  let latestStorageSnapshot = null;
+  let latestStorageSnapshot = readStorageDiskSync();
+  let activeProfileId = resolveActiveProfileIdFromStorage(latestStorageSnapshot);
+  let profileSwitchGeneration = 0;
+
+  function resolveAuthorizedProfileId(candidate) {
+    if (candidate === undefined || candidate === null || candidate === '') {
+      return activeProfileId;
+    }
+    return assertValidId(String(candidate));
+  }
+
+  function stampAuthoritativeProfile(data) {
+    if (!data || typeof data !== 'object') return data;
+    if (data[PROFILE_ACTIVE_KEY] === activeProfileId) return data;
+    return Object.assign({}, data, { [PROFILE_ACTIVE_KEY]: activeProfileId });
+  }
+
+  ipcMain.on('profiles-get-active-sync', (event) => {
+    event.returnValue = activeProfileId;
+  });
+
+  ipcMain.handle('profiles:get-active', () => ({
+    success: true,
+    profileId: activeProfileId,
+    generation: profileSwitchGeneration
+  }));
 
   ipcMain.on('storage-get-all-sync', (event) => {
-    event.returnValue = latestStorageSnapshot || readStorageDiskSync();
+    if (!latestStorageSnapshot) {
+      latestStorageSnapshot = readStorageDiskSync();
+      activeProfileId = resolveActiveProfileIdFromStorage(latestStorageSnapshot);
+    }
+    event.returnValue = stampAuthoritativeProfile(latestStorageSnapshot);
   });
 
   let storageDirty = false;
 
   ipcMain.on('storage-save-batch', (event, data) => {
     if (!data || typeof data !== 'object') return;
-    latestStorageSnapshot = data;
+    latestStorageSnapshot = stampAuthoritativeProfile(data);
     storageDirty = true;
     if (storageFlushTimer) clearTimeout(storageFlushTimer);
     storageFlushTimer = setTimeout(() => {
@@ -313,15 +358,16 @@ function runGUI() {
 
   ipcMain.on('storage-save-sync', (event, data) => {
     if (storageFlushTimer) { clearTimeout(storageFlushTimer); storageFlushTimer = null; }
+    let ok = true;
     if (data && typeof data === 'object') {
-      latestStorageSnapshot = data;
+      latestStorageSnapshot = stampAuthoritativeProfile(data);
       storageDirty = false;
-      writeStorageDiskSync(latestStorageSnapshot);
+      ok = writeStorageDiskSync(latestStorageSnapshot);
     } else if (storageDirty && latestStorageSnapshot) {
       storageDirty = false;
-      writeStorageDiskSync(latestStorageSnapshot);
+      ok = writeStorageDiskSync(latestStorageSnapshot);
     }
-    event.returnValue = true;
+    event.returnValue = ok;
   });
 
   const { createShutdownCoordinator } = require('./teardown');
@@ -373,133 +419,148 @@ function runGUI() {
     return libraryDb;
   }
 
-  ipcMain.handle('library-db:load-all', async (event, accountId = 'default') => {
+  ipcMain.handle('library-db:load-all', async (event, accountId = 'default', profileId) => {
     try {
-      return { success: true, data: getLibraryDb().loadAllLibrary(accountId) };
+      const pid = resolveAuthorizedProfileId(profileId);
+      return { success: true, data: getLibraryDb().loadAllLibrary(accountId, pid) };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:save-albums', async (event, { albums, accountId = 'default' } = {}) => {
+  ipcMain.handle('library-db:save-albums', async (event, { albums, accountId = 'default', profileId } = {}) => {
     try {
-      getLibraryDb().replaceSavedAlbums(accountId, albums);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().replaceSavedAlbums(accountId, albums, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:replace-albums', async (event, { albums, accountId = 'default' } = {}) => {
+  ipcMain.handle('library-db:replace-albums', async (event, { albums, accountId = 'default', profileId } = {}) => {
     try {
-      getLibraryDb().replaceSavedAlbums(accountId, albums);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().replaceSavedAlbums(accountId, albums, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:replace-all-albums', async (event, { albums } = {}) => {
+  ipcMain.handle('library-db:replace-all-albums', async (event, { albums, profileId } = {}) => {
     try {
-      getLibraryDb().replaceAllSavedAlbums(albums);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().replaceAllSavedAlbums(albums, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:delete-album', async (event, { id, accountId = 'default', entityType = 'Album' } = {}) => {
+  ipcMain.handle('library-db:delete-album', async (event, { id, accountId = 'default', entityType = 'Album', profileId } = {}) => {
     try {
-      getLibraryDb().deleteAlbum(id, accountId, entityType);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().deleteAlbum(id, accountId, entityType, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:save-playlists', async (event, { playlists, accountId = 'default' } = {}) => {
+  ipcMain.handle('library-db:save-playlists', async (event, { playlists, accountId = 'default', profileId } = {}) => {
     try {
-      getLibraryDb().replacePlaylists(accountId, playlists);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().replacePlaylists(accountId, playlists, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:replace-playlists', async (event, { playlists, accountId = 'default' } = {}) => {
+  ipcMain.handle('library-db:replace-playlists', async (event, { playlists, accountId = 'default', profileId } = {}) => {
     try {
-      getLibraryDb().replacePlaylists(accountId, playlists);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().replacePlaylists(accountId, playlists, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:replace-all-playlists', async (event, { playlists } = {}) => {
+  ipcMain.handle('library-db:replace-all-playlists', async (event, { playlists, profileId } = {}) => {
     try {
-      getLibraryDb().replaceAllPlaylists(playlists);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().replaceAllPlaylists(playlists, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:delete-playlist', async (event, { id } = {}) => {
+  ipcMain.handle('library-db:delete-playlist', async (event, { id, profileId } = {}) => {
     try {
-      getLibraryDb().deletePlaylist(id);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().deletePlaylist(id, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:save-favorites', async (event, { tracks, accountId = 'default' } = {}) => {
+  ipcMain.handle('library-db:save-favorites', async (event, { tracks, accountId = 'default', profileId } = {}) => {
     try {
-      getLibraryDb().setFavorites(tracks, accountId);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().setFavorites(tracks, accountId, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:add-favorite', async (event, { track, accountId = 'default' } = {}) => {
+  ipcMain.handle('library-db:add-favorite', async (event, { track, accountId = 'default', profileId } = {}) => {
     try {
-      getLibraryDb().addFavorite(track, accountId);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().addFavorite(track, accountId, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:remove-favorite', async (event, { trackId, accountId = 'default' } = {}) => {
+  ipcMain.handle('library-db:remove-favorite', async (event, { trackId, accountId = 'default', profileId } = {}) => {
     try {
-      getLibraryDb().removeFavorite(trackId, accountId);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().removeFavorite(trackId, accountId, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:record-history', async (event, { track, source = null } = {}) => {
+  ipcMain.handle('library-db:record-history', async (event, { track, source = null, profileId } = {}) => {
     try {
-      getLibraryDb().recordHistory(track, source);
+      const pid = resolveAuthorizedProfileId(profileId);
+      getLibraryDb().recordHistory(track, source, pid);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:get-history', async (event, { limit = 100 } = {}) => {
+  ipcMain.handle('library-db:get-history', async (event, { limit = 100, profileId } = {}) => {
     try {
-      return { success: true, data: getLibraryDb().getHistory(limit) };
+      const pid = resolveAuthorizedProfileId(profileId);
+      return { success: true, data: getLibraryDb().getHistory(limit, pid) };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('library-db:migrate-legacy', async (event, { payload, accountId = 'default' } = {}) => {
+  ipcMain.handle('library-db:migrate-legacy', async (event, { payload, accountId = 'default', profileId } = {}) => {
     try {
-      const res = getLibraryDb().migrateFromLegacy(payload, accountId);
+      const pid = resolveAuthorizedProfileId(profileId);
+      const res = getLibraryDb().migrateFromLegacy(payload, accountId, pid);
       return res;
     } catch (err) {
       return { success: false, error: err.message };
@@ -587,7 +648,7 @@ function runGUI() {
   }
 
   async function createWindow() {
-    serverPort = await startServer(PORT, { userDataDir: app.getPath('userData') });
+    serverPort = await startServer(PORT, { userDataDir: app.getPath('userData'), profileId: activeProfileId });
     const firstRun = !tutorialDone();
     const initialBounds = getResponsiveWindowBounds();
     const savedState = readWindowState();
@@ -1129,7 +1190,8 @@ ipcMain.on('window-minimize', () => {
             ? { proxyRules, proxyBypassRules: '<local>,127.0.0.1,localhost' }
             : { mode: 'direct' };
           await session.defaultSession.setProxy(config);
-          const googleSess = session.fromPartition('persist:eclipse-google');
+          const googlePart = getProfileVaultPaths({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, activeProfileId).storagePartition;
+          const googleSess = session.fromPartition(googlePart);
           if (googleSess) await googleSess.setProxy(config);
           return { success: true };
         } catch (e) {
@@ -1804,7 +1866,8 @@ ipcMain.on('window-minimize', () => {
       let providerAuthService = null;
       let activeYtmOAuth = null;
       let latestYtmOAuthMeta = null;
-      const TV_OAUTH_FILE = path.join(DATA_DIR, 'ytm-tv-oauth.enc');
+      let activeProfilePaths = getProfileVaultPaths({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, activeProfileId);
+      let TV_OAUTH_FILE = activeProfilePaths.ytmTvOAuthEnc;
       let tvSessionManager = new YtmTvSessionManager({
         filePath: TV_OAUTH_FILE,
         safeStorage
@@ -1980,8 +2043,8 @@ ipcMain.on('window-minimize', () => {
         });
       });
 
-      const YT_LOGOUT_FLAG = path.join(DATA_DIR, '.yt-logged-out');
-      const GOOGLE_OAUTH_FILE = path.join(DATA_DIR, 'google-oauth.enc');
+      let YT_LOGOUT_FLAG = activeProfilePaths.ytLogoutFlag;
+      let GOOGLE_OAUTH_FILE = activeProfilePaths.googleOAuthEnc;
 
       function getTvOAuthVaultState() {
         return readTvOAuthVault({ filePath: TV_OAUTH_FILE, safeStorage });
@@ -2330,17 +2393,22 @@ ipcMain.on('window-minimize', () => {
           readOAuthData: readGoogleOAuthData,
           cleanLocalSession: async () => {
             abortActiveTvLibraryImports();
-            fs.mkdirSync(DATA_DIR, { recursive: true });
+            fs.mkdirSync(path.dirname(YT_LOGOUT_FLAG), { recursive: true });
             fs.writeFileSync(YT_LOGOUT_FLAG, '1', 'utf8');
             if (!tvSessionManager) {
               removeTvOAuthVault(TV_OAUTH_FILE);
             }
             removeGoogleOAuthVault(GOOGLE_OAUTH_FILE);
             latestYtmOAuthMeta = null;
-            const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt');
-            if (fs.existsSync(legacyJar)) fs.unlinkSync(legacyJar);
+            if (typeof activeProfileId === 'undefined' || activeProfileId === DEFAULT_ID) {
+              const legacyJar = path.join(DATA_DIR, 'yt-cookies.txt');
+              if (fs.existsSync(legacyJar)) fs.unlinkSync(legacyJar);
+            }
             mainTempCookieMgr.sweepStaleCookieJars();
-            const s = session.fromPartition('persist:eclipse-google');
+            const partName = (typeof activeProfilePaths !== 'undefined' && activeProfilePaths && activeProfilePaths.storagePartition)
+              ? activeProfilePaths.storagePartition
+              : 'persist:eclipse-google';
+            const s = session.fromPartition(partName);
             await s.clearStorageData();
           },
           revokeOAuthToken: async (token) => {
@@ -2356,41 +2424,50 @@ ipcMain.on('window-minimize', () => {
         return { success: true, ...(result && typeof result === 'object' ? result : {}) };
       }
 
-      const externalVaultPath = path.join(app.getPath('userData'), 'external-session.vault.json');
-      const externalQueryCachePath = path.join(app.getPath('userData'), 'external-web-queries.json');
-      externalSessionService = new ExternalSessionService({
-        vaultPath: externalVaultPath,
-        queryCachePath: externalQueryCachePath,
-        safeStorage,
-        onStateChange: (status) => {
-          const safe = sanitizeExternalSessionStatus(status);
-          const slot = providerAuthService && providerAuthService.getStatus('spotify');
-          const inActivePopup = Boolean(slot && ACTIVE_POPUP_STATES.has(slot.state));
-          if (inActivePopup) return;
-          if (safe.connected || safe.state === 'CONNECTED') {
-            // Never bypass ProviderAuthService's operationId fence on out-of-band CONNECTED.
-            if (!slot || slot.state === 'CANCELLED' || !safe.operationId || slot.operationId !== safe.operationId) {
-              return;
-            }
-          }
-          emitIntegrationState({
-            provider: 'spotify',
-            ...safe,
-            account: safe.activeAccountId
-              ? {
-                  id: safe.activeAccountId,
-                  displayName: safe.displayName || safe.activeAccountId,
-                  avatarUrl: safe.avatarUrl || null,
-                  expired: safe.state === 'EXPIRED'
-                }
-              : null
-          });
-        }
-      });
+      let externalVaultPath = activeProfilePaths.externalVaultJson;
+      let externalQueryCachePath = activeProfilePaths.externalQueryCacheJson;
 
-      soundCloudSessionService = new SoundCloudSessionService({
-        vault: externalSessionService.getVault()
-      });
+      function createProfileExternalServices(paths) {
+        const ext = new ExternalSessionService({
+          vaultPath: paths.externalVaultJson,
+          queryCachePath: paths.externalQueryCacheJson,
+          safeStorage,
+          onStateChange: (status) => {
+            const safe = sanitizeExternalSessionStatus(status);
+            const slot = providerAuthService && providerAuthService.getStatus('spotify');
+            const inActivePopup = Boolean(slot && ACTIVE_POPUP_STATES.has(slot.state));
+            if (inActivePopup) return;
+            if (safe.connected || safe.state === 'CONNECTED') {
+              // Never bypass ProviderAuthService's operationId fence on out-of-band CONNECTED.
+              if (!slot || slot.state === 'CANCELLED' || !safe.operationId || slot.operationId !== safe.operationId) {
+                return;
+              }
+            }
+            emitIntegrationState({
+              provider: 'spotify',
+              ...safe,
+              account: safe.activeAccountId
+                ? {
+                    id: safe.activeAccountId,
+                    displayName: safe.displayName || safe.activeAccountId,
+                    avatarUrl: safe.avatarUrl || null,
+                    expired: safe.state === 'EXPIRED'
+                  }
+                : null
+            });
+          }
+        });
+        const sc = new SoundCloudSessionService({
+          vault: ext.getVault()
+        });
+        return { ext, sc };
+      }
+
+      {
+        const initialExt = createProfileExternalServices(activeProfilePaths);
+        externalSessionService = initialExt.ext;
+        soundCloudSessionService = initialExt.sc;
+      }
 
       const youtubeAdapter = {
         verifyAndPersist: async (creds, ctx) => {
@@ -2684,7 +2761,8 @@ ipcMain.on('window-minimize', () => {
         }
       };
 
-      providerAuthService = new ProviderAuthService({
+      function createProfileProviderAuthService() {
+        return new ProviderAuthService({
         parentWindow: mainWindow,
         openPopup: (provider, popupOpts) => {
           const opts = popupOpts && typeof popupOpts === 'object' ? popupOpts : {};
@@ -2767,6 +2845,186 @@ ipcMain.on('window-minimize', () => {
         soundcloudAdapter,
         onStateChange: (status) => {
           emitIntegrationState(status);
+        }
+        });
+      }
+
+      providerAuthService = createProfileProviderAuthService();
+
+      function rebindProfileServices(nextProfileId) {
+        abortActiveTvLibraryImports();
+        try {
+          if (tvSessionManager && typeof tvSessionManager.dispose === 'function') tvSessionManager.dispose();
+        } catch (_) {}
+        try {
+          if (activeYtmOAuth && typeof activeYtmOAuth.dispose === 'function') activeYtmOAuth.dispose();
+          activeYtmOAuth = null;
+        } catch (_) {}
+        try {
+          if (providerAuthService && typeof providerAuthService.dispose === 'function') providerAuthService.dispose();
+        } catch (_) {}
+        try {
+          if (soundCloudSessionService && typeof soundCloudSessionService.dispose === 'function') soundCloudSessionService.dispose();
+        } catch (_) {}
+        latestYtmOAuthMeta = null;
+
+        activeProfilePaths = getProfileVaultPaths({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, nextProfileId);
+        TV_OAUTH_FILE = activeProfilePaths.ytmTvOAuthEnc;
+        YT_LOGOUT_FLAG = activeProfilePaths.ytLogoutFlag;
+        GOOGLE_OAUTH_FILE = activeProfilePaths.googleOAuthEnc;
+        externalVaultPath = activeProfilePaths.externalVaultJson;
+        externalQueryCachePath = activeProfilePaths.externalQueryCacheJson;
+
+        tvSessionManager = new YtmTvSessionManager({
+          filePath: TV_OAUTH_FILE,
+          safeStorage
+        });
+        const rebuiltExt = createProfileExternalServices(activeProfilePaths);
+        externalSessionService = rebuiltExt.ext;
+        soundCloudSessionService = rebuiltExt.sc;
+        providerAuthService = createProfileProviderAuthService();
+      }
+
+      ipcMain.handle('profiles:set-active', async (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const nextProfileId = assertValidId(payload && typeof payload.profileId === 'string' ? payload.profileId.trim() : '');
+          const baseSnapshot = (payload && payload.snapshot && typeof payload.snapshot === 'object' && !Array.isArray(payload.snapshot))
+            ? payload.snapshot
+            : (latestStorageSnapshot && typeof latestStorageSnapshot === 'object' ? latestStorageSnapshot : (readStorageDiskSync() || {}));
+
+          const registered = listProfiles(baseSnapshot);
+          if (!registered.some((p) => p.id === nextProfileId)) {
+            return { success: false, code: 'PROFILE_NOT_FOUND', error: 'Profile not found' };
+          }
+
+          const gen = ++profileSwitchGeneration;
+          const candidateSnapshot = Object.assign({}, baseSnapshot, { [PROFILE_ACTIVE_KEY]: nextProfileId });
+
+          // Persist candidate snapshot BEFORE mutating authoritative in-memory state.
+          const persisted = writeStorageDiskSync(candidateSnapshot);
+          if (!persisted) {
+            return { success: false, code: 'STORAGE_WRITE_FAILED', error: 'Failed to persist profile switch' };
+          }
+
+          if (storageFlushTimer) {
+            clearTimeout(storageFlushTimer);
+            storageFlushTimer = null;
+          }
+          latestStorageSnapshot = candidateSnapshot;
+          activeProfileId = nextProfileId;
+          storageDirty = false;
+
+          try { discordRPC.clearPresence?.(); } catch (_) {}
+          try { require('./lan-sync').stop?.(); } catch (_) {}
+
+          rebindProfileServices(nextProfileId);
+          await setServerActiveProfile(nextProfileId);
+          if (gen !== profileSwitchGeneration) {
+            return { success: false, code: 'SUPERSEDED', error: 'Profile switch superseded' };
+          }
+
+          if (!(payload && payload.reload === false) && mainWindow && !mainWindow.isDestroyed()) {
+            setImmediate(() => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+              }
+            });
+          }
+          return { success: true, profileId: nextProfileId, generation: gen };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'PROFILE_SWITCH_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('profiles:delete-data', async (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const targetId = assertValidId(payload && typeof payload.profileId === 'string' ? payload.profileId.trim() : '');
+          if (targetId === DEFAULT_ID) {
+            return { success: false, code: 'PROTECTED_PROFILE', error: 'Cannot delete the default profile' };
+          }
+          if (targetId === activeProfileId) {
+            return { success: false, code: 'ACTIVE_PROFILE', error: 'Cannot delete the active profile' };
+          }
+          const deletedDb = getLibraryDb().deleteProfileData(targetId);
+          const removedDirs = removeProfileVaultDirs({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, targetId);
+          try {
+            const pSess = session.fromPartition(`persist:eclipse-google-${targetId}`);
+            if (pSess) await pSess.clearStorageData();
+          } catch (_) {}
+          return { success: true, profileId: targetId, deletedDb, removedDirs };
+        } catch (err) {
+          return {
+            success: false,
+            code: (err && err.code) || 'PROFILE_DELETE_FAILED',
+            error: sanitizeIntegrationErrorMessage(err)
+          };
+        }
+      });
+
+      ipcMain.handle('profiles:export-backup', async (event, payload) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+          const rawName = payload && typeof payload.fileName === 'string' ? payload.fileName.replace(/[^a-zA-Z0-9._-]/g, '_') : 'eclipse-profile-backup.json';
+          const defaultName = rawName.endsWith('.json') ? rawName : `${rawName}.json`;
+          const serialized = typeof payload?.content === 'string' ? payload.content : JSON.stringify(payload?.backup || {}, null, 2);
+          if (Buffer.byteLength(serialized, 'utf8') > BACKUP_MAX_BYTES) {
+            return { success: false, code: 'BACKUP_TOO_LARGE', error: 'Profile backup exceeds 8 MB limit' };
+          }
+          const validated = validateProfileBackup(serialized);
+          if (!validated.ok) {
+            return { success: false, code: validated.code, error: validated.error };
+          }
+          const r = await dialog.showSaveDialog(win, {
+            title: 'Export Eclipse profile backup',
+            defaultPath: defaultName,
+            filters: [{ name: 'Eclipse Profile Backup (.json)', extensions: ['json'] }]
+          });
+          if (r.canceled || !r.filePath) return { canceled: true };
+          await fs.promises.writeFile(r.filePath, JSON.stringify(validated.backup, null, 2), 'utf8');
+          return { success: true, filePath: r.filePath };
+        } catch (err) {
+          return { success: false, error: err.message };
+        }
+      });
+
+      ipcMain.handle('profiles:import-backup', async (event) => {
+        if (!isValidMainWindowIpcSender(event)) {
+          return { success: false, error: 'UNAUTHORIZED_IPC_SENDER' };
+        }
+        try {
+          const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+          const r = await dialog.showOpenDialog(win, {
+            title: 'Import Eclipse profile backup',
+            properties: ['openFile'],
+            filters: [{ name: 'Eclipse Profile Backup (.json)', extensions: ['json'] }]
+          });
+          if (r.canceled || !r.filePaths || !r.filePaths.length) return { canceled: true };
+          const filePath = r.filePaths[0];
+          const stat = await fs.promises.stat(filePath);
+          if (stat.size > BACKUP_MAX_BYTES) {
+            return { success: false, code: 'BACKUP_TOO_LARGE', error: 'Backup file exceeds 8 MB limit' };
+          }
+          const raw = await fs.promises.readFile(filePath, 'utf8');
+          const validated = validateProfileBackup(raw);
+          if (!validated.ok) {
+            return { success: false, code: validated.code, error: validated.error };
+          }
+          return { success: true, backup: validated.backup, strippedKeys: validated.strippedKeys, filePath };
+        } catch (err) {
+          return { success: false, error: err.message };
         }
       });
 

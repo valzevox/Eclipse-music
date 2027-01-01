@@ -22,12 +22,15 @@ const { parseForLyrics, pickBest, cleanTitle: lmCleanTitle, cleanArtist: lmClean
 
 const PORT = 38472;
 const { DATA_DIR, CACHE_DIR, CUSTOM_LYRICS_DIR, LYRICS_DIR, THUMBNAILS_DIR, METADATA_PATH, LIBRARY_DIR, LIBRARY_PATH, ytDlpCommand, resolveDownloadDir, defaultDownloadDir, resolveBinary, clearBinaryCache, cookieJarHasYtLogin, findInPath } = require('../shared/platform');
+const { DEFAULT_ID, resolveContainedProfileDir } = require('../main/profile-paths');
 
 // Services for Phases 1-8
 const YtmAuthManager = require('./ytm-auth');
 const { YtmLibraryService } = require('./ytm-library-service');
-const ytmAuth = new YtmAuthManager(DATA_DIR);
-const ytmLibraryService = new YtmLibraryService(ytmAuth);
+let activeProfileId = DEFAULT_ID;
+let profileSwitchGeneration = 0;
+let ytmAuth = new YtmAuthManager(DATA_DIR);
+let ytmLibraryService = new YtmLibraryService(ytmAuth);
 const { getTempCookieManager, isCookiePayloadAuthenticated } = require('../shared/temp-cookie-manager');
 const { selectPlaybackCandidate } = require('../shared/track-identity');
 const sponsorBlockCore = require('../shared/sponsorblock-core');
@@ -3087,7 +3090,7 @@ async function checkNetConnectivity() {
   return Boolean(cfOk);
 }
 
-const YT_PROFILE_CACHE_FILE = path.join(DATA_DIR, 'yt_profile.json');
+let YT_PROFILE_CACHE_FILE = path.join(DATA_DIR, 'yt_profile.json');
 
 async function fetchYoutubeAccountProfileFromCookies() {
   try {
@@ -3132,6 +3135,7 @@ async function fetchYoutubeAccountProfileFromCookies() {
         if (name || handle || avatar) {
           const profile = { name, handle, avatar, avatarUrl: avatar };
           try {
+            fs.mkdirSync(path.dirname(YT_PROFILE_CACHE_FILE), { recursive: true });
             fs.writeFileSync(YT_PROFILE_CACHE_FILE, JSON.stringify(profile), 'utf8');
           } catch (_) {}
           return profile;
@@ -13629,13 +13633,105 @@ if (parsedUrl.pathname === '/api/ytm/intercept-cookie' && req.method === 'POST')
   res.end('Not found');
 });
 
-function startServer(port = PORT, options = {}) {
-  if (options && options.userDataDir) {
+function clearProfileScopedCaches() {
+  memorySessionCookie = '';
+  for (const col of [
+    searchCache,
+    streamUrlCache,
+    streamInfoInflight,
+    streamInitialChunkCache,
+    scStreamMetaByUrl,
+    lyricsCache,
+    artistCache,
+    vibeCache,
+    ytArtistCache,
+    scClientCache,
+    serverTrendingCacheMap,
+    serverCountryChartCache,
+    ytMixCache,
+    resolvedCache,
+    recentlyRecommendedTrackIds,
+    recentlyRecommendedKeys,
+    pendingCandidateSessions,
+    syncRooms
+  ]) {
+    try {
+      if (col && typeof col.clear === 'function') col.clear();
+    } catch (_) {}
+  }
+  try {
+    if (artworkCache && typeof artworkCache.clear === 'function') artworkCache.clear();
+  } catch (_) {}
+  try {
+    if (adaptiveRangeCache && typeof adaptiveRangeCache.clear === 'function') adaptiveRangeCache.clear();
+  } catch (_) {}
+}
+
+async function setActiveProfile(profileId = DEFAULT_ID, options = {}) {
+  const nextProfileDir = resolveContainedProfileDir(DATA_DIR, profileId);
+  const gen = ++profileSwitchGeneration;
+  try {
+    if (ytmAuth && typeof ytmAuth.stopRotationTimer === 'function') {
+      ytmAuth.stopRotationTimer();
+    }
+  } catch (_) {}
+  clearProfileScopedCaches();
+  activeProfileId = profileId;
+  ytmAuth = new YtmAuthManager(nextProfileDir);
+  ytmLibraryService = new YtmLibraryService(ytmAuth);
+  YT_PROFILE_CACHE_FILE = path.join(nextProfileDir, 'yt_profile.json');
+
+  if (options.init !== false && server && server.listening) {
+    try {
+      if (typeof ytmAuth.init === 'function') {
+        await ytmAuth.init();
+      }
+      if (gen !== profileSwitchGeneration) {
+        return { profileId: activeProfileId, superseded: true };
+      }
+      const authStatus = typeof ytmAuth.getAuthStatus === 'function' ? ytmAuth.getAuthStatus() : null;
+      if (!authStatus || authStatus.status === 'READY_CONNECTED' || authStatus.status === 'READY_SIGNED_OUT') {
+        if (typeof ytmAuth.startRotationTimer === 'function') {
+          ytmAuth.startRotationTimer();
+        }
+      }
+    } catch (_) {}
+  }
+  return { profileId: activeProfileId, profileDataDir: nextProfileDir };
+}
+
+function getActiveProfileId() {
+  return activeProfileId;
+}
+
+function applyStartupProfile(profileId) {
+  const nextProfileDir = resolveContainedProfileDir(DATA_DIR, profileId);
+  if (profileId === activeProfileId) return;
+  try {
+    if (ytmAuth && typeof ytmAuth.stopRotationTimer === 'function') {
+      ytmAuth.stopRotationTimer();
+    }
+  } catch (_) {}
+  clearProfileScopedCaches();
+  activeProfileId = profileId;
+  ytmAuth = new YtmAuthManager(nextProfileDir);
+  ytmLibraryService = new YtmLibraryService(ytmAuth);
+  YT_PROFILE_CACHE_FILE = path.join(nextProfileDir, 'yt_profile.json');
+}
+
+function applyStartupOptions(options) {
+  if (!options) return;
+  if (options.profileId) applyStartupProfile(options.profileId);
+  if (options.userDataDir) {
     try {
       require('./mv-mapping-store').configure({ userDataDir: options.userDataDir });
       require('./track-source-store').configure({ userDataDir: options.userDataDir });
     } catch (_) {}
   }
+}
+
+function startServer(port = PORT, options = {}) {
+  applyStartupOptions(options);
   if (server.listening) {
     const address = server.address();
     const listeningPort = address && typeof address === 'object' ? address.port : port;
@@ -14130,7 +14226,7 @@ async function resolveAndDownloadTrack(trackId, options = {}) {
 
 function stopServer() { ytmAuth.stopRotationTimer(); return new Promise((resolve) => { if (!server || !server.listening) return resolve(); server.close(() => resolve()); }); }
 
-module.exports = { stopServer, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, sponsorBlockCache, fetchSponsorBlockSegments, computeSponsorBlockHashPrefix, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl, findCachedFile, findCachedFileByMeta, findDownloadedFile, findDownloadedFileById, getDownloadsDir, getLibraryItemPath, downloadTrackToDisk, cacheResolvedStreamToDisk, resolveAndDownloadTrack };
+module.exports = { stopServer, setActiveProfile, getActiveProfileId, matchAndResolveTrack, handleLyrics, handleAudioProxy, startServer, PORT, getServerToken, streamUrlCache, fetchLyricsDirect, fetchLrcLib, fetchYoutubeLyrics, fetchGeniusLyrics, fetchLyricsOnDemand, fetchNetEaseWords, fetchSyncLrc, parseKaraokeToWords, fetchKugouLyrics, fetchMusixmatchLyrics, fetchNeteaseLyrics, fetchZingMp3Lyrics, fetchSoundCloudSearch, ytmusicSearch, parseYrc, cleanSearchResults, handleInterceptCookie, handleConfirmCandidate, validateBackendSapisidCredential, pendingCandidateSessions, networkScheduler, networkDiagnostics, adaptiveRangeCache, artworkCache, sponsorBlockCache, fetchSponsorBlockSegments, computeSponsorBlockHashPrefix, verifyStreamPlayable, fetchDirectYoutubeStreamServer, fetchCanvasForTrack, handlePlaylistImport, handleStreamInfo, fetchYoutubePlaylistDirect, resolveScTranscodingServer, refreshSoundCloudClientId, fetchDirectSoundCloudStreamServer, scStreamMetaByUrl, findCachedFile, findCachedFileByMeta, findDownloadedFile, findDownloadedFileById, getDownloadsDir, getLibraryItemPath, downloadTrackToDisk, cacheResolvedStreamToDisk, resolveAndDownloadTrack };
 
 if (require.main === module) {
   startServer();
