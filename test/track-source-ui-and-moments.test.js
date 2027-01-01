@@ -526,7 +526,7 @@ test('library.js context menu: shows Reset audio source only for resettable trac
 
     const autoTrack = { id: 'auto_1', title: 'Auto', artist: 'Artist', platform: 'ytmusic' };
     global.window.openTrackContextMenu({ preventDefault: () => {}, stopPropagation: () => {}, clientX: 10, clientY: 10 }, autoTrack);
-    const ctxMenu = body.children.find((c) => c.classList.contains('riff-ctx-menu'));
+    const ctxMenu = body.children.find((c) => c.classList.contains('eclipse-ctx-menu'));
     assert.ok(ctxMenu);
     assert.equal(ctxMenu.children.some((b) => b.dataset?.ctxId === 'reset-source'), false);
 
