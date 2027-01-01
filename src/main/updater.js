@@ -966,20 +966,20 @@ function initUpdater(getWindow, hooks = {}) {
         const minCheck = evaluateMinSupported(manifest, currentVer);
         if (!minCheck.supported) {
           logStage('guard', `Current version ${currentVer} is below minSupported ${minCheck.minSupported}`);
-          send('update-mandatory', { current: currentVer, minSupported: minCheck.minSupported });
+          send('update-mandatory', withReqId({ current: currentVer, minSupported: minCheck.minSupported }));
         }
 
         // 2. Blocked evaluation
         const blockCheck = evaluateBlockedVersion(manifest, currentVer, remoteVer);
         if (blockCheck.status === 'no-safe-target') {
           logStage('guard-blocked', 'Both current and target versions are blocked. Halting update attempts.');
-          send('update-no-safe-target', { current: currentVer, target: remoteVer, reason: blockCheck.reason });
+          send('update-no-safe-target', withReqId({ current: currentVer, target: remoteVer, reason: blockCheck.reason }));
           manualCheck = false;
           return;
         }
         if (blockCheck.currentBlocked) {
           logStage('guard-blocked', `Current version ${currentVer} is revoked/blocked!`);
-          send('update-current-blocked', { current: currentVer, target: remoteVer });
+          send('update-current-blocked', withReqId({ current: currentVer, target: remoteVer }));
         }
         if (blockCheck.targetBlocked) {
           logStage('guard-blocked', `Remote target version ${remoteVer} is blocked from installation.`);

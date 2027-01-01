@@ -42,6 +42,22 @@
     let activeRequestId = null;
     let checkTimeoutId = null;
     let fallbackInvalidated = false;
+    let fallbackAbortController = null;
+    let requestState = 'idle';
+
+    function abortFallback() {
+      if (fallbackAbortController) {
+        try { fallbackAbortController.abort(); } catch (_) {}
+        fallbackAbortController = null;
+      }
+    }
+
+    function invalidateFallback(nextState) {
+      fallbackInvalidated = true;
+      abortFallback();
+      if (nextState) requestState = nextState;
+      restoreButton();
+    }
 
     function restoreButton() {
       manualUpdateCheck = false;
@@ -54,10 +70,13 @@
 
     async function checkDirectFromRenderer(seq, requestId) {
       if (seq !== manualCheckSeq || fallbackInvalidated) return false;
+      requestState = 'checking-fallback';
       const wasManual = !!manualUpdateCheck;
+      const signal = fallbackAbortController ? fallbackAbortController.signal : undefined;
       try {
         if (!isOnline()) {
           if (seq !== manualCheckSeq || fallbackInvalidated) return false;
+          requestState = 'errored';
           restoreButton();
           showToast('Could not check for updates', 'error');
           return false;
@@ -65,14 +84,16 @@
         if (!fetchImpl) throw new Error('fetch unavailable');
         const res = await fetchImpl('https://api.github.com/repos/valzevox/Eclipse-music/releases/latest', {
           headers: { 'User-Agent': 'Eclipse-Player' },
+          signal,
         });
-        if (seq !== manualCheckSeq || fallbackInvalidated) return false;
+        if (seq !== manualCheckSeq || fallbackInvalidated || signal?.aborted) return false;
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
-        if (seq !== manualCheckSeq || fallbackInvalidated) return false;
+        if (seq !== manualCheckSeq || fallbackInvalidated || signal?.aborted) return false;
         const latestVersion = (json.tag_name || '').replace(/^v/i, '');
         const fallbackUrl = json.html_url || 'https://github.com/valzevox/Eclipse-music/releases/latest';
         setFallbackReleaseUrl(fallbackUrl);
+        requestState = 'resolved-fallback';
         if (isNewerVersion(latestVersion, currentAppVersion)) {
           const info = {
             version: latestVersion,
@@ -90,8 +111,9 @@
           showToast('You are using the latest version of Eclipse!', 'success');
         }
         return true;
-      } catch (_) {
-        if (seq !== manualCheckSeq || fallbackInvalidated) return false;
+      } catch (err) {
+        if (seq !== manualCheckSeq || fallbackInvalidated || signal?.aborted || err?.name === 'AbortError') return false;
+        requestState = 'errored';
         restoreButton();
         showToast('Could not check for updates', 'error');
         return false;
@@ -100,11 +122,14 @@
 
     async function startManualCheck() {
       if (manualUpdateCheck) return null;
+      abortFallback();
       manualUpdateCheck = true;
       fallbackInvalidated = false;
       const seq = ++manualCheckSeq;
       const requestId = `upd-${seq}-${Date.now()}`;
       activeRequestId = requestId;
+      fallbackAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+      requestState = 'checking-native';
       onStartChecking();
 
       if (!api || !api.checkForUpdates) {
@@ -146,8 +171,7 @@
       }
       const wasManual = hasReqId ? true : false;
       if (wasManual) {
-        fallbackInvalidated = true;
-        restoreButton();
+        invalidateFallback('resolved-native');
       }
       const mergedInfo = { ...(info || {}) };
       setLatestUpdateInfo(mergedInfo);
@@ -185,8 +209,7 @@
       }
       const wasManual = hasReqId ? true : !!manualUpdateCheck;
       if (wasManual) {
-        fallbackInvalidated = true;
-        restoreButton();
+        invalidateFallback('resolved-native');
         showToast('You are using the latest version of Eclipse!', 'success');
       }
       return wasManual;
@@ -199,9 +222,10 @@
       }
       const wasManual = hasReqId ? true : !!manualUpdateCheck;
       if (wasManual) {
-        fallbackInvalidated = true;
+        invalidateFallback('errored');
+      } else {
+        restoreButton();
       }
-      restoreButton();
       if (getIsWaitingToRestart()) {
         setIsWaitingToRestart(false);
         showToast(err?.message || 'Update installation failed', 'error');
@@ -214,6 +238,18 @@
       return false;
     }
 
+    function handleTerminalNotice(payload) {
+      const hasReqId = Boolean(payload && payload.requestId);
+      if (hasReqId && payload.requestId !== activeRequestId) {
+        return false;
+      }
+      const wasManual = hasReqId ? true : !!manualUpdateCheck;
+      if (wasManual) {
+        invalidateFallback('resolved-native');
+      }
+      return true;
+    }
+
     return {
       startManualCheck,
       restoreButton,
@@ -221,11 +257,15 @@
       handleUpdateAvailable,
       handleUpdateNotAvailable,
       handleUpdateError,
+      handleUpdateNoSafeTarget: handleTerminalNotice,
+      handleUpdateCurrentBlocked: handleTerminalNotice,
+      handleUpdateMandatory: handleTerminalNotice,
       getState: () => ({
         manualUpdateCheck,
         manualCheckSeq,
         activeRequestId,
         fallbackInvalidated,
+        requestState,
       }),
     };
   }

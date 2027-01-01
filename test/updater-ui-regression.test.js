@@ -288,3 +288,134 @@ test('Case G: restoreButton() never invalidates valid manual results', async () 
   assert.equal(opened, true);
   assert.equal(ctx.openedModals.length, 1);
 });
+
+test('Scenario A: true in-flight fallback fetch is aborted and ignored when native update-available arrives', async () => {
+  let resolveFetch;
+  let capturedSignal = null;
+  let latestInfo = null;
+  let sheetCalls = 0;
+  let toastCalls = 0;
+
+  const ctrl = createManualUpdateController({
+    api: { checkForUpdates: async () => ({ ok: true }) },
+    isOnline: () => true,
+    fetchImpl: async (_url, opts) => {
+      capturedSignal = opts?.signal || null;
+      return new Promise((resolve) => {
+        resolveFetch = resolve;
+      });
+    },
+    currentAppVersion: '1.5.4',
+    timeoutMs: 5,
+    setLatestUpdateInfo: (info) => { latestInfo = info; },
+    populateOtaUpdateSheet: () => { sheetCalls++; return true; },
+    showToast: () => { toastCalls++; },
+  });
+
+  const reqId = await ctrl.startManualCheck();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ctrl.getState().requestState, 'checking-fallback');
+  assert.ok(capturedSignal, 'fallback fetch must receive AbortSignal');
+  assert.equal(capturedSignal.aborted, false);
+
+  const nativeOk = await ctrl.handleUpdateAvailable({
+    version: '1.6.1',
+    releaseNotes: '<img src="x" /> notes',
+    publishedAt: '2026-01-01T00:00:00Z',
+    canInstall: true,
+    requestId: reqId,
+  });
+  assert.equal(nativeOk, true);
+  assert.equal(capturedSignal.aborted, true);
+  assert.equal(ctrl.getState().requestState, 'resolved-native');
+  assert.equal(latestInfo.version, '1.6.1');
+  assert.equal(sheetCalls, 1);
+
+  resolveFetch({
+    ok: true,
+    json: async () => ({ tag_name: 'v1.5.9', body: 'stale', html_url: 'https://example.com' }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(latestInfo.version, '1.6.1');
+  assert.equal(sheetCalls, 1);
+  assert.equal(toastCalls, 0);
+});
+
+test('Scenario B: requestId mismatch is rejected across terminal updater events', async () => {
+  const ctrl = createManualUpdateController({
+    api: { checkForUpdates: async () => ({ ok: true }) },
+    timeoutMs: 5000,
+  });
+
+  const reqId = await ctrl.startManualCheck();
+  assert.equal(ctrl.handleUpdateNoSafeTarget({ requestId: 'wrong-id' }), false);
+  assert.equal(ctrl.handleUpdateCurrentBlocked({ requestId: 'wrong-id' }), false);
+  assert.equal(ctrl.handleUpdateMandatory({ requestId: 'wrong-id' }), false);
+  assert.equal(ctrl.handleUpdateNotAvailable({ requestId: 'wrong-id' }), false);
+  assert.equal(ctrl.handleUpdateError({ requestId: 'wrong-id', message: 'nope' }), false);
+  assert.equal(ctrl.getState().manualUpdateCheck, true);
+
+  assert.equal(ctrl.handleUpdateNoSafeTarget({ requestId: reqId }), true);
+  assert.equal(ctrl.getState().requestState, 'resolved-native');
+  assert.equal(ctrl.getState().manualUpdateCheck, false);
+});
+
+test('Scenario C: requestState transitions cleanly through fallback resolution', async () => {
+  const ctrl = createManualUpdateController({
+    api: null,
+    isOnline: () => true,
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ tag_name: 'v1.6.1', body: 'ok', published_at: '2026-01-01T00:00:00Z' }),
+    }),
+    currentAppVersion: '1.5.4',
+  });
+
+  assert.equal(ctrl.getState().requestState, 'idle');
+  await ctrl.startManualCheck();
+  assert.equal(ctrl.getState().requestState, 'resolved-fallback');
+  assert.equal(ctrl.getState().manualUpdateCheck, false);
+});
+
+test('Scenario D: offline fallback transitions to errored and restores button', async () => {
+  const toasts = [];
+  let restored = 0;
+  const ctrl = createManualUpdateController({
+    api: null,
+    isOnline: () => false,
+    onRestoreButton: () => { restored++; },
+    showToast: (msg, type) => toasts.push({ msg, type }),
+  });
+
+  await ctrl.startManualCheck();
+  assert.equal(ctrl.getState().requestState, 'errored');
+  assert.equal(restored, 1);
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].type, 'error');
+});
+
+test('Scenario E: sequential manual checks abort prior fallback and ignore superseded requestId', async () => {
+  const signals = [];
+  const ctrl = createManualUpdateController({
+    api: { checkForUpdates: async () => ({ ok: true }) },
+    isOnline: () => true,
+    fetchImpl: async (_url, opts) => {
+      signals.push(opts?.signal);
+      return new Promise(() => {});
+    },
+    timeoutMs: 5,
+  });
+
+  const req1 = await ctrl.startManualCheck();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, false);
+
+  ctrl.restoreButton();
+  const req2 = await ctrl.startManualCheck();
+  assert.notEqual(req1, req2);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(ctrl.handleUpdateNotAvailable({ requestId: req1 }), false);
+  assert.equal(ctrl.handleUpdateNotAvailable({ requestId: req2 }), true);
+});
