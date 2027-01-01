@@ -329,18 +329,30 @@
   ]);
   const REDACT_KEY_SUFFIX_RE = /(secret|token|apikey|apisecret|password|credential|cookie|sapisid|linkcode|proof|nonce|_sk)$/i;
 
-  const URL_FIELD_NAMES = new Set(['url', 'thumbnail', 'cover', 'artwork', 'avatar', 'th', 'u', 'bgUrl', 'eclipse_bg_url']);
-  const SENSITIVE_QUERY_RE = /(?:^|[?&])(token|access_token|auth|signature|sig|lsig|cookie|sapisid|key|expires|x-eclipse-token|api_key|apikey)=/i;
+  const URL_FIELD_NAMES = new Set(['url', 'thumbnail', 'cover', 'artwork', 'avatar', 'th', 'u', 'bgUrl', 'banner', 'image', 'src', 'eclipse_bg_url', 'eclipse_track_art']);
+  const SENSITIVE_QUERY_RE = /(?:^|[?&#])(token|access_token|auth|signature|sig|lsig|cookie|sapisid|key|expires|x-eclipse-token|api_key|apikey)=/i;
+  const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 
   function stripSensitiveUrlQuery(rawUrl) {
     if (typeof rawUrl !== 'string') return '';
     const s = rawUrl.trim();
     if (!s || !isSafeUrl(s)) return '';
-    if (SENSITIVE_QUERY_RE.test(s)) {
-      const qIdx = s.indexOf('?');
-      return qIdx > 0 ? s.slice(0, qIdx) : '';
+    let out = s;
+    const hashIdx = out.indexOf('#');
+    if (hashIdx >= 0) {
+      const frag = out.slice(hashIdx + 1);
+      if (SENSITIVE_QUERY_RE.test(frag)) {
+        out = out.slice(0, hashIdx);
+      }
     }
-    return s;
+    const qIdx = out.indexOf('?');
+    if (qIdx >= 0) {
+      const queryPart = out.slice(qIdx + 1).split('#')[0];
+      if (SENSITIVE_QUERY_RE.test(queryPart)) {
+        out = out.slice(0, qIdx);
+      }
+    }
+    return out;
   }
 
   // --- Low-Level Encoding, Hashing & Crypto Primitives ---
@@ -729,15 +741,55 @@
     return SYNC_SETTINGS_ALLOWLIST_SET.has(key);
   }
 
+  function isSafeTrackArtValue(val, depth) {
+    const d = depth || 0;
+    if (d > 6) return false;
+    if (val === null || val === undefined) return true;
+    if (typeof val === 'string') return val === '' || isSafeUrl(val);
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i++) {
+        if (!isSafeTrackArtValue(val[i], d + 1)) return false;
+      }
+      return true;
+    }
+    if (isPlainObject(val)) {
+      for (const k of Object.keys(val)) {
+        if (isDangerousKey(k)) return false;
+        const v = val[k];
+        if (v === null || v === undefined) continue;
+        if (typeof v === 'string') {
+          if (v === '') continue;
+          if (d === 0 || URL_FIELD_NAMES.has(k) || URI_SCHEME_RE.test(v.trim())) {
+            if (!isSafeUrl(v)) return false;
+          }
+        } else if (typeof v === 'object') {
+          if (!isSafeTrackArtValue(v, d + 1)) return false;
+        } else if (typeof v !== 'number' && typeof v !== 'boolean') {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function isSafeSettingValue(key, val) {
+    if (key === 'eclipse_bg_url') {
+      return val === null || val === undefined || (typeof val === 'string' && isSafeUrl(val));
+    }
+    if (key === 'eclipse_track_art') {
+      return isSafeTrackArtValue(val, 0);
+    }
+    return true;
+  }
+
   function filterSyncSettings(settingsObj) {
     const out = {};
     if (!isPlainObject(settingsObj)) return out;
     for (const key of Object.keys(settingsObj)) {
       if (!isSyncableSettingKey(key)) continue;
       const val = settingsObj[key];
-      if (key === 'eclipse_bg_url' && val !== null && val !== undefined) {
-        if (typeof val !== 'string' || !isSafeUrl(val)) continue;
-      }
+      if (!isSafeSettingValue(key, val)) continue;
       if (val !== undefined) out[key] = val;
     }
     return out;
@@ -842,8 +894,9 @@
     }
 
     _prune(nowMs) {
+      // Match verifyProof's inclusive boundary (reject only strictly past expiry).
       for (const [key, expiresAt] of this._entries.entries()) {
-        if (nowMs >= expiresAt) this._entries.delete(key);
+        if (nowMs > expiresAt) this._entries.delete(key);
       }
     }
 
@@ -1125,7 +1178,7 @@
       if (!isValidMetaTuple(rm)) continue;
       const lm = hasOwn(meta, k) ? meta[k] : null;
       if (!remoteWins(lm, rm)) continue;
-      if (k === 'eclipse_bg_url' && rValues[k] !== null && (typeof rValues[k] !== 'string' || !isSafeUrl(rValues[k]))) {
+      if (!isSafeSettingValue(k, rValues[k])) {
         continue;
       }
       meta[k] = rm;
@@ -1267,6 +1320,34 @@
         if (meta.th !== undefined && meta.th !== '' && (typeof meta.th !== 'string' || !isSafeUrl(meta.th))) {
           return { ok: false, reason: 'unsafe_url' };
         }
+      }
+    }
+
+    if (raw.old !== undefined) {
+      if (!isPlainObject(raw.old)) return { ok: false, reason: 'encore_bad_old' };
+      if (raw.old.k !== undefined) {
+        if (!isPlainObject(raw.old.k)) return { ok: false, reason: 'encore_bad_old_k' };
+        for (const tKey of Object.keys(raw.old.k)) {
+          if (isDangerousKey(tKey) || tKey.length > 512) return { ok: false, reason: 'encore_bad_track_key' };
+          const pair = raw.old.k[tKey];
+          if (!Array.isArray(pair) || pair.length < 2) return { ok: false, reason: 'encore_bad_pair' };
+          if (typeof pair[0] !== 'number' || !Number.isFinite(pair[0]) || pair[0] < 0) return { ok: false, reason: 'encore_bad_pair' };
+          if (typeof pair[1] !== 'number' || !Number.isFinite(pair[1]) || pair[1] < 0) return { ok: false, reason: 'encore_bad_pair' };
+        }
+      }
+      if (raw.old.h !== undefined) {
+        if (!Array.isArray(raw.old.h) || raw.old.h.length !== 24) return { ok: false, reason: 'encore_bad_hours' };
+        for (let i = 0; i < 24; i++) {
+          if (typeof raw.old.h[i] !== 'number' || !Number.isFinite(raw.old.h[i]) || raw.old.h[i] < 0) {
+            return { ok: false, reason: 'encore_bad_hours' };
+          }
+        }
+      }
+      if (raw.old.days !== undefined && (typeof raw.old.days !== 'number' || !Number.isFinite(raw.old.days) || raw.old.days < 0)) {
+        return { ok: false, reason: 'encore_bad_old_days' };
+      }
+      if (raw.old.secs !== undefined && (typeof raw.old.secs !== 'number' || !Number.isFinite(raw.old.secs) || raw.old.secs < 0)) {
+        return { ok: false, reason: 'encore_bad_old_secs' };
       }
     }
     return { ok: true, reason: null };
@@ -1554,7 +1635,7 @@
         if (isDangerousKey(key)) return 'invalid_setting_key';
         if (isExcludedSyncKey(key)) return 'excluded_setting_key';
         if (!isSyncableSettingKey(key)) return 'disallowed_setting_key';
-        if (key === 'eclipse_bg_url' && values[key] !== null && (typeof values[key] !== 'string' || !isSafeUrl(values[key]))) {
+        if (!isSafeSettingValue(key, values[key])) {
           return 'unsafe_url';
         }
       }
@@ -1800,6 +1881,7 @@
     isValidLinkCode,
     isSafeUrl,
     isSafeTrackRef,
+    stripSensitiveUrlQuery,
     resolveCanonicalListName,
     resolveStorageKey,
     isExcludedSyncKey,

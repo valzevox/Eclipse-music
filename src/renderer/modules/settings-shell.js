@@ -179,6 +179,7 @@
     'setting-lyrics-wordstyle-row': ['lyrics', 'word style', 'karaoke', 'highlight'],
     'setting-lyrics-tightness-row': ['lyrics', 'gradient', 'tightness', 'karaoke'],
     'card-profiles': ['profile', 'profiles', 'user', 'workspace', 'switch', 'multi profile', 'backup', 'export', 'import', 'isolated'],
+    'card-p2p-sync': ['peer to peer', 'p2p', 'sync', 'webrtc', 'pair', 'link code', 'devices', 'signaling', 'tombstone'],
     'card-discord-rpc': ['rich presence', 'rpc', 'status', 'activity'],
     'card-lastfm': ['scrobble', 'scrobbling', 'history', 'account'],
     'card-listenbrainz': ['scrobble', 'scrobbling', 'history', 'token'],

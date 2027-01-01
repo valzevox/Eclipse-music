@@ -13,6 +13,38 @@ const { fetchChannelIdentity, fetchYouTubeLibrary, YTM_OAUTH_CAPABILITIES, YTM_O
 const { LibraryDatabase } = require('./db/library-database');
 const { DEFAULT_ID, validId, assertValidId, getProfileVaultPaths, removeProfileVaultDirs, resolveActiveProfileIdFromStorage } = require('./profile-paths');
 const { ACTIVE_KEY: PROFILE_ACTIVE_KEY, BACKUP_MAX_BYTES, list: listProfiles, validateProfileBackup } = require('../shared/profiles-core');
+const syncCore = require('../shared/sync-core');
+const { SyncVaultService } = require('./sync-vault');
+
+function isSafeExternalHttpsUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function extractEclipseLinkCode(argsOrUrl) {
+  const candidates = Array.isArray(argsOrUrl) ? argsOrUrl : [argsOrUrl];
+  for (const item of candidates) {
+    if (typeof item !== 'string' || !item.toLowerCase().startsWith('eclipse://')) continue;
+    try {
+      const parsed = new URL(item);
+      if (parsed.protocol !== 'eclipse:') continue;
+      if (parsed.hostname.toLowerCase() !== 'link') continue;
+      const rawCode = parsed.searchParams.get('code') || '';
+      const normalized = syncCore.normalizeLinkCode(rawCode);
+      if (syncCore.isValidLinkCode(normalized)) return normalized;
+    } catch (_) {}
+  }
+  return null;
+}
 // Legacy .rfacc uses a fixed key solely for backward-compatible file parsing; it provides no secrecy for credentials.
 const RFACC_KEY = crypto.createHash('sha256').update('riff-account-key-v1').digest();
 
@@ -188,12 +220,21 @@ function runGUI() {
   const discordRPC = require('./discord');
 
   let mainWindow = null;
+  let pendingSyncLinkCode = extractEclipseLinkCode(process.argv);
+  let syncVaultService = null;
   const allowMulti = !!readStartupConfig().multiInstance;
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock && !allowMulti) { app.quit(); return; }
   if (!gotLock && allowMulti) app.setPath('userData', `${app.getPath('userData')}-instance-${process.pid}`);
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
     if (allowMulti) return;
+    const linkCode = extractEclipseLinkCode(argv);
+    if (linkCode) {
+      pendingSyncLinkCode = linkCode;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        safeSend(mainWindow, 'sync:deep-link-code', linkCode);
+      }
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
@@ -367,6 +408,7 @@ function runGUI() {
         try { libraryDb.close(); } catch (_) {}
         libraryDb = null;
       }
+      try { if (syncVaultService && typeof syncVaultService.dispose === 'function') syncVaultService.dispose(); } catch (_) {}
       try { discordRPC.destroyRPC(); } catch (_) {}
       if (typeof cleanupStemSubsystem === 'function') {
         await cleanupStemSubsystem(2000);
@@ -689,7 +731,9 @@ function runGUI() {
     }
 
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-      shell.openExternal(url);
+      if (isSafeExternalHttpsUrl(url)) {
+        shell.openExternal(url);
+      }
       return { action: 'deny' };
     });
 
@@ -1065,8 +1109,9 @@ ipcMain.on('window-minimize', () => {
     });
 
     ipcMain.on('open-external', (e, u) => {
-      if (/^https:\/\/(?:accounts\.spotify\.com|(?:www\.)?last\.fm|github\.com)\//i.test(String(u))) {
-        shell.openExternal(String(u));
+      const target = String(u || '');
+      if (isSafeExternalHttpsUrl(target) && /^https:\/\/(?:accounts\.spotify\.com|(?:www\.)?last\.fm|github\.com)\//i.test(target)) {
+        shell.openExternal(target);
       }
     });
 
@@ -1782,8 +1827,14 @@ ipcMain.on('window-minimize', () => {
       }
       ipcMain.on('set-media-keys', (e, enabled) => { mediaKeysWanted = !!enabled; registerMediaKeys(); });
       ipcMain.on('media-keys-active', () => { if (!mediaKeysActive) { mediaKeysActive = true; registerMediaKeys(); } });
-      powerMonitor.on('resume', registerMediaKeys);
-      powerMonitor.on('unlock-screen', registerMediaKeys);
+      powerMonitor.on('resume', () => {
+        registerMediaKeys();
+        if (mainWindow && !mainWindow.isDestroyed()) safeSend(mainWindow, 'sync:power-resume');
+      });
+      powerMonitor.on('unlock-screen', () => {
+        registerMediaKeys();
+        if (mainWindow && !mainWindow.isDestroyed()) safeSend(mainWindow, 'sync:power-resume');
+      });
       let stemJobManager = null;
       let stemIpcRegistration = null;
       let stemShutdownPromise = null;
@@ -1842,6 +1893,11 @@ ipcMain.on('window-minimize', () => {
         try {
           if (soundCloudSessionService && typeof soundCloudSessionService.dispose === 'function') {
             soundCloudSessionService.dispose();
+          }
+        } catch (_) {}
+        try {
+          if (syncVaultService && typeof syncVaultService.dispose === 'function') {
+            syncVaultService.dispose();
           }
         } catch (_) {}
         try {
@@ -2809,6 +2865,9 @@ ipcMain.on('window-minimize', () => {
         try {
           if (soundCloudSessionService && typeof soundCloudSessionService.dispose === 'function') soundCloudSessionService.dispose();
         } catch (_) {}
+        try {
+          if (syncVaultService && typeof syncVaultService.dispose === 'function') syncVaultService.dispose();
+        } catch (_) {}
         latestYtmOAuthMeta = null;
 
         activeProfilePaths = getProfileVaultPaths({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, nextProfileId);
@@ -2827,6 +2886,57 @@ ipcMain.on('window-minimize', () => {
         soundCloudSessionService = rebuiltExt.sc;
         providerAuthService = createProfileProviderAuthService();
       }
+
+      syncVaultService = new SyncVaultService({
+        getProfilePaths: (pid) => getProfileVaultPaths({ userDataDir: app.getPath('userData'), dataDir: DATA_DIR }, pid),
+        getProfileId: () => activeProfileId,
+        safeStorage,
+        isAppReady: () => Boolean(app && typeof app.isReady === 'function' ? app.isReady() : true),
+        defaultDeviceName: `${os.hostname() || 'Eclipse'} (${process.platform})`
+      });
+
+      function registerSyncVaultIpc(channel, fn) {
+        ipcMain.handle(channel, async (event, payload) => {
+          if (!isValidMainWindowIpcSender(event)) {
+            return { ok: false, success: false, reason: 'unauthorized_sender', error: 'UNAUTHORIZED_IPC_SENDER' };
+          }
+          try {
+            return await fn(payload || {});
+          } catch (err) {
+            return {
+              ok: false,
+              success: false,
+              reason: (err && err.code) || 'sync_vault_error',
+              error: sanitizeIntegrationErrorMessage(err)
+            };
+          }
+        });
+      }
+
+      registerSyncVaultIpc('sync:get-summary', () => syncVaultService.getSummary());
+      registerSyncVaultIpc('sync:get-peer-auth-state', () => syncVaultService.getPeerAuthState());
+      registerSyncVaultIpc('sync:ensure-identity', () => {
+        syncVaultService.ensureIdentity();
+        return syncVaultService.getSummary();
+      });
+      registerSyncVaultIpc('sync:update-config', (p) => syncVaultService.updateConfig(p));
+      registerSyncVaultIpc('sync:create-group', (p) => syncVaultService.createGroup(p));
+      registerSyncVaultIpc('sync:leave-group', () => syncVaultService.leaveGroup());
+      registerSyncVaultIpc('sync:add-paired-device', (p) => syncVaultService.addPairedDevice(p));
+      registerSyncVaultIpc('sync:remove-paired-device', (p) => syncVaultService.removePairedDevice(p.deviceId));
+      registerSyncVaultIpc('sync:compute-proof', (p) => syncVaultService.computeProof(p));
+      registerSyncVaultIpc('sync:verify-proof', (p) => syncVaultService.verifyProof(p));
+      registerSyncVaultIpc('sync:create-pairing', () => syncVaultService.createPairingSession());
+      registerSyncVaultIpc('sync:cancel-pairing', () => syncVaultService.cancelPairingSession());
+      registerSyncVaultIpc('sync:issue-pairing-challenge', (p) => syncVaultService.issuePairingChallenge(p));
+      registerSyncVaultIpc('sync:verify-pairing-challenge', (p) => syncVaultService.verifyPairingAndAccept(p));
+      registerSyncVaultIpc('sync:prepare-join-proof', (p) => syncVaultService.prepareJoinProof(p));
+      registerSyncVaultIpc('sync:accept-pairing', (p) => syncVaultService.acceptPairing(p));
+      registerSyncVaultIpc('sync:consume-pending-link', () => {
+        const code = pendingSyncLinkCode;
+        pendingSyncLinkCode = null;
+        return { ok: true, code };
+      });
 
       ipcMain.handle('profiles:set-active', async (event, payload) => {
         if (!isValidMainWindowIpcSender(event)) {

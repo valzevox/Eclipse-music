@@ -261,5 +261,36 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onRemoteHandoff: (cb) => ipcRenderer.on('lanSync:remoteHandoff', (_e, data) => cb(data)),
     onMergeRequest: (cb) => ipcRenderer.on('lanSync:mergeRequest', (_e, data) => cb(data)),
     onStateRequest: (cb) => ipcRenderer.on('lanSync:stateRequest', (_e, data) => cb(data))
+  },
+  syncVault: {
+    getSummary: () => ipcRenderer.invoke('sync:get-summary'),
+    getPeerAuthState: () => ipcRenderer.invoke('sync:get-peer-auth-state'),
+    ensureIdentity: () => ipcRenderer.invoke('sync:ensure-identity'),
+    updateConfig: (patch) => ipcRenderer.invoke('sync:update-config', patch),
+    createGroup: (opts) => ipcRenderer.invoke('sync:create-group', opts),
+    leaveGroup: () => ipcRenderer.invoke('sync:leave-group'),
+    addPairedDevice: (device) => ipcRenderer.invoke('sync:add-paired-device', device),
+    removePairedDevice: (deviceId) => ipcRenderer.invoke('sync:remove-paired-device', { deviceId }),
+    computeProof: (params) => ipcRenderer.invoke('sync:compute-proof', params),
+    verifyProof: (params) => ipcRenderer.invoke('sync:verify-proof', params),
+    createPairingSession: () => ipcRenderer.invoke('sync:create-pairing'),
+    cancelPairingSession: () => ipcRenderer.invoke('sync:cancel-pairing'),
+    issuePairingChallenge: (params) => ipcRenderer.invoke('sync:issue-pairing-challenge', params),
+    verifyPairingAndAccept: (params) => ipcRenderer.invoke('sync:verify-pairing-challenge', params),
+    prepareJoinProof: (params) => ipcRenderer.invoke('sync:prepare-join-proof', params),
+    acceptPairing: (params) => ipcRenderer.invoke('sync:accept-pairing', params),
+    consumePendingLink: () => ipcRenderer.invoke('sync:consume-pending-link'),
+    onDeepLinkCode: (cb) => {
+      if (typeof cb !== 'function') return () => {};
+      const handler = (_e, code) => cb(code);
+      ipcRenderer.on('sync:deep-link-code', handler);
+      return () => ipcRenderer.removeListener('sync:deep-link-code', handler);
+    },
+    onPowerResume: (cb) => {
+      if (typeof cb !== 'function') return () => {};
+      const handler = () => cb();
+      ipcRenderer.on('sync:power-resume', handler);
+      return () => ipcRenderer.removeListener('sync:power-resume', handler);
+    }
   }
 });

@@ -90,6 +90,7 @@ function getProfileVaultPaths({ userDataDir, dataDir }, profileId = DEFAULT_ID) 
     externalVaultJson: path.join(pUserDataDir, 'external-session.vault.json'),
     externalQueryCacheJson: path.join(pUserDataDir, 'external-web-queries.json'),
     lastfmAuthEnc: path.join(pUserDataDir, 'lastfm-auth.enc'),
+    syncGroupEnc: path.join(pDataDir, 'sync-group.enc'),
     storagePartition: id === DEFAULT_ID ? 'persist:eclipse-google' : `persist:eclipse-google-${id}`
   };
 }

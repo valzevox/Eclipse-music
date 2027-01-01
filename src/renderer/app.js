@@ -4759,6 +4759,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (appTeardownPromise) return appTeardownPromise;
     isAppClosing = true;
     appTeardownPromise = Promise.resolve().then(() => {
+      try { window.EclipseSync?.stop?.(); } catch (_) {}
       try { stopVisualizers(); } catch (_) {}
       try { window.stemMixer?.dispose?.(); } catch (_) {}
       try { window.stemUI?.destroy?.(); } catch (_) {}

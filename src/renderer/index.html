@@ -1887,6 +1887,87 @@
               <div class="profiles-settings-list" id="profiles-settings-list"></div>
               <p class="profile-legacy-note">Portable Backup (v1) uses an allowlist and excludes secrets and sync keys. Legacy .rfacc uses a fixed key for compatibility only and strips secrets on export/import.</p>
             </div>
+
+            <div class="setting-item p2p-sync-card" id="card-p2p-sync">
+              <div class="setting-item-top p2p-sync-head">
+                <div class="p2p-sync-title-wrap">
+                  <span class="setting-name">Peer-to-Peer Sync</span>
+                  <span class="eclipse-new-badge" aria-label="New feature">NEW</span>
+                  <span class="p2p-sync-status-pill" id="p2p-sync-status">Off</span>
+                </div>
+                <div class="p2p-sync-head-actions">
+                  <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-now">Sync now</button>
+                  <button type="button" class="effect-switch-btn" id="btn-p2p-sync-toggle" aria-pressed="false" title="Enable Peer-to-Peer Sync"><span class="thumb"></span></button>
+                </div>
+              </div>
+              <p class="p2p-sync-notice">Requires both devices online together. The signaling server only relays encrypted WebRTC connection setup — there is no offline cloud relay or backup.</p>
+
+              <div class="p2p-sync-row">
+                <label class="p2p-sync-label" for="p2p-sync-server-input">Signaling server (wss://)</label>
+                <div class="p2p-sync-input-group">
+                  <input type="url" class="p2p-sync-input" id="p2p-sync-server-input" placeholder="wss://your-signaling-server.example/ws" autocomplete="off" spellcheck="false">
+                  <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-save-server">Save</button>
+                </div>
+              </div>
+
+              <div class="p2p-sync-pair-grid">
+                <div class="p2p-sync-pair-box">
+                  <div class="p2p-sync-subhead">Link another device</div>
+                  <button type="button" class="btn-pill-primary p2p-sync-btn" id="btn-p2p-sync-gen-code">Generate 8-char code</button>
+                  <div class="p2p-sync-code-box hidden" id="p2p-sync-code-box">
+                    <span class="p2p-sync-code-display" id="p2p-sync-code-display"></span>
+                    <span class="p2p-sync-code-countdown" id="p2p-sync-code-countdown"></span>
+                    <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-cancel-code">Cancel</button>
+                  </div>
+                </div>
+                <div class="p2p-sync-pair-box">
+                  <div class="p2p-sync-subhead">Join existing group</div>
+                  <div class="p2p-sync-input-group">
+                    <input type="text" class="p2p-sync-input p2p-sync-code-input" id="p2p-sync-join-input" maxlength="8" placeholder="ABCD2345" autocomplete="off" spellcheck="false">
+                    <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-join">Join</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="p2p-sync-confirm hidden" id="p2p-sync-confirm-banner" role="alert">
+                <span>Pair this profile with link code <strong id="p2p-sync-confirm-code"></strong>? Only confirm if you generated this code on your other device.</span>
+                <div class="p2p-sync-confirm-actions">
+                  <button type="button" class="btn-outline-pill p2p-sync-btn" id="btn-p2p-sync-cancel-join">Cancel</button>
+                  <button type="button" class="btn-pill-primary p2p-sync-btn" id="btn-p2p-sync-confirm-join">Confirm pairing</button>
+                </div>
+              </div>
+
+              <div class="p2p-sync-cats">
+                <div class="p2p-sync-cat-item">
+                  <span>Library</span>
+                  <button type="button" class="effect-switch-btn active" id="btn-p2p-cat-library" aria-pressed="true" title="Sync playlists, favorites, albums, and artists"><span class="thumb"></span></button>
+                </div>
+                <div class="p2p-sync-cat-item">
+                  <span>History</span>
+                  <button type="button" class="effect-switch-btn active" id="btn-p2p-cat-history" aria-pressed="true" title="Sync recent history and listening stats when available"><span class="thumb"></span></button>
+                </div>
+                <div class="p2p-sync-cat-item">
+                  <span>Settings</span>
+                  <button type="button" class="effect-switch-btn active" id="btn-p2p-cat-settings" aria-pressed="true" title="Sync appearance and playback preferences (excludes credentials and device hardware)"><span class="thumb"></span></button>
+                </div>
+                <div class="p2p-sync-cat-item">
+                  <span>Continue listening</span>
+                  <button type="button" class="effect-switch-btn active" id="btn-p2p-cat-continue" aria-pressed="true" title="Sync recent active track handoff"><span class="thumb"></span></button>
+                </div>
+              </div>
+
+              <div class="p2p-sync-devices-wrap">
+                <div class="p2p-sync-subhead">Paired devices</div>
+                <div class="p2p-sync-devices-list" id="p2p-sync-devices-list">
+                  <div class="p2p-sync-empty">No paired devices yet.</div>
+                </div>
+              </div>
+
+              <div class="p2p-sync-footer">
+                <span class="p2p-sync-vault-note">Group keys stay encrypted per profile in OS secure storage. Credentials and device settings are never synced.</span>
+                <button type="button" class="btn-outline-pill p2p-sync-btn p2p-sync-leave-btn" id="btn-p2p-sync-leave">Leave group</button>
+              </div>
+            </div>
             </div>
 
             <span class="settings-section-title">Integrations</span>
@@ -5167,7 +5248,10 @@
   </div>
 
   <script src="../shared/profiles-core.js"></script>
+  <script src="../shared/sync-core.js"></script>
   <script src="app.js"></script>
+  <script src="features/sync-transport.js"></script>
+  <script src="features/sync.js"></script>
   <script src="features/profiles.js"></script>
 
     
