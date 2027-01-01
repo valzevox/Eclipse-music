@@ -3762,6 +3762,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     }, 40000);
 
     state.currentTrack = track;
+    try { window.EclipseEncore?.startTrack?.(track, el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
     try { window.stemUI?.setCurrentTrack?.(track); } catch (_) {}
     try { window.dispatchEvent(new CustomEvent('eclipse:track', { detail: track })); } catch (_) {}
     try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
@@ -4794,6 +4795,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (appTeardownPromise) return appTeardownPromise;
     isAppClosing = true;
     appTeardownPromise = Promise.resolve().then(() => {
+      try { window.EclipseEncore?.flush?.(); } catch (_) {}
       try { stopVisualizers(); } catch (_) {}
       try { window.stemMixer?.dispose?.(); } catch (_) {}
       try { window.stemUI?.destroy?.(); } catch (_) {}
@@ -5920,6 +5922,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('play', () => {
+      try { window.EclipseEncore?.onPlayAfterEnded?.(state.currentTrack, el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
       try { onLastFmTrackStart(state.currentTrack); } catch (_) {}
       try {
         const tr = getTrackTrim(state.currentTrack);
@@ -5995,6 +5998,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('ended', () => {
+      try { window.EclipseEncore?.onEnded?.('native'); } catch (_) {}
       clearPlaybackStallTimer();
       const isAtQueueEnd = state.queueIndex + 1 >= state.queue.length;
       const sleepBlocksAutoMix = window.EclipseSleepTimer
@@ -6089,6 +6093,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('seeked', () => {
+      try { window.EclipseEncore?.onSeeked?.(el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
       try { mvController.onSeek(el.nativeAudio.currentTime); } catch (_) {}
       syncActiveStems(el.nativeAudio.currentTime);
       lastDisplayedSec = -1;
@@ -6115,6 +6120,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     lastTimeupdateSec = -1;
     el.nativeAudio.addEventListener('timeupdate', () => {
+      try { window.EclipseEncore?.onTimeUpdate?.({ currentTime: el.nativeAudio?.currentTime || 0, paused: !!el.nativeAudio?.paused, durationSec: getReliableTrackDuration(), source: 'native' }); } catch (_) {}
       try { mvController.onTimeUpdate(el.nativeAudio.currentTime || 0); } catch (_) {}
       if (!preloadedTrack10sFired && el.nativeAudio && el.nativeAudio.currentTime >= 10) {
         preloadedTrack10sFired = true;
