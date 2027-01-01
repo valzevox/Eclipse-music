@@ -1166,7 +1166,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     else if (isHttpUrl(track.thumbnail)) rpcThumb = track.thumbnail;
     else if (isHttpUrl(track.cover)) rpcThumb = track.cover;
     const shareTrackUrl = (track.url || (track.id ? ('https://www.youtube.com/watch?v=' + track.id) : ''));
-    const shareUrl = buildRiffShareUrl(track, '', shareTrackUrl, 512);
+    const shareUrl = buildEclipseShareUrl(track, '', shareTrackUrl, 512);
     const curPos = (el.nativeAudio && Number.isFinite(el.nativeAudio.currentTime)) ? el.nativeAudio.currentTime : 0;
     const nowSec = Math.floor(Date.now() / 1000);
     window.electronAPI.discordRpcUpdate({
@@ -2877,7 +2877,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return 'https://eclipse-player.vercel.app/share/';
   }
 
-  function buildRiffShareUrl(track, directStream = '', resolvedUrl = '', maxLen = 0) {
+  function buildEclipseShareUrl(track, directStream = '', resolvedUrl = '', maxLen = 0) {
     const baseUrl = getShareBaseUrl();
     if (!track) return baseUrl;
     applyTrackRenames(track);
@@ -6377,7 +6377,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     const svg = container.querySelector('.m3-search-loader');
     const path = svg ? svg.querySelector('path') : null;
     if (!svg || !path) return;
-    const S = window.RiffShapes;
+    const S = window.EclipseShapes;
     if (!S || !S.ready()) return;
 
     const STEP_MS = 1150;
@@ -7139,11 +7139,11 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
   let isShareInProgress = false;
   function showShareSpinnerToast() {
-    document.querySelectorAll('.riff-share-spinner-toast').forEach(t => t.remove());
+    document.querySelectorAll('.eclipse-share-spinner-toast').forEach(t => t.remove());
     const container = document.getElementById('toast-container');
     if (!container) return () => {};
     const toast = document.createElement('div');
-    toast.className = 'eclipse-toast info riff-share-spinner-toast';
+    toast.className = 'eclipse-toast info eclipse-share-spinner-toast';
     toast.innerHTML = '<svg class="g-spinner" style="width:20px;height:20px;" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20"/></svg>';
     container.appendChild(toast);
     return () => {
@@ -7180,7 +7180,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if ((track.url || track.id) && track.platform !== 'local') {
         directStream = await resolveFullTrackStreamForShare(track);
       }
-      const shareUrl = buildRiffShareUrl(track, directStream, '', 0);
+      const shareUrl = buildEclipseShareUrl(track, directStream, '', 0);
       await navigator.clipboard.writeText(shareUrl);
       showToast('Share link copied to clipboard!', 'success');
     } catch (e) {
@@ -10293,8 +10293,9 @@ function bindCoverHoldZoom(wrapEl) {
     });
   }
 
-  const RIFF_APP_ICONS = [
+  const ECLIPSE_APP_ICONS = [
     { id: 'icon.png', label: 'Default (Eclipse)' },
+    { id: 'icon-tet.png', label: 'Tết (Eclipse)' },
     { id: 'icon-christmas.png', label: 'Christmas (Eclipse)' },
     { id: '01-default.svg', label: 'Default' },
     { id: '02-editor.svg', label: 'Editor' },
@@ -10333,12 +10334,27 @@ function bindCoverHoldZoom(wrapEl) {
       });
     }
   }
+  function setSeasonalAppIcon(season) {
+    const homeImg = document.getElementById('nav-home-app-icon');
+    if (season === 'tet') {
+      if (homeImg) homeImg.src = resolveAppIconSrc('icon-tet.png');
+    } else {
+      const saved = localStorage.getItem('eclipse_app_icon') || 'icon.png';
+      if (homeImg) homeImg.src = resolveAppIconSrc(saved);
+    }
+    try {
+      if (window.electronAPI && typeof window.electronAPI.setSeasonalAppIcon === 'function') {
+        window.electronAPI.setSeasonalAppIcon(season || null);
+      }
+    } catch (_) {}
+  }
+  window.setSeasonalAppIcon = setSeasonalAppIcon;
   function initAppIconPicker() {
     const grid = document.getElementById('app-icon-picker-grid');
     const saved = localStorage.getItem('eclipse_app_icon') || 'icon.png';
     if (grid) {
       grid.innerHTML = '';
-      RIFF_APP_ICONS.forEach(item => {
+      ECLIPSE_APP_ICONS.forEach(item => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'app-icon-option' + (saved === item.id ? ' active' : '');
@@ -13535,7 +13551,7 @@ function bindCoverHoldZoom(wrapEl) {
     artists.forEach(a => {
       const pill = document.createElement('div');
       pill.className = 'blocked-item-pill';
-      pill.innerHTML = `<span><strong>${escapeHtml(a)}</strong> <span style="opacity:0.75;font-size:11px;">(Artist)</span></span><span class="pill-del">✕</span>`;
+      pill.innerHTML = `<span><strong>${escapeHtml(a)}</strong> <span style="opacity:0.75;font-size:11px;">(Artist)</span></span><span class="pill-del"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span>`;
       pill.title = `Click to unblock ${a}`;
       pill.addEventListener('click', () => {
         toggleBlockArtist(a);
@@ -13546,7 +13562,7 @@ function bindCoverHoldZoom(wrapEl) {
       const pill = document.createElement('div');
       pill.className = 'blocked-item-pill';
       const label = t.title ? `${t.title}${t.artist ? ' · ' + t.artist : ''}` : (t.key || 'Track');
-      pill.innerHTML = `<span>${escapeHtml(label)} <span style="opacity:0.75;font-size:11px;">(Track)</span></span><span class="pill-del">✕</span>`;
+      pill.innerHTML = `<span>${escapeHtml(label)} <span style="opacity:0.75;font-size:11px;">(Track)</span></span><span class="pill-del"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span>`;
       pill.title = `Click to unblock ${t.title || 'track'}`;
       pill.addEventListener('click', () => {
         toggleBlockTrack(t);

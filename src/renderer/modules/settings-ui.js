@@ -858,7 +858,7 @@ function loadMonaco() {
   return cssEditorLoading;
 }
 
-function defineRiffMonacoTheme(monaco) {
+function defineEclipseMonacoTheme(monaco) {
   const cs = getComputedStyle(document.documentElement);
   const hex = (name, fallback) => { const v = cs.getPropertyValue(name).trim(); return /^#[0-9a-f]{6}$/i.test(v) ? v : fallback; };
   const bg = hex('--md-sys-color-surface-container-lowest-solid', '#141218');
@@ -874,7 +874,7 @@ async function openCssEditor() {
   overlay.classList.remove('hidden');
   let monaco;
   try { monaco = await loadMonaco(); } catch (e) { overlay.classList.add('hidden'); showToast('Could not load the CSS editor', 'error'); return; }
-  defineRiffMonacoTheme(monaco);
+  defineEclipseMonacoTheme(monaco);
   if (cssEditorInstance) { cssEditorInstance.focus(); return; }
   cssEditorInstance = monaco.editor.create(document.getElementById('css-editor-host'), {
     value: localStorage.getItem('eclipse_custom_css') || '/* Your CSS goes here. Example:\n.btn-pill-primary { border-radius: 8px; }\n*/\n',

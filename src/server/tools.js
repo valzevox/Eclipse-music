@@ -162,7 +162,7 @@ async function installYtDlp() {
 async function installFfmpeg() {
   const asset = ffmpegAsset();
   if (process.platform === 'darwin' && !asset) {
-    const archive = path.join(os.tmpdir(), 'riff-ffmpeg-macos.zip');
+    const archive = path.join(os.tmpdir(), 'eclipse-ffmpeg-macos.zip');
     try {
       await downloadFile('https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip', archive);
       await run('/usr/bin/unzip', ['-o', archive, '-d', BIN_DIR]);
@@ -184,7 +184,7 @@ async function installFfmpeg() {
   const archive = path.join(os.tmpdir(), `riff-${asset.name}`);
   const got = await downloadFile(`${base}/${asset.name}`, archive);
   if (got !== want) { fs.rmSync(archive, { force: true }); throw new Error('ffmpeg checksum mismatch'); }
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'riff-ffmpeg-'));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-ffmpeg-'));
   try {
     if (IS_WIN) {
       try {
