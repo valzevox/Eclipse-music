@@ -17013,3 +17013,243 @@ body.perf .profile-switch-curtain {
     transition: none !important;
   }
 }
+
+/* --- Persistent Peer-to-Peer Sync Settings Card --- */
+.p2p-sync-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.p2p-sync-head {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.p2p-sync-title-wrap,
+.p2p-sync-head-actions,
+.p2p-sync-confirm-actions,
+.p2p-sync-input-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.p2p-sync-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline, #888) 28%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-high, #28292c) 72%, transparent);
+}
+
+.p2p-sync-notice,
+.p2p-sync-vault-note {
+  margin: 0;
+  font-size: calc(12px * var(--font-scale, 1));
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+  line-height: 1.45;
+}
+
+.p2p-sync-notice {
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-primary, #8b5cf6) 28%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-primary, #8b5cf6) 8%, var(--md-sys-color-surface-container-high, #1a1a22));
+}
+
+.p2p-sync-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p2p-sync-label,
+.p2p-sync-subhead {
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface, #e6e6e8);
+}
+
+.p2p-sync-input-group {
+  display: flex;
+  width: 100%;
+  flex-wrap: nowrap;
+}
+
+.p2p-sync-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline, #888) 32%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-lowest, #0d0e0f) 78%, transparent);
+  color: var(--md-sys-color-on-surface, #e6e6e8);
+  font-size: calc(12px * var(--font-scale, 1));
+  outline: none;
+}
+
+.p2p-sync-input:focus {
+  border-color: var(--md-sys-color-primary, #8b5cf6);
+}
+
+.p2p-sync-code-input {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.p2p-sync-btn {
+  padding: 4px 13px;
+  height: 32px;
+  font-size: calc(12px * var(--font-scale, 1));
+  flex-shrink: 0;
+}
+
+.p2p-sync-pair-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.p2p-sync-pair-box,
+.p2p-sync-devices-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline, #888) 20%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-high, #28292c) 62%, transparent);
+  backdrop-filter: blur(20px);
+}
+
+.p2p-sync-code-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.p2p-sync-code-box.hidden,
+.p2p-sync-confirm.hidden {
+  display: none;
+}
+
+.p2p-sync-code-display {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: calc(16px * var(--font-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--md-sys-color-primary, #d0bcff);
+}
+
+.p2p-sync-code-countdown,
+.p2p-sync-device-meta,
+.p2p-sync-empty {
+  font-size: calc(11.5px * var(--font-scale, 1));
+  color: var(--md-sys-color-outline, #938f99);
+}
+
+.p2p-sync-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-primary, #8b5cf6) 50%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-primary, #8b5cf6) 14%, var(--md-sys-color-surface-container-high, #1e1f22));
+  color: var(--md-sys-color-on-surface, #e6e6e8);
+  font-size: calc(12px * var(--font-scale, 1));
+}
+
+.p2p-sync-cats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.p2p-sync-cat-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline, #888) 18%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-high, #28292c) 52%, transparent);
+  color: var(--md-sys-color-on-surface, #e6e6e8);
+  font-size: calc(12px * var(--font-scale, 1));
+}
+
+.p2p-sync-devices-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p2p-sync-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline, #888) 16%, transparent);
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-lowest, #0d0e0f) 42%, transparent);
+}
+
+.p2p-sync-device-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.p2p-sync-device-name {
+  font-size: calc(12.5px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface, #e6e6e8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.p2p-sync-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.p2p-sync-leave-btn {
+  color: var(--md-sys-color-error, #f2b8b5);
+  border-color: color-mix(in srgb, var(--md-sys-color-error, #f2b8b5) 45%, transparent);
+}
+
+body:not(.perf) .p2p-sync-status-pill,
+body:not(.perf) .p2p-sync-confirm {
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+body.perf .p2p-sync-pair-box,
+body.perf .p2p-sync-devices-wrap {
+  backdrop-filter: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .p2p-sync-status-pill,
+  .p2p-sync-confirm {
+    transition: none !important;
+  }
+}

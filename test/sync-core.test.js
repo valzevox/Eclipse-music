@@ -761,3 +761,74 @@ test('redactForLog recursively scrubs all secret fields without mutating input',
   assert.equal(out.nested.items[0].label, 'visible');
   assert.equal(out.selfRef, '[Circular]');
 });
+
+test('PR #11 hardening: eclipse_track_art recursive URL check, raw.old validation, fragment strip, and nonce exact boundary', () => {
+  const f = makeFixturePair();
+  const paired = new Set([f.deviceA]);
+
+  // 1. eclipse_track_art recursive URL validation in filterSyncSettings, mergeMap, and validateMessage.
+  const badTrackArt = {
+    track1: { cover: 'javascript:alert(1)', updatedAt: 100 }
+  };
+  const badNestedArt = {
+    track1: { custom: 'data:text/html,<script>alert(1)</script>' }
+  };
+  const badDirectArt = {
+    track1: 'http://insecure.example/a.png'
+  };
+  const goodTrackArt = {
+    track1: { cover: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', fit: 'cover', updatedAt: 100 }
+  };
+
+  assert.equal(core.filterSyncSettings({ eclipse_track_art: badTrackArt }).eclipse_track_art, undefined);
+  assert.equal(core.filterSyncSettings({ eclipse_track_art: badNestedArt }).eclipse_track_art, undefined);
+  assert.equal(core.filterSyncSettings({ eclipse_track_art: badDirectArt }).eclipse_track_art, undefined);
+  assert.deepEqual(core.filterSyncSettings({ eclipse_track_art: goodTrackArt }).eclipse_track_art, goodTrackArt);
+
+  const baseDelta = {
+    v: 1,
+    type: 'delta',
+    groupId: f.group.id,
+    deviceId: f.deviceA,
+    peerId: f.peerA,
+    ts: f.nowMs,
+    settings: {
+      values: { eclipse_track_art: badTrackArt },
+      meta: { eclipse_track_art: [f.nowMs, '11112222'] }
+    }
+  };
+  assert.equal(core.validateMessage(baseDelta, { expectedGroupId: f.group.id, pairedDeviceIds: paired }).reason, 'unsafe_url');
+  assert.equal(core.validateMessage({ ...baseDelta, settings: { values: { eclipse_track_art: badNestedArt }, meta: baseDelta.settings.meta } }, { expectedGroupId: f.group.id, pairedDeviceIds: paired }).reason, 'unsafe_url');
+  assert.equal(core.validateMessage({ ...baseDelta, settings: { values: { eclipse_track_art: goodTrackArt }, meta: baseDelta.settings.meta } }, { expectedGroupId: f.group.id, pairedDeviceIds: paired }).ok, true);
+
+  const mergedArt = core.mergeMap(
+    { values: {}, meta: {} },
+    { values: { eclipse_track_art: badTrackArt }, meta: { eclipse_track_art: [f.nowMs, '11112222'] } },
+    { onlySyncable: true }
+  );
+  assert.equal(mergedArt.values.eclipse_track_art, undefined);
+
+  // 2. validateEncoreDb validates raw.old shape and rejects bad fields.
+  assert.equal(core.validateEncoreDb({ v: 1, days: {}, old: 'bad' }).reason, 'encore_bad_old');
+  assert.equal(core.validateEncoreDb({ v: 1, days: {}, old: { k: 'bad' } }).reason, 'encore_bad_old_k');
+  assert.equal(core.validateEncoreDb(JSON.parse('{"v":1,"days":{},"old":{"k":{"__proto__":[1,2]}}}')).reason, 'encore_bad_track_key');
+  assert.equal(core.validateEncoreDb({ v: 1, days: {}, old: { k: { t1: [-1, 10] } } }).reason, 'encore_bad_pair');
+  assert.equal(core.validateEncoreDb({ v: 1, days: {}, old: { h: [1, 2] } }).reason, 'encore_bad_hours');
+  assert.equal(core.validateEncoreDb({ v: 1, days: {}, old: { days: -5 } }).reason, 'encore_bad_old_days');
+  assert.equal(core.validateEncoreDb({ v: 1, days: {}, old: { secs: Number.NaN } }).reason, 'encore_bad_old_secs');
+  assert.equal(core.validateEncoreDb({ v: 1, days: {}, old: { k: { t1: [2, 120] }, h: new Array(24).fill(0), days: 3, secs: 120 } }).ok, true);
+
+  // 3. stripSensitiveUrlQuery strips sensitive fragments as well as query params.
+  assert.equal(core.stripSensitiveUrlQuery('https://example.com/track#access_token=abc123'), 'https://example.com/track');
+  assert.equal(core.stripSensitiveUrlQuery('https://example.com/track?v=1#token=secret'), 'https://example.com/track?v=1');
+  assert.equal(core.stripSensitiveUrlQuery('https://example.com/track?access_token=abc#section'), 'https://example.com/track');
+  assert.equal(core.stripSensitiveUrlQuery('https://example.com/track?v=1#safe'), 'https://example.com/track?v=1#safe');
+
+  // 4. NonceReplayCache expiry aligns inclusively with verifyProof's exact skew boundary.
+  const exactCache = new core.NonceReplayCache({ maxSize: 10, ttlMs: core.MAX_PROOF_SKEW_MS });
+  const t0 = f.nowMs;
+  assert.equal(exactCache.checkAndRecord(f.group.id, f.nonce, t0), true);
+  assert.equal(exactCache.has(f.group.id, f.nonce, t0 + core.MAX_PROOF_SKEW_MS), true);
+  assert.equal(exactCache.checkAndRecord(f.group.id, f.nonce, t0 + core.MAX_PROOF_SKEW_MS), false);
+  assert.equal(exactCache.has(f.group.id, f.nonce, t0 + core.MAX_PROOF_SKEW_MS + 1), false);
+});
