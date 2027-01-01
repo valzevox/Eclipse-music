@@ -204,6 +204,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   profilesDeleteData: (profileId) => ipcRenderer.invoke('profiles:delete-data', { profileId }),
   profilesExportBackup: (payload) => ipcRenderer.invoke('profiles:export-backup', payload),
   profilesImportBackup: () => ipcRenderer.invoke('profiles:import-backup'),
+  lastfmGetStatus: () => ipcRenderer.invoke('lastfm:get-status'),
+  lastfmSaveCredentials: (payload) => ipcRenderer.invoke('lastfm:save-credentials', payload),
+  lastfmClearSession: () => ipcRenderer.invoke('lastfm:clear-session'),
+  lastfmClearCredentials: () => ipcRenderer.invoke('lastfm:clear-credentials'),
   getI18nDictSync: (lang) => ipcRenderer.sendSync('get-i18n-dict-sync', lang),
   getI18nDict: (lang) => ipcRenderer.invoke('get-i18n-dict', lang),
   libraryDb: {

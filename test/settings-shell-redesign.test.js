@@ -662,7 +662,7 @@ test('Security: settings-shell.js defines SECRET_SELECTOR and never indexes secr
     'input[type="password"]',
     '#proxy-list-container',
     '#proxy-input-url',
-    '#input-listenbrainz-token'
+    '#listenbrainz-token-input'
   ]) {
     assert.ok(secretSelector.includes(requiredToken), `SECRET_SELECTOR must include ${requiredToken}`);
   }
@@ -718,7 +718,7 @@ test('VM: settings-shell.js folds diacritics, safely escapes HTML in <mark>, ski
   const pwInput = createFakeElement('input', { type: 'password', value: 's3cr3t-password-token' });
   const proxyBox = createFakeElement('div', { id: 'proxy-list-container' });
   const proxyUrlInput = createFakeElement('input', { id: 'proxy-input-url', type: 'text', value: 'socks5://admin:hunter2@10.0.0.1:1080' });
-  const lbToken = createFakeElement('input', { id: 'input-listenbrainz-token', type: 'text', value: 'lb-secret-999' });
+  const lbToken = createFakeElement('input', { id: 'listenbrainz-token-input', type: 'text', value: 'lb-secret-999' });
   proxyBox.appendChild(proxyUrlInput);
   proxyBox.appendChild(createFakeElement('span', { class: 'setting-hint' }, 'secret-hint-leak'));
   itemSecret.appendChild(pwInput);

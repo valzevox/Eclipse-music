@@ -99,15 +99,24 @@
     submit: async (type, track, listenedAtSec, serverPort) => {
       const token = (localStorage.getItem('eclipse_listenbrainz_token') || '').trim();
       if (!token || !window.EclipseListenBrainzCore) return false;
-      const body = window.EclipseListenBrainzCore.buildListenPayload(type, track, listenedAtSec);
-      if (!body) return false;
+      const listenPayload = window.EclipseListenBrainzCore.buildListenPayload(type, track, listenedAtSec);
+      if (!listenPayload) return false;
       try {
         const port = serverPort || window.__eclipseServerPort || '';
         const base = port ? `http://127.0.0.1:${port}` : '';
+        const headers = { 'Content-Type': 'application/json' };
+        const serverToken = (window.electronAPI && window.electronAPI.serverToken)
+          || (typeof state !== 'undefined' && state && state.serverToken)
+          || '';
+        if (serverToken) headers['X-Eclipse-Token'] = serverToken;
         const res = await fetch(`${base}/api/listenbrainz/submit`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, body }),
+          headers,
+          body: JSON.stringify({
+            token,
+            listen_type: listenPayload.listen_type,
+            payload: listenPayload.payload,
+          }),
         });
         return res.ok;
       } catch (_) {

@@ -67,6 +67,40 @@ test('GET /api/votes: valid videoId with mocked fetch returns 200 and payload', 
   }
 });
 
+test('POST /api/listenbrainz/submit: missing X-Eclipse-Token returns 403', async () => {
+  const port = await startServer(0);
+  try {
+    const res = await new Promise((resolve, reject) => {
+      const payload = JSON.stringify({
+        token: 'lb-secret-token',
+        listen_type: 'single',
+        payload: [{ listened_at: 1700000000, track_metadata: { artist_name: 'A', track_name: 'B' } }]
+      });
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        path: '/api/listenbrainz/submit',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload)
+        }
+      }, (r) => {
+        let data = '';
+        r.on('data', (chunk) => (data += chunk));
+        r.on('end', () => resolve({ statusCode: r.statusCode, body: data }));
+      });
+      req.on('error', reject);
+      req.write(payload);
+      req.end();
+    });
+    assert.strictEqual(res.statusCode, 403);
+    assert.ok(!res.body.includes('lb-secret-token'));
+  } finally {
+    await stopServer();
+  }
+});
+
 test('POST /api/listenbrainz/submit: missing token returns 400', async () => {
   const port = await startServer(0);
   try {
