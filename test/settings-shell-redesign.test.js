@@ -636,9 +636,9 @@ test('HTML & CSS: zero special-case/inline display:none on integrations, storage
 });
 
 test('JS: holiday.js queries .settings-nav-btn[data-cat="theme"] instead of broken .settings-nav-item', () => {
-  const lines = holidayJs.split(/\r?\n/);
-  const line505 = lines[504] || '';
-  assert.match(line505, /\.settings-nav-btn\[data-cat="theme"\]/, 'holiday.js line 505 must query .settings-nav-btn[data-cat="theme"]');
+  const fnMatch = holidayJs.match(/function openThemeSettings\([^)]*\)\s*\{[\s\S]*?\r?\n  \}/);
+  assert.ok(fnMatch, 'holiday.js must define openThemeSettings()');
+  assert.match(fnMatch[0], /\.settings-nav-btn\[data-cat="theme"\]/, 'openThemeSettings() must query .settings-nav-btn[data-cat="theme"]');
   assert.doesNotMatch(holidayJs, /\.settings-nav-item\b/, 'holiday.js must not reference .settings-nav-item');
 });
 

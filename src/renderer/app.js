@@ -3418,7 +3418,71 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   
   let currentTrackSponsorSegments = [];
-  let lastSkippedSegmentEnd = -1;
+  let skippedSponsorSegmentUuids = new Set();
+  let _sponsorBlockAbortController = null;
+  let _sponsorBlockGen = 0;
+  let _sponsorBlockTrackKey = '';
+
+  function getSponsorBlockCore() {
+    return (typeof window !== 'undefined' && window.EclipseSponsorBlockCore) || null;
+  }
+
+  function getSponsorBlockToken() {
+    return (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.serverToken)
+      || (typeof state !== 'undefined' && state && state.serverToken)
+      || '';
+  }
+
+  function resetSponsorBlockSkipState() {
+    const sbCore = getSponsorBlockCore();
+    if (sbCore && typeof sbCore.resetSkippedForRepeatOne === 'function') {
+      sbCore.resetSkippedForRepeatOne(skippedSponsorSegmentUuids);
+    } else {
+      skippedSponsorSegmentUuids.clear();
+    }
+  }
+
+  function isSponsorBlockSuppressed() {
+    if (!el.nativeAudio || el.nativeAudio.paused || el.nativeAudio.seeking) return true;
+    if (typeof isDraggingScrubber !== 'undefined' && isDraggingScrubber) return true;
+    if (typeof state !== 'undefined' && state && state._autoMixActive) return true;
+    if (typeof window !== 'undefined' && window.autoMixDjInstance && window.autoMixDjInstance.isCrossfading) return true;
+    if (typeof syncState !== 'undefined' && syncState && syncState.active) return true;
+    if (typeof window !== 'undefined' && window.listenTogetherRoomInstance
+      && typeof window.listenTogetherRoomInstance.isActiveRoom === 'function'
+      && window.listenTogetherRoomInstance.isActiveRoom()) return true;
+    if (typeof window !== 'undefined' && window.syncRoomInstance
+      && typeof window.syncRoomInstance.isActiveRoom === 'function'
+      && window.syncRoomInstance.isActiveRoom()) return true;
+    return false;
+  }
+
+  function performSafeSponsorSkip(seekTo) {
+    if (!Number.isFinite(seekTo) || seekTo < 0 || !el.nativeAudio) return false;
+    el.nativeAudio.currentTime = seekTo;
+    try { syncActiveStems(seekTo); } catch (_) {}
+    try {
+      if (state.secondaryAudio && !state.secondaryAudio.paused) {
+        state.secondaryAudio.currentTime = seekTo;
+      }
+    } catch (_) {}
+    try {
+      if (typeof mvController !== 'undefined' && mvController && mvController.active && typeof mvController.onSeek === 'function') {
+        mvController.onSeek(seekTo);
+      }
+    } catch (_) {}
+    try {
+      if (typeof updateMediaPositionState === 'function') {
+        updateMediaPositionState();
+      }
+    } catch (_) {}
+    try {
+      if (typeof updateSyncedLyricsHighlight === 'function') {
+        updateSyncedLyricsHighlight(seekTo);
+      }
+    } catch (_) {}
+    return true;
+  }
 
   function syncCanvasVideoBgVisibility() {
     const vidEl = document.getElementById('canvas-video-bg');
@@ -3569,22 +3633,82 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function loadSponsorBlockSegments(track) {
+    _sponsorBlockGen += 1;
+    const myGen = _sponsorBlockGen;
+    if (_sponsorBlockAbortController) {
+      try { _sponsorBlockAbortController.abort(); } catch (_) {}
+      _sponsorBlockAbortController = null;
+    }
+
+    const sbCore = getSponsorBlockCore();
     currentTrackSponsorSegments = [];
-    lastSkippedSegmentEnd = -1;
-    if (localStorage.getItem('eclipse_sponsorblock_enabled') === '0') return;
-    if (!track) return;
-    const vid = track.id || track.videoId || '';
-    if (typeof vid !== 'string' || vid.length !== 11) return;
+    _sponsorBlockTrackKey = '';
+    if (sbCore && typeof sbCore.resetSkippedForTrackChange === 'function') {
+      sbCore.resetSkippedForTrackChange(skippedSponsorSegmentUuids);
+    } else {
+      skippedSponsorSegmentUuids.clear();
+    }
+
+    const enabled = sbCore && typeof sbCore.isEnabledFromSetting === 'function'
+      ? sbCore.isEnabledFromSetting(localStorage.getItem('eclipse_sponsorblock_enabled'))
+      : localStorage.getItem('eclipse_sponsorblock_enabled') !== '0';
+    if (!enabled || !track) return;
+
+    const vid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
+      ? sbCore.getEligibleVideoId(track)
+      : (() => {
+          if (track.isLocal === true || track.path || track.filePath) return '';
+          const p = String(track.platform || '').trim().toLowerCase();
+          if (p && !['youtube', 'ytmusic', 'ytm_library', 'ytm_search', 'ytm'].includes(p)) return '';
+          const id = track.videoId || track.id || '';
+          return (typeof id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(id)) ? id : '';
+        })();
+    if (!vid) return;
+
+    // Reuse segments already prefetched on track.sponsorSegments (no duplicate network fetch).
+    if (Array.isArray(track.sponsorSegments)) {
+      const normalized = sbCore && typeof sbCore.parseSegments === 'function'
+        ? sbCore.parseSegments(track.sponsorSegments, vid)
+        : track.sponsorSegments;
+      currentTrackSponsorSegments = normalized;
+      _sponsorBlockTrackKey = vid;
+      return;
+    }
+
+    const controller = new AbortController();
+    _sponsorBlockAbortController = controller;
     try {
-      const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/sponsorblock?videoId=${encodeURIComponent(vid)}`);
+      const token = getSponsorBlockToken();
+      const headers = token ? { 'X-Eclipse-Token': token } : undefined;
+      const res = await fetch(
+        `http://127.0.0.1:${state.serverPort}/api/sponsorblock?videoId=${encodeURIComponent(vid)}&token=${encodeURIComponent(token)}`,
+        { headers, signal: controller.signal }
+      );
+      if (!res || !res.ok) return;
       const data = await res.json();
+      if (myGen !== _sponsorBlockGen || controller.signal.aborted) return;
+      const activeVid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
+        ? sbCore.getEligibleVideoId(state.currentTrack)
+        : (state.currentTrack ? (state.currentTrack.videoId || state.currentTrack.id || '') : '');
+      if (activeVid && activeVid !== vid) return;
       if (data && data.success && Array.isArray(data.segments)) {
-        currentTrackSponsorSegments = data.segments;
+        const normalized = sbCore && typeof sbCore.parseSegments === 'function'
+          ? sbCore.parseSegments(data.segments, vid)
+          : data.segments;
+        track.sponsorSegments = normalized;
+        currentTrackSponsorSegments = normalized;
+        _sponsorBlockTrackKey = vid;
         if (currentTrackSponsorSegments.length > 0) {
           console.log('[SponsorBlock] Loaded segments for track:', currentTrackSponsorSegments.length);
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // Ignore abort/network errors; never emit unhandled rejections.
+    } finally {
+      if (_sponsorBlockAbortController === controller) {
+        _sponsorBlockAbortController = null;
+      }
+    }
   }
 
   let audioLoadingTimer1 = null;
@@ -3824,6 +3948,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     }, 40000);
 
     state.currentTrack = track;
+    try { window.EclipseEncore?.startTrack?.(track, el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
     try { window.stemUI?.setCurrentTrack?.(track); } catch (_) {}
     try { window.dispatchEvent(new CustomEvent('eclipse:track', { detail: track })); } catch (_) {}
     try { if (typeof updateTopMomentPin === 'function') updateTopMomentPin(); } catch (_) {}
@@ -4859,6 +4984,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (appTeardownPromise) return appTeardownPromise;
     isAppClosing = true;
     appTeardownPromise = Promise.resolve().then(() => {
+      try { window.EclipseEncore?.flush?.(); } catch (_) {}
       try { stopVisualizers(); } catch (_) {}
       try { window.stemMixer?.dispose?.(); } catch (_) {}
       try { window.stemUI?.destroy?.(); } catch (_) {}
@@ -5985,6 +6111,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('play', () => {
+      try { window.EclipseEncore?.onPlayAfterEnded?.(state.currentTrack, el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
       try { onPlaybackTrackStart(state.currentTrack); } catch (_) {}
       try {
         const tr = getTrackTrim(state.currentTrack);
@@ -6061,6 +6188,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('ended', () => {
+      try { window.EclipseEncore?.onEnded?.('native'); } catch (_) {}
       clearPlaybackStallTimer();
       const isAtQueueEnd = state.queueIndex + 1 >= state.queue.length;
       const sleepBlocksAutoMix = window.EclipseSleepTimer
@@ -6104,6 +6232,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       state.repeatNRemaining = repeatDecision.nextRemaining;
 
       if (repeatDecision.action === 'replay') {
+        resetSponsorBlockSkipState();
         el.nativeAudio.currentTime = 0;
         playSmooth();
       } else if (repeatDecision.action === 'stop') {
@@ -6154,6 +6283,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     });
 
     el.nativeAudio.addEventListener('seeked', () => {
+      try { window.EclipseEncore?.onSeeked?.(el.nativeAudio?.currentTime || 0, 'native'); } catch (_) {}
       try { onPlaybackSeek(el.nativeAudio.currentTime); } catch (_) {}
       try { mvController.onSeek(el.nativeAudio.currentTime); } catch (_) {}
       syncActiveStems(el.nativeAudio.currentTime);
@@ -6181,6 +6311,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
     lastTimeupdateSec = -1;
     el.nativeAudio.addEventListener('timeupdate', () => {
+      try { window.EclipseEncore?.onTimeUpdate?.({ currentTime: el.nativeAudio?.currentTime || 0, paused: !!el.nativeAudio?.paused, durationSec: getReliableTrackDuration(), source: 'native' }); } catch (_) {}
       try { mvController.onTimeUpdate(el.nativeAudio.currentTime || 0); } catch (_) {}
       if (!preloadedTrack10sFired && el.nativeAudio && el.nativeAudio.currentTime >= 10) {
         preloadedTrack10sFired = true;
@@ -6240,18 +6371,33 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
         }
       } catch (_) {}
       try {
-        if (localStorage.getItem('eclipse_sponsorblock_enabled') !== '0' && currentTrackSponsorSegments.length > 0 && el.nativeAudio && !isDraggingScrubber) {
-          const curTime = el.nativeAudio.currentTime;
-          const enabledCats = typeof getEnabledSponsorBlockCategories === 'function' ? getEnabledSponsorBlockCategories() : null;
-          for (const seg of currentTrackSponsorSegments) {
-            if (enabledCats && seg.category && !enabledCats.has(seg.category)) continue;
-            if (curTime >= seg.start - 0.25 && curTime < seg.end - 0.5 && lastSkippedSegmentEnd !== seg.end) {
-              lastSkippedSegmentEnd = seg.end;
-              el.nativeAudio.currentTime = seg.end;
-              syncActiveStems(seg.end);
-              const catName = seg.category ? seg.category.replace('_', ' ') : 'non-music';
+        const sbCore = getSponsorBlockCore();
+        const sbEnabled = sbCore && typeof sbCore.isEnabledFromSetting === 'function'
+          ? sbCore.isEnabledFromSetting(localStorage.getItem('eclipse_sponsorblock_enabled'))
+          : localStorage.getItem('eclipse_sponsorblock_enabled') !== '0';
+        if (sbEnabled && currentTrackSponsorSegments.length > 0 && !isSponsorBlockSuppressed()) {
+          const activeVid = sbCore && typeof sbCore.getEligibleVideoId === 'function'
+            ? sbCore.getEligibleVideoId(state.currentTrack)
+            : (state.currentTrack ? (state.currentTrack.videoId || state.currentTrack.id || '') : '');
+          if (activeVid && activeVid === _sponsorBlockTrackKey) {
+            const curTime = el.nativeAudio.currentTime;
+            const enabledCats = typeof getEnabledSponsorBlockCategories === 'function' ? getEnabledSponsorBlockCategories() : null;
+            const match = sbCore && typeof sbCore.findSegmentToSkip === 'function'
+              ? sbCore.findSegmentToSkip({
+                  currentTime: curTime,
+                  segments: currentTrackSponsorSegments,
+                  enabledCategories: enabledCats,
+                  skippedUuids: skippedSponsorSegmentUuids,
+                  skipBufferSec: 0.5,
+                  startLeadSec: 0.25
+                })
+              : null;
+            if (match && Number.isFinite(match.seekTo)) {
+              // Mark UUID skipped before seeking to prevent re-entrant timeupdate seek loops.
+              skippedSponsorSegmentUuids.add(match.uuid);
+              performSafeSponsorSkip(match.seekTo);
+              const catName = match.category ? match.category.replace('_', ' ') : 'non-music';
               showToast(`Skipped ${catName} segment`, 'info');
-              break;
             }
           }
         }
@@ -6265,6 +6411,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
             syncActiveStems(activeTrim.start);
           } else if (activeTrim.end > activeTrim.start && el.nativeAudio.currentTime >= activeTrim.end) {
             if (state.isRepeat) {
+              resetSponsorBlockSkipState();
               el.nativeAudio.currentTime = activeTrim.start;
               syncActiveStems(activeTrim.start);
               playSmooth();
@@ -7164,6 +7311,14 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
 
   async function performSearch(query) {
     if (!query || !query.trim()) return;
+
+    if (typeof window !== 'undefined' && window.EclipseShare && typeof window.EclipseShare.payloadFrom === 'function' && /[#?&]p=/.test(query)) {
+      const sharedPayload = window.EclipseShare.payloadFrom(query);
+      if (sharedPayload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(sharedPayload);
+        return;
+      }
+    }
 
     cancelSearchPrefetch('new_search');
     const searchToken = (state.searchToken || 0) + 1;
@@ -12329,6 +12484,21 @@ function bindCoverHoldZoom(wrapEl) {
     }
   }
 
+  if (window.electronAPI && typeof window.electronAPI.onDeepLinkPlaylist === 'function') {
+    window.electronAPI.onDeepLinkPlaylist((data) => {
+      if (data && data.payload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(data.payload);
+      }
+    });
+  }
+  if (window.electronAPI && typeof window.electronAPI.consumePendingDeepLink === 'function') {
+    window.electronAPI.consumePendingDeepLink().then((pending) => {
+      if (pending && pending.payload && typeof window.openSharedPlaylistFromPayload === 'function') {
+        window.openSharedPlaylistFromPayload(pending.payload);
+      }
+    }).catch(() => {});
+  }
+
   const btnSkipSilence = document.getElementById('btn-skip-silence');
   if (btnSkipSilence) {
     const rawSkipInit = localStorage.getItem('eclipse_skip_silence_enabled');
@@ -12356,8 +12526,12 @@ function bindCoverHoldZoom(wrapEl) {
     'sponsor', 'intro', 'outro', 'selfpromo', 'music_offtopic', 'interaction', 'preview', 'filler'
   ];
   function getEnabledSponsorBlockCategories() {
+    const sbCore = getSponsorBlockCore();
     try {
       const raw = localStorage.getItem('eclipse_sponsorblock_categories');
+      if (sbCore && typeof sbCore.parseEnabledCategories === 'function') {
+        return sbCore.parseEnabledCategories(raw);
+      }
       if (!raw) return new Set(DEFAULT_SPONSORBLOCK_CATEGORIES);
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return new Set(parsed);
@@ -12374,7 +12548,15 @@ function bindCoverHoldZoom(wrapEl) {
       btnSponsorBlock.classList.toggle('active', next);
       localStorage.setItem('eclipse_sponsorblock_enabled', next ? '1' : '0');
       showToast(next ? 'SponsorBlock enabled' : 'SponsorBlock disabled', 'info');
-      if (next && state.currentTrack) loadSponsorBlockSegments(state.currentTrack);
+      if (next && state.currentTrack) {
+        loadSponsorBlockSegments(state.currentTrack).catch(() => {});
+      } else if (!next) {
+        _sponsorBlockGen += 1;
+        if (_sponsorBlockAbortController) {
+          try { _sponsorBlockAbortController.abort(); } catch (_) {}
+          _sponsorBlockAbortController = null;
+        }
+      }
     });
   }
 

@@ -434,6 +434,11 @@
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                 <span id="btn-download-playlist-label">Download all</span>
               </button>
+              <button class="btn-outline-pill" id="btn-share-playlist-link" title="Copy shareable playlist link" aria-label="Share playlist link">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+                <span>Share link</span>
+                <span class="badge-new" style="font-size:9px;padding:1px 5px;margin-left:4px;">NEW</span>
+              </button>
               <button class="btn-outline-pill" id="btn-export-playlist" title="Export as JSON" aria-label="Export as JSON">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <span>Export as JSON</span>
@@ -1233,16 +1238,28 @@
               <div class="setting-item-top">
                 <span class="setting-name">Seasonal Effects</span>
               </div>
-              <button type="button" class="holiday-card" id="btn-holiday-theme" aria-pressed="false">
-                <span class="holiday-card-icon" aria-hidden="true">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M3.3 7l17.4 10M20.7 7 3.3 17M9 3.5l3 2.5 3-2.5M9 20.5l3-2.5 3 2.5"/></svg>
-                </span>
-                <span class="holiday-card-meta">
-                  <span class="holiday-card-title">Christmas Theme</span>
-                  <span class="holiday-card-desc">Winter sky, snowmen, string lights &amp; falling snow (Dec 1 – Jan 6)</span>
-                </span>
-                <span class="holiday-card-pill" aria-hidden="true"></span>
-              </button>
+              <div class="seasonal-cards">
+                <button type="button" class="holiday-card tet-card" id="btn-tet-theme" aria-pressed="false">
+                  <span class="holiday-card-icon tet-card-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M12 10C8.5 6.5 9.5 3 12 3s3.5 3.5 0 7M13.9 11.4c1.2-4.8 4.9-5 5.7-2.6s-1.8 4.4-5.7 2.6M13.2 13.6c4.9.4 5.3 4 3.2 5.5s-4.8-.7-3.2-5.5M10.8 13.6c1.6 4.8-1.1 7-3.2 5.5s-1.7-5.1 3.2-5.5M10.1 11.4c-3.9 1.8-6.5-.2-5.7-2.6s4.5-2.2 5.7 2.6"/></svg>
+                  </span>
+                  <span class="holiday-card-meta">
+                    <span class="holiday-card-title">Vietnamese Tết Theme <span class="badge-new">NEW</span></span>
+                    <span class="holiday-card-desc">Warm crimson sky, lanterns, apricot &amp; peach blossoms, and falling petals (40 days before Tết – 15th day)</span>
+                  </span>
+                  <span class="holiday-card-pill" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="holiday-card" id="btn-holiday-theme" aria-pressed="false">
+                  <span class="holiday-card-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M3.3 7l17.4 10M20.7 7 3.3 17M9 3.5l3 2.5 3-2.5M9 20.5l3-2.5 3 2.5"/></svg>
+                  </span>
+                  <span class="holiday-card-meta">
+                    <span class="holiday-card-title">Christmas Theme</span>
+                    <span class="holiday-card-desc">Winter sky, snowmen, string lights &amp; falling snow (Dec 1 – Jan 6)</span>
+                  </span>
+                  <span class="holiday-card-pill" aria-hidden="true"></span>
+                </button>
+              </div>
             </div>
 
             <div class="setting-item" id="setting-palette-style">
@@ -4194,6 +4211,20 @@
     </div>
   </div>
 
+  <div class="modal-backdrop hidden" id="shared-playlist-preview-modal">
+    <div class="dialog-card" style="width: 480px; max-width: min(480px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 12px;">
+      <h3 style="margin: 0;">Import shared playlist <span class="badge-new" style="font-size:9px;padding:1px 5px;margin-left:4px;">NEW</span></h3>
+      <div id="shared-pl-name" style="font-size: 16px; font-weight: 600; color: var(--md-sys-color-on-surface); word-break: break-word;"></div>
+      <div id="shared-pl-summary" style="font-size: 13px; color: var(--md-sys-color-on-surface-variant);"></div>
+      <div id="shared-pl-collision-note" class="hidden" style="font-size: 12px; color: var(--md-sys-color-primary, #c084fc);"></div>
+      <div id="shared-pl-tracks-preview" style="max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);"></div>
+      <div class="dialog-actions" style="margin-top: 4px;">
+        <button class="btn-outline-pill" id="btn-cancel-shared-pl-import" type="button">Cancel</button>
+        <button class="btn-pill-primary" id="btn-confirm-shared-pl-import" type="button">Import playlist</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop hidden" id="add-to-playlist-modal">
     <div class="dialog-card" style="width: 440px; max-width: min(440px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 14px;">
       <div class="dialog-header" style="display: flex; justify-content: space-between; align-items: center;">
@@ -4856,11 +4887,13 @@
   <script src="../shared/playback-diagnostic.js"></script>
   <script src="../shared/ab-loop-core.js"></script>
   <script src="../shared/ryd-core.js"></script>
+  <script src="../shared/sponsorblock-core.js"></script>
   <script src="../shared/lastfm-core.js"></script>
   <script src="../shared/listenbrainz-core.js"></script>
   <script src="../shared/replaygain-core.js"></script>
   <script src="../shared/smart-playlist-core.js"></script>
   <script src="../shared/audio-match-client.js"></script>
+  <script src="../shared/encore-core.js"></script>
   <script src="modules/port-features.js"></script>
   <script src="mv/mv-player.js"></script>
   <script src="audio/track-source-ui.js"></script>
@@ -4887,6 +4920,7 @@
   <script src="features/listening-receipt.js"></script>
   <script src="ui/theme-presets.js"></script>
   <script src="features/song-dna.js"></script>
+  <script src="features/encore.js"></script>
   <script src="features/eclipse-analytics.js"></script>
   <script src="ui/frame-governor.js"></script>
   <script src="ui/integration-bridge.js"></script>
@@ -5126,6 +5160,7 @@
   <script src="modules/settings-ui.js"></script>
   <script src="modules/settings-shell.js"></script>
   <script src="modules/integration-center.js"></script>
+  <script src="../shared/share-link.js"></script>
   <script src="modules/import.js"></script>
   <script src="modules/lan-sync.js"></script>
   <div class="profile-switch-menu hidden" id="profile-switch-menu" role="menu" aria-label="User profiles">

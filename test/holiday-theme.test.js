@@ -406,6 +406,11 @@ function createHolidayHarness(options = {}) {
   } else {
     storage.set('eclipse_holiday', 'on');
   }
+  if (options.tetPref !== undefined) {
+    if (options.tetPref !== null) storage.set('eclipse_tet', options.tetPref);
+  } else if (!options.fixedDate) {
+    storage.set('eclipse_tet', 'off');
+  }
   if (options.perfStorage !== undefined) {
     if (options.perfStorage !== null) storage.set('eclipse_perf_mode', options.perfStorage);
   } else if (options.perf) {
