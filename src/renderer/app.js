@@ -1,4 +1,3 @@
-try { Object.keys(localStorage).forEach(function(k) { if (k.indexOf('riff_') === 0) { var nk = 'eclipse_' + k.slice(5); if (localStorage.getItem(nk) === null) { localStorage.setItem(nk, localStorage.getItem(k)); } localStorage.removeItem(k); } }); } catch (_) {}
 (function initEclipseDiskStorageDaemon() {
 if (!window.electronAPI || typeof window.electronAPI.storageInitSync !== 'function') return;
 const origGet = Storage.prototype.getItem;
@@ -34,23 +33,7 @@ migrated = true;
 }
 
 try { origClear.call(window.localStorage); } catch (_) {}
-window.__RIFF_STORAGE_MAP__ = diskMap;
-
-try {
-  for (const k of Object.keys(diskMap)) {
-    if (k.indexOf('riff_') === 0) {
-      const nk = 'eclipse_' + k.slice(5);
-      if (!Object.prototype.hasOwnProperty.call(diskMap, nk)) {
-        diskMap[nk] = diskMap[k];
-        migrated = true;
-      }
-    }
-  }
-} catch (_) {}
-
-if (migrated) {
-window.electronAPI.storageSaveSync(diskMap);
-}
+window.__ECLIPSE_STORAGE_MAP__ = diskMap;
 
 const ProfilesCore = (typeof window !== 'undefined' && window.EclipseProfilesCore) ? window.EclipseProfilesCore : null;
 // main.js stamps authoritative eclipse_profile_active into the storage-get-all-sync snapshot.
@@ -226,7 +209,7 @@ if (this === window.localStorage) {
     return;
   }
   diskMap = {};
-  window.__RIFF_STORAGE_MAP__ = diskMap;
+  window.__ECLIPSE_STORAGE_MAP__ = diskMap;
   flushAsync();
   return;
 }
@@ -890,7 +873,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   function applyFont(font) {
     const f = (typeof font === 'string' && font) ? font : (localStorage.getItem('eclipse_font') || 'google');
     if (typeof state !== 'undefined' && state) {
-      state.riffFont = f;
+      state.eclipseFont = f;
     }
     if (f === 'sf') {
       ensureSfFontLoaded();
@@ -1027,7 +1010,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                           lastBroadcastStateKey: null,
                           syncTimeout: null,
                           scrubberDragTargetTime: undefined,
-                          riffFont: localStorage.getItem('eclipse_font') || 'google'
+                          eclipseFont: localStorage.getItem('eclipse_font') || 'google'
   };
 
   function migrateAddedAt() {
@@ -1214,7 +1197,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   migrateAddedAt();
   migrateTrackMetadata();
 
-  applyFont(state.riffFont);
+  applyFont(state.eclipseFont);
 
   if (window.electronAPI && window.electronAPI.getServerPort) {
     try {
@@ -4548,13 +4531,13 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (prevLang !== lang) {
       localStorage.setItem('eclipse_ui_lang', lang);
     }
-    if (window.electronAPI && window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
+    if (window.electronAPI && window.electronAPI.storageSaveSync && window.__ECLIPSE_STORAGE_MAP__) {
       const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
         ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
         : 'eclipse_ui_lang';
-      if (window.__RIFF_STORAGE_MAP__[rawLangKey] !== lang || (_lastSavedI18nLang !== lang && prevLang !== lang)) {
-        window.__RIFF_STORAGE_MAP__[rawLangKey] = lang;
-        try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
+      if (window.__ECLIPSE_STORAGE_MAP__[rawLangKey] !== lang || (_lastSavedI18nLang !== lang && prevLang !== lang)) {
+        window.__ECLIPSE_STORAGE_MAP__[rawLangKey] = lang;
+        try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
       }
       _lastSavedI18nLang = lang;
     }
@@ -9914,7 +9897,7 @@ function bindCoverHoldZoom(wrapEl) {
       });
     }
   });
-  applyFont(state.riffFont);
+  applyFont(state.eclipseFont);
 
   const ICON_PACKS = {
     sf: {
@@ -11226,12 +11209,12 @@ function bindCoverHoldZoom(wrapEl) {
           });
           uiLangDropdown.classList.remove('open');
           
-          if (window.electronAPI && window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
+          if (window.electronAPI && window.electronAPI.storageSaveSync && window.__ECLIPSE_STORAGE_MAP__) {
             const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
               ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
               : 'eclipse_ui_lang';
-            window.__RIFF_STORAGE_MAP__[rawLangKey] = targetCode;
-            try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
+            window.__ECLIPSE_STORAGE_MAP__[rawLangKey] = targetCode;
+            try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
           }
           
           applyI18n(targetCode);
@@ -11370,12 +11353,12 @@ function bindCoverHoldZoom(wrapEl) {
   if (btnConfirmLangRestart) {
     btnConfirmLangRestart.addEventListener('click', () => {
       const cur = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
-      if (window.electronAPI && window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
+      if (window.electronAPI && window.electronAPI.storageSaveSync && window.__ECLIPSE_STORAGE_MAP__) {
         const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
           ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
           : 'eclipse_ui_lang';
-        window.__RIFF_STORAGE_MAP__[rawLangKey] = cur;
-        try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
+        window.__ECLIPSE_STORAGE_MAP__[rawLangKey] = cur;
+        try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
       }
       if (window.electronAPI && window.electronAPI.restartApp) {
         window.electronAPI.restartApp();
@@ -16249,23 +16232,23 @@ function bindCoverHoldZoom(wrapEl) {
     const sp = (localStorage.getItem('eclipse_home_layout') || 'spotify') === 'spotify';
     document.body.classList.toggle('home-spotify', sp);
     const btnSp = document.getElementById('home-layout-spotify');
-    const btnRiff = document.getElementById('home-layout-eclipse');
+    const btnEclipse = document.getElementById('home-layout-eclipse');
     if (btnSp) btnSp.classList.toggle('active', sp);
-    if (btnRiff) btnRiff.classList.toggle('active', !sp);
+    if (btnEclipse) btnEclipse.classList.toggle('active', !sp);
     if (sp) renderSpotifyHome();
   }
 
   const btnHomeSpotify = document.getElementById('home-layout-spotify');
-  const btnHomeRiff = document.getElementById('home-layout-eclipse');
+  const btnHomeEclipse = document.getElementById('home-layout-eclipse');
   if (btnHomeSpotify) {
     btnHomeSpotify.addEventListener('click', () => {
       localStorage.setItem('eclipse_home_layout', 'spotify');
       applyHomeLayout();
     });
   }
-  if (btnHomeRiff) {
-    btnHomeRiff.addEventListener('click', () => {
-      localStorage.setItem('eclipse_home_layout', 'riff');
+  if (btnHomeEclipse) {
+    btnHomeEclipse.addEventListener('click', () => {
+      localStorage.setItem('eclipse_home_layout', 'eclipse');
       applyHomeLayout();
     });
   }
@@ -18598,9 +18581,9 @@ document.addEventListener('DOMContentLoaded', () => {
         e.stopPropagation();
         try {
           localStorage.setItem('eclipse_donate_dismissed', 'forever');
-          if (window.electronAPI && window.electronAPI.storageSaveSync && window.__RIFF_STORAGE_MAP__) {
-            window.__RIFF_STORAGE_MAP__['eclipse_donate_dismissed'] = 'forever';
-            try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
+          if (window.electronAPI && window.electronAPI.storageSaveSync && window.__ECLIPSE_STORAGE_MAP__) {
+            window.__ECLIPSE_STORAGE_MAP__['eclipse_donate_dismissed'] = 'forever';
+            try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
           }
         } catch (_) {}
         closeDonateModal();

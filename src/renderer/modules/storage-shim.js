@@ -1,10 +1,10 @@
 'use strict';
 
 (() => {
-  const DB_NAME = 'riff_storage_db';
+  const DB_NAME = 'eclipse_storage_db';
   const STORE_NAME = 'kv';
   const DB_VERSION = 1;
-  const MIGRATION_KEY = '__riff_idb_migrated_v1';
+  const MIGRATION_KEY = '__eclipse_idb_initialized_v1';
 
   let initPromise = null;
   let db = null;
@@ -302,9 +302,9 @@
         }
 
         installLocalStorageProxy();
-        window.__riffIdbShimActive = true;
-        window.__riffStorageDaemonAttached = true;
-        window.__riffFlushIdbStorage = flushIdbStorage;
+        window.__eclipseIdbShimActive = true;
+        window.__eclipseStorageDaemonAttached = true;
+        window.__eclipseFlushIdbStorage = flushIdbStorage;
         window.flushAsync = () => { flushIdbStorage(); };
         window.flushSync = () => { flushIdbStorage(); };
 
@@ -316,8 +316,8 @@
         return true;
       } catch (_) {
         db = null;
-        window.__riffIdbShimActive = false;
-        window.__riffStorageDaemonAttached = true;
+        window.__eclipseIdbShimActive = false;
+        window.__eclipseStorageDaemonAttached = true;
         return false;
       }
     })();

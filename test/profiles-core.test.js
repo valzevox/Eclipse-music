@@ -189,7 +189,7 @@ describe('profiles-core — diskMap isolation, frozen activeId, device allowlist
   });
 });
 
-describe('profiles-core — secret-excluding allowlist backups & legacy .rfacc filtering', () => {
+describe('profiles-core — secret-excluding allowlist backups & legacy import filtering', () => {
   it('exports v1 allowlist backup excluding secrets, sync keys, and device keys', () => {
     const diskMap = {
       eclipse_perf_mode: '1',
@@ -262,7 +262,7 @@ describe('profiles-core — secret-excluding allowlist backups & legacy .rfacc f
     assert.equal(diskMap.eclipse_perf_mode, undefined);
   });
 
-  it('filters legacy .rfacc imports against secrets, device keys, and profile namespaces', () => {
+  it('filters legacy imports against secrets, device keys, and profile namespaces', () => {
     const { filtered, strippedKeys } = P.filterLegacyImportKeys({
       devsize_playlists: '["ok"]',
       eclipse_ui_lang: 'fr',

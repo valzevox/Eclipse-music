@@ -46,32 +46,6 @@ function extractEclipseLinkCode(argsOrUrl) {
   }
   return null;
 }
-// Legacy .rfacc uses a fixed key solely for backward-compatible file parsing; it provides no secrecy for credentials.
-const RFACC_KEY = crypto.createHash('sha256').update('riff-account-key-v1').digest();
-
-function encryptAccount(dataObj) {
-  const jsonStr = typeof dataObj === 'string' ? dataObj : JSON.stringify(dataObj);
-  const compressed = zlib.deflateRawSync(Buffer.from(jsonStr, 'utf8'));
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', RFACC_KEY, iv);
-  const encrypted = Buffer.concat([cipher.update(compressed), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  const header = Buffer.from('RFAC');
-  return Buffer.concat([header, iv, tag, encrypted]);
-}
-
-function decryptAccount(buffer) {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 32) throw new Error('Invalid account file');
-  if (buffer.subarray(0, 4).toString('utf8') !== 'RFAC') throw new Error('Invalid file header');
-  const iv = buffer.subarray(4, 16);
-  const tag = buffer.subarray(16, 32);
-  const encrypted = buffer.subarray(32);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', RFACC_KEY, iv);
-  decipher.setAuthTag(tag);
-  const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-  const decompressed = zlib.inflateRawSync(decrypted);
-  return JSON.parse(decompressed.toString('utf8'));
-}
 const { LIBRARY_DIR, DATA_DIR, resolveBinary, tutorialDone, markTutorialDone, readStartupConfig, writeStartupConfig } = require('../shared/platform');
 const { getTempCookieManager } = require('../shared/temp-cookie-manager');
 const { ExternalSessionService, sanitizeExternalSessionStatus } = require('./browser-login/external-session-service');
@@ -128,7 +102,7 @@ if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
   app.commandLine.appendSwitch('disable-features', 'Vulkan,AudioServiceOutOfProcess');
 
-  if (process.env.RIFF_SKIP_GPU_BUFFER_FLAGS !== '1') {
+  if (process.env.ECLIPSE_SKIP_GPU_BUFFER_FLAGS !== '1') {
     app.commandLine.appendSwitch('disable-gpu-memory-buffer-video-frames');
     app.commandLine.appendSwitch('disable-gpu-memory-buffer-compositor-resources');
   }
@@ -165,11 +139,11 @@ function performAppMemoryTrim() {
 
 setInterval(performAppMemoryTrim, 180000);
 app.on('ready', () => {
-  const cleanUA = (app.userAgentFallback || '').replace(/\s*Electron\/[^\s]+/gi, '').replace(/\s*(?:riff|eclipse)\/[^\s]+/gi, '');
+  const cleanUA = (app.userAgentFallback || '').replace(/\s*Electron\/[^\s]+/gi, '').replace(/\s*eclipse\/[^\s]+/gi, '');
   if (cleanUA) app.userAgentFallback = cleanUA;
 });
 
-const extraFlags = (process.env.RIFF_FLAGS || '').split(';').map((s) => s.trim()).filter(Boolean);
+const extraFlags = (process.env.ECLIPSE_FLAGS || '').split(';').map((s) => s.trim()).filter(Boolean);
 for (const flag of extraFlags) {
   const eq = flag.indexOf('=');
   if (eq > 0) app.commandLine.appendSwitch(flag.slice(0, eq), flag.slice(eq + 1));
@@ -191,7 +165,7 @@ if (protocol && typeof protocol.registerSchemesAsPrivileged === 'function') {
   ]);
 }
 
-if (process.env.RIFF_DEBUG === '1') {
+if (process.env.ECLIPSE_DEBUG === '1') {
   app.whenReady().then(async () => {
     console.log('[gpu] features', JSON.stringify(app.getGPUFeatureStatus()));
     try {
@@ -307,10 +281,7 @@ function runGUI() {
       : [
           FALLBACK_STORAGE_FILE,
           AUTOSAVE_PROFILE_FILE,
-          path.join(app.getPath('appData'), 'riff', 'storage.json'),
           path.join(process.env.LOCALAPPDATA || '', 'Eclipse', 'storage.json'),
-          path.join(process.env.LOCALAPPDATA || '', 'Riff', 'profile-autosave.json'),
-          path.join(process.env.LOCALAPPDATA || '', 'Riff', 'storage.json'),
           PRIMARY_STORAGE_FILE
         ];
 
@@ -1880,7 +1851,7 @@ ipcMain.on('window-minimize', () => {
       let mediaKeysWanted = true;
       let mediaKeysActive = false;
       const sendMedia = (cmd) => {
-        if (process.env.RIFF_DEBUG === '1') console.log('[media] globalShortcut', cmd);
+        if (process.env.ECLIPSE_DEBUG === '1') console.log('[media] globalShortcut', cmd);
         safeSend(mainWindow, 'media-command', cmd);
       };
       function unregisterMediaKeys() {
@@ -2077,40 +2048,6 @@ ipcMain.on('window-minimize', () => {
         if (r.canceled || !r.filePath) return { canceled: true };
         await fs.promises.writeFile(r.filePath, content, 'utf8');
         return { success: true, filePath: r.filePath };
-      });
-
-      ipcMain.handle('account-export', async (event, payload) => {
-        try {
-          const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
-          const r = await dialog.showSaveDialog(win, {
-            title: 'Export Eclipse account',
-            defaultPath: 'eclipse-account.rfacc',
-            filters: [{ name: 'Eclipse Account (.rfacc)', extensions: ['rfacc'] }]
-          });
-          if (r.canceled || !r.filePath) return { canceled: true };
-          const buffer = encryptAccount(payload || {});
-          await fs.promises.writeFile(r.filePath, buffer);
-          return { success: true, filePath: r.filePath };
-        } catch (err) {
-          return { success: false, error: err.message };
-        }
-      });
-
-      ipcMain.handle('account-import', async (event) => {
-        try {
-          const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
-          const r = await dialog.showOpenDialog(win, {
-            title: 'Import Eclipse account',
-            properties: ['openFile'],
-            filters: [{ name: 'Eclipse Account (.rfacc)', extensions: ['rfacc'] }]
-          });
-          if (r.canceled || !r.filePaths || !r.filePaths.length) return { canceled: true };
-          const buffer = await fs.promises.readFile(r.filePaths[0]);
-          const data = decryptAccount(buffer);
-          return { success: true, data, filePath: r.filePaths[0] };
-        } catch (err) {
-          return { success: false, error: err.message };
-        }
       });
 
       ipcMain.handle('show-playlist-context-menu', async (event) => {
@@ -4431,7 +4368,7 @@ ipcMain.on('window-minimize', () => {
         }
         const sessionFetchFn = (urlStr, opts) => session.defaultSession.fetch(urlStr, opts);
         global.eclipseSessionFetch = sessionFetchFn;
-        global.riffSessionFetch = sessionFetchFn;
+        global.eclipseSessionFetch = sessionFetchFn;
         if (process.platform === 'darwin' && app.dock) {
           try {
             const dockIcon = nativeImage.createFromPath(path.join(__dirname, '../../assets', 'icon.png'));

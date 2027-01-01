@@ -7,7 +7,7 @@ const Module = require('node:module');
 
 const BUILTIN_PATH = path.join(__dirname, '..', 'src', 'main', 'builtin-plugins', 'smart-shuffle.js');
 
-function loadPluginWithMockRiff(options = {}) {
+function loadPluginWithMockEclipse(options = {}) {
   const code = fs.readFileSync(BUILTIN_PATH, 'utf8');
   const store = new Map(Object.entries(options.initialStorage || {}));
   const listeners = new Map();
@@ -15,7 +15,7 @@ function loadPluginWithMockRiff(options = {}) {
   let shuffleOn = !!options.shuffleOn;
   let audioState = options.audio || { duration: 180, ended: false };
 
-  const Riff = {
+  const Eclipse = {
     storage: {
       get: (k, d) => (store.has(k) ? JSON.parse(store.get(k)) : d),
       set: (k, v) => store.set(k, JSON.stringify(v))
@@ -41,11 +41,11 @@ function loadPluginWithMockRiff(options = {}) {
     }
   };
 
-  const fn = new Function('Riff', code);
-  const instance = fn(Riff);
+  const fn = new Function('Eclipse', code);
+  const instance = fn(Eclipse);
   return {
     instance,
-    Riff,
+    Eclipse,
     store,
     getProvider: () => provider,
     isShuffleOn: () => shuffleOn,
@@ -62,7 +62,7 @@ test('smart-shuffle.js exists, has metadata, and is offline-only', () => {
   const code = fs.readFileSync(BUILTIN_PATH, 'utf8');
   assert.match(code, /@name\s+Smart Shuffle/);
   assert.match(code, /@author\s+Eclipse/);
-  assert.equal(/\bRiff\.api\b/.test(code), false);
+  assert.equal(/\bEclipse\.api\b/.test(code), false);
   assert.equal(/\bfetch\s*\(/.test(code), false);
 });
 
@@ -120,7 +120,7 @@ test('plugins.js registers smart-shuffle as Built-in, defaults disabled, preserv
 });
 
 test('enabling does not turn Shuffle on, and disabling unregisters provider/listeners cleanly', () => {
-  const ctx = loadPluginWithMockRiff({ shuffleOn: false });
+  const ctx = loadPluginWithMockEclipse({ shuffleOn: false });
   assert.equal(ctx.isShuffleOn(), false);
   assert.equal(typeof ctx.getProvider(), 'function');
   assert.equal(ctx.listenerCount('trackchange'), 1);
@@ -131,7 +131,7 @@ test('enabling does not turn Shuffle on, and disabling unregisters provider/list
 });
 
 test('no duplicates in round and artist spacing avoids repeating current artist', () => {
-  const ctx = loadPluginWithMockRiff();
+  const ctx = loadPluginWithMockEclipse();
   const provider = ctx.getProvider();
   const queue = [
     { id: '1', title: 'T1', artist: 'Artist A' },
@@ -160,7 +160,7 @@ test('favorites/history boost and decaying skip penalty influence selection', ()
   const favTrack = { id: 'fav', title: 'Fav', artist: 'Artist Fav' };
   const skippedTrack = { id: 'skip', title: 'Skip', artist: 'Artist Skip' };
   const now = Date.now();
-  const ctx = loadPluginWithMockRiff({
+  const ctx = loadPluginWithMockEclipse({
     favorites: [favTrack],
     history: [favTrack],
     initialStorage: {

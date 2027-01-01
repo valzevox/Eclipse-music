@@ -356,7 +356,7 @@ describe('P1 Idle CPU & Section 8.2 Search Prefetch', () => {
         setItem: (k, v) => storage.set(k, v)
       },
       window: {
-        __RIFF_STORAGE_MAP__: storageMap,
+        __ECLIPSE_STORAGE_MAP__: storageMap,
         electronAPI: {
           storageSaveSync: () => { storageSaveCalls++; }
         }

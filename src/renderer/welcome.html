@@ -2109,7 +2109,7 @@
 
       setTimeout(() => {
         viewport.classList.add('closing');
-        window.dispatchEvent(new CustomEvent('riff:welcome-done', { detail }));
+        window.dispatchEvent(new CustomEvent('eclipse:welcome-done', { detail }));
         setTimeout(() => bridge.finish(detail), 500);
       }, 700);
     });

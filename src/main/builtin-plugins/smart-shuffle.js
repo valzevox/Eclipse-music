@@ -4,7 +4,7 @@
  * @version 1.0.0
  * @description Offline weighted shuffle with artist spacing, favorites/history boost, and decaying skip penalty.
  */
-const Eclipse = globalThis.Eclipse || (typeof Riff !== 'undefined' ? Riff : undefined);
+var Eclipse = (typeof Eclipse !== 'undefined' ? Eclipse : globalThis.Eclipse);
 const STORAGE_KEY = 'smart_shuffle_state_v1';
 const SKIP_HALF_LIFE_MS = 3 * 24 * 60 * 60 * 1000;
 const MAX_RECENT_TRACKS = 12;

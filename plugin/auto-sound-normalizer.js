@@ -6,10 +6,10 @@
  */
 
 try {
-  localStorage.setItem('riff_audio_normalize', '1');
+  localStorage.setItem('eclipse_audio_normalize', '1');
 } catch (e) {}
 
-const audio = Riff.audio();
+const audio = Eclipse.audio();
 let initialVolume = audio ? audio.volume : 1;
 let fadeInterval = null;
 
@@ -32,10 +32,10 @@ function smoothNormalizeOnTrack() {
   }, 100);
 }
 
-const offTrack = Riff.on('trackchange', (track) => {
+const offTrack = Eclipse.on('trackchange', (track) => {
   smoothNormalizeOnTrack();
   if (track && track.title) {
-    Riff.toast('Sound Normalization: Active', 'info');
+    Eclipse.toast('Sound Normalization: Active', 'info');
   }
 });
 

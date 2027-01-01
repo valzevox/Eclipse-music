@@ -163,8 +163,8 @@
       if (typeof window.__eclipseFlushLibraryDbWrites === 'function') {
         await window.__eclipseFlushLibraryDbWrites();
       }
-      if (window.electronAPI && typeof window.electronAPI.storageSaveSync === 'function' && window.__RIFF_STORAGE_MAP__) {
-        try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
+      if (window.electronAPI && typeof window.electronAPI.storageSaveSync === 'function' && window.__ECLIPSE_STORAGE_MAP__) {
+        try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
       }
 
       const reduced = document.body.classList.contains('perf') ||
@@ -176,7 +176,7 @@
       if (window.electronAPI && typeof window.electronAPI.profilesSetActive === 'function') {
         const res = await window.electronAPI.profilesSetActive(nextId, {
           reload: true,
-          snapshot: window.__RIFF_STORAGE_MAP__ || undefined
+          snapshot: window.__ECLIPSE_STORAGE_MAP__ || undefined
         });
         if (!res || !res.success) {
           throw new Error((res && res.error) || 'Failed to switch profile');
@@ -184,7 +184,7 @@
         return true;
       }
 
-      core.setActive(window.__RIFF_STORAGE_MAP__ || {}, nextId);
+      core.setActive(window.__ECLIPSE_STORAGE_MAP__ || {}, nextId);
       window.location.reload();
       return true;
     } catch (err) {
@@ -625,8 +625,8 @@
         }
       }
 
-      if (window.electronAPI && typeof window.electronAPI.storageSaveSync === 'function' && window.__RIFF_STORAGE_MAP__) {
-        try { window.electronAPI.storageSaveSync(window.__RIFF_STORAGE_MAP__); } catch (_) {}
+      if (window.electronAPI && typeof window.electronAPI.storageSaveSync === 'function' && window.__ECLIPSE_STORAGE_MAP__) {
+        try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
       }
 
       const skipped = (res.strippedKeys && res.strippedKeys.length) || (imported.strippedKeys && imported.strippedKeys.length) || 0;

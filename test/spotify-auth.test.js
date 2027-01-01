@@ -214,10 +214,10 @@ test('server.js and MV modules stay isolated from api-partner.spotify.com and le
   assert.ok(!mvSyncSrc.includes('externalSession') && !mvSyncSrc.includes('spotify'));
 
   const dir = makeTempDir('eclipse-sp-srv-');
-  const oldDataDir = process.env.RIFF_DATA_DIR;
+  const oldDataDir = process.env.ECLIPSE_DATA_DIR;
   let server;
   try {
-    process.env.RIFF_DATA_DIR = dir;
+    process.env.ECLIPSE_DATA_DIR = dir;
     delete require.cache[require.resolve('../src/server/server')];
     server = require('../src/server/server');
     const port = await server.startServer(0);
@@ -231,8 +231,8 @@ test('server.js and MV modules stay isolated from api-partner.spotify.com and le
     assert.equal(removedStatus.status, 404);
   } finally {
     if (server) await server.stopServer();
-    if (oldDataDir === undefined) delete process.env.RIFF_DATA_DIR;
-    else process.env.RIFF_DATA_DIR = oldDataDir;
+    if (oldDataDir === undefined) delete process.env.ECLIPSE_DATA_DIR;
+    else process.env.ECLIPSE_DATA_DIR = oldDataDir;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

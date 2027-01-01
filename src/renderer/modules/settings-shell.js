@@ -195,8 +195,6 @@
     'export-all-playlists-item': ['export', 'backup', 'json', 'playlists', 'save'],
     'import-json-playlists-item': ['import', 'restore', 'json', 'playlists'],
     'auto-save-profile-item': ['autosave', 'backup', 'profile', 'recovery'],
-    'export-account-item': ['export', 'backup', 'account', 'rfacc'],
-    'import-account-item': ['import', 'restore', 'account', 'rfacc'],
     'btn-classic-sidebar': ['sidebar', 'classic', 'compact', 'floating', 'navigation'],
     'setting-desktop-shortcut': ['shortcut', 'desktop', 'menu', 'launcher', 'icon'],
     'setting-proxy-manager': ['proxy', 'socks5', 'http', 'network', 'bypass', 'tunnel', 'vpn'],
