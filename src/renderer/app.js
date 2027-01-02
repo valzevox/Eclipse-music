@@ -10664,19 +10664,23 @@ function bindCoverHoldZoom(wrapEl) {
       });
     }
   }
+  let _lastSeasonalIpcSeason;
   function setSeasonalAppIcon(season) {
+    const normalized = (season === 'tet' || season === 'christmas') ? season : null;
     const homeImg = document.getElementById('nav-home-app-icon');
-    if (season === 'tet') {
+    if (normalized === 'tet') {
       if (homeImg) homeImg.src = resolveAppIconSrc('icon-tet.png');
-    } else if (season === 'christmas') {
+    } else if (normalized === 'christmas') {
       if (homeImg) homeImg.src = resolveAppIconSrc('icon-christmas.png');
     } else {
       const saved = localStorage.getItem('eclipse_app_icon') || 'icon.png';
       if (homeImg) homeImg.src = resolveAppIconSrc(saved);
     }
+    if (normalized === _lastSeasonalIpcSeason) return;
+    _lastSeasonalIpcSeason = normalized;
     try {
       if (window.electronAPI && typeof window.electronAPI.setSeasonalAppIcon === 'function') {
-        window.electronAPI.setSeasonalAppIcon(season || null);
+        window.electronAPI.setSeasonalAppIcon(normalized);
       }
     } catch (_) {}
   }
@@ -10707,9 +10711,7 @@ function bindCoverHoldZoom(wrapEl) {
     const activeHoliday = window.EclipseHoliday && (typeof window.EclipseHoliday.currentTheme === 'function'
       ? window.EclipseHoliday.currentTheme()
       : (typeof window.EclipseHoliday.activeTheme === 'function' ? window.EclipseHoliday.activeTheme() : null));
-    if (activeHoliday === 'tet') {
-      setSeasonalAppIcon('tet');
-    }
+    setSeasonalAppIcon(activeHoliday === 'tet' || activeHoliday === 'christmas' ? activeHoliday : null);
   }
   initAppIconPicker();
 

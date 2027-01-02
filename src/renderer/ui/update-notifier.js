@@ -182,6 +182,24 @@
     html += '<div style="height:6px;width:100%;background:rgba(255,255,255,0.12);border-radius:3px;overflow:hidden;"><div id="eclipse-upd-bar" style="height:100%;width:0%;background:var(--md-sys-color-primary,#B69DF8);transition:width 0.2s ease;"></div></div>';
     html += '</div>';
 
+    const themeRollout = isChangelog && update.themeRollout && update.themeRollout.active ? update.themeRollout : null;
+    if (themeRollout) {
+      const notif = (themeRollout.entry && themeRollout.entry.notification) || {};
+      const rTitle = notif.title || 'Giao diện mới đã được áp dụng';
+      const rDesc = notif.description || 'Bạn có thể giữ giao diện mới, hoàn tác về giao diện trước đó, hoặc mở Cài đặt Giao diện.';
+      const keepLabel = notif.keepLabel || 'Giữ giao diện mới';
+      const revertLabel = notif.revertLabel || 'Hoàn tác';
+      const settingsLabel = notif.settingsLabel || 'Cài đặt Giao diện';
+      html += '<div id="eclipse-upd-theme-rollout" style="background:rgba(182,157,248,0.1);border:1px solid rgba(182,157,248,0.28);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;">';
+      html += `<div style="font-size:13px;font-weight:700;color:#fff;">${rTitle}</div>`;
+      html += `<div style="font-size:12px;line-height:1.45;color:rgba(255,255,255,0.8);">${rDesc}</div>`;
+      html += '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:2px;">';
+      html += `<button type="button" id="eclipse-upd-theme-keep" style="padding:7px 12px;border-radius:999px;background:var(--md-sys-color-primary,#B69DF8);color:#121214;font-weight:700;font-size:12px;cursor:pointer;border:none;">${keepLabel}</button>`;
+      html += `<button type="button" id="eclipse-upd-theme-revert" style="padding:7px 12px;border-radius:999px;background:rgba(255,255,255,0.12);color:#fff;font-weight:600;font-size:12px;cursor:pointer;border:none;">${revertLabel}</button>`;
+      html += `<button type="button" id="eclipse-upd-theme-settings" style="padding:7px 12px;border-radius:999px;background:transparent;color:var(--md-sys-color-primary,#B69DF8);font-weight:600;font-size:12px;cursor:pointer;border:1px solid rgba(182,157,248,0.4);">${settingsLabel}</button>`;
+      html += '</div></div>';
+    }
+
     // Buttons
     html += '<div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px;">';
     if (!isChangelog && !isBlocked && !isMandatory) {
@@ -193,6 +211,33 @@
 
     modalEl.innerHTML = html;
     document.body.appendChild(modalEl);
+
+    if (themeRollout && window.EclipseReleaseThemeRollout) {
+      const keepBtn = modalEl.querySelector('#eclipse-upd-theme-keep');
+      const revertBtn = modalEl.querySelector('#eclipse-upd-theme-revert');
+      const settingsBtn = modalEl.querySelector('#eclipse-upd-theme-settings');
+      const box = modalEl.querySelector('#eclipse-upd-theme-rollout');
+      if (keepBtn) {
+        keepBtn.addEventListener('click', () => {
+          window.EclipseReleaseThemeRollout.keepRolloutTheme({ storage: localStorage });
+          if (box) box.style.display = 'none';
+        });
+      }
+      if (revertBtn) {
+        revertBtn.addEventListener('click', () => {
+          window.EclipseReleaseThemeRollout.revertRolloutTheme({ storage: localStorage, root: window });
+          if (box) box.style.display = 'none';
+        });
+      }
+      if (settingsBtn) {
+        settingsBtn.addEventListener('click', () => {
+          const navSettings = document.getElementById('nav-settings') || document.querySelector('[data-nav="settings"]');
+          if (navSettings) navSettings.click();
+          modalEl.remove();
+          modalEl = null;
+        });
+      }
+    }
 
     const laterBtn = modalEl.querySelector('#eclipse-upd-later');
     if (laterBtn) {
@@ -355,15 +400,33 @@
   const lastSeenVer = store.get('eclipse_last_seen_version');
   if (lastSeenVer && isNewerVer(CURRENT_VER, lastSeenVer)) {
     store.set('eclipse_last_seen_version', CURRENT_VER);
-    const cachedNotes = store.get(`eclipse_release_notes_${CURRENT_VER}`);
-    if (cachedNotes) {
-      showUpdateModal({
-        version: CURRENT_VER,
-        releaseNotes: cachedNotes
-      }, 'changelog');
-    } else {
-      // Fetch changelog from static GitHub CDN latest.json first, then API fallback
-      (async () => {
+    (async () => {
+      let themeRollout = null;
+      try {
+        if (window.EclipseReleaseThemeRollout) {
+          const regRes = await fetch('../shared/release-theme-actions.json');
+          if (regRes.ok) {
+            const registry = await regRes.json();
+            themeRollout = window.EclipseReleaseThemeRollout.evaluateUpgradeRollout({
+              currentVersion: CURRENT_VER,
+              lastSeenVersion: lastSeenVer,
+              registry,
+              storage: localStorage,
+              root: window
+            });
+          }
+        }
+      } catch (_) {}
+
+      const cachedNotes = store.get(`eclipse_release_notes_${CURRENT_VER}`);
+      if (cachedNotes) {
+        showUpdateModal({
+          version: CURRENT_VER,
+          releaseNotes: cachedNotes,
+          themeRollout
+        }, 'changelog');
+      } else {
+        // Fetch changelog from static GitHub CDN latest.json first, then API fallback
         let fetchedNotes = '';
         try {
           const cdnRes = await fetch(`https://github.com/${REPO}/releases/download/v${CURRENT_VER}/latest.json`, {
@@ -388,10 +451,11 @@
 
         showUpdateModal({
           version: CURRENT_VER,
-          releaseNotes: fetchedNotes || `### Nâng Cấp Thành Công Lên v${CURRENT_VER}!\n\n- Tối ưu hóa hiệu năng và vá lỗi hệ thống.\n- Chúc bạn có trải nghiệm nghe nhạc tuyệt vời với Eclipse.`
+          releaseNotes: fetchedNotes || `### Nâng Cấp Thành Công Lên v${CURRENT_VER}!\n\n- Tối ưu hóa hiệu năng và vá lỗi hệ thống.\n- Chúc bạn có trải nghiệm nghe nhạc tuyệt vời với Eclipse.`,
+          themeRollout
         }, 'changelog');
-      })();
-    }
+      }
+    })();
   } else if (!lastSeenVer) {
     store.set('eclipse_last_seen_version', CURRENT_VER);
   }
