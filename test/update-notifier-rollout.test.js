@@ -24,6 +24,7 @@ function createFakeElement(id = '') {
     innerHTML: '',
     textContent: '',
     disabled: false,
+    style: { cssText: '' },
     classList: {
       add() {},
       remove() {},
