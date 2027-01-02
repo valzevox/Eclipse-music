@@ -448,7 +448,9 @@ function runGUI() {
 
   ipcMain.handle('set-seasonal-app-icon', async (_event, season) => {
     try {
-      const iconFile = season === 'tet' ? 'icon-tet.png' : (process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+      const iconFile = season === 'tet'
+        ? 'icon-tet.png'
+        : (season === 'christmas' ? 'icon-christmas.png' : (process.platform === 'win32' ? 'icon.ico' : 'icon.png'));
       const candidate = path.join(__dirname, '..', '..', 'assets', iconFile);
       const fallback = path.join(__dirname, '..', '..', 'assets', 'icon.png');
       const targetPath = fs.existsSync(candidate) ? candidate : fallback;

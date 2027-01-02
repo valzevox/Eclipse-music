@@ -826,7 +826,7 @@
 
   let _lastSeasonalIcon = undefined;
   function syncSeasonalIcon(theme) {
-    const next = theme === 'tet' ? 'tet' : null;
+    const next = theme === 'tet' ? 'tet' : (theme === 'christmas' ? 'christmas' : null);
     if (next === _lastSeasonalIcon) return;
     _lastSeasonalIcon = next;
     try {

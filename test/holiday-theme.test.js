@@ -1120,24 +1120,24 @@ test('N. Seasonal icon lifecycle: cold start, manual toggle, Christmas fallback,
     h.api.sync();
     assert.deepEqual(calls, ['tet']);
 
-    // 2. Manual toggle off -> restores null once
+    // 2. Manual toggle off -> falls back to 'christmas' when in-season Christmas is active
     h.api.setTet(false);
-    assert.deepEqual(calls, ['tet', null]);
+    assert.deepEqual(calls, ['tet', 'christmas']);
 
     // 3. Manual toggle on -> sets 'tet' once
     h.api.setTet(true);
-    assert.deepEqual(calls, ['tet', null, 'tet']);
+    assert.deepEqual(calls, ['tet', 'christmas', 'tet']);
 
-    // 4. Christmas fallback when Tet turns off -> restores null
+    // 4. Christmas fallback when Tet turns off -> switches to 'christmas'
     h.api.set(true);
     h.api.setTet(false);
-    assert.deepEqual(calls, ['tet', null, 'tet', null]);
+    assert.deepEqual(calls, ['tet', 'christmas', 'tet', 'christmas']);
 
     // 5. destroy() when Tet is active -> restores null
     h.api.setTet(true);
-    assert.deepEqual(calls, ['tet', null, 'tet', null, 'tet']);
+    assert.deepEqual(calls, ['tet', 'christmas', 'tet', 'christmas', 'tet']);
     h.api.destroy();
-    assert.deepEqual(calls, ['tet', null, 'tet', null, 'tet', null]);
+    assert.deepEqual(calls, ['tet', 'christmas', 'tet', 'christmas', 'tet', null]);
   } finally {
     h.cleanup();
   }
