@@ -609,7 +609,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         },
         body: JSON.stringify({ target: lang, texts: [str], mode: 'ui' })
       }).then(r => r.json()).then(data => {
-        if (reqGen !== _i18nGeneration) return;
+        if (reqGen !== _i18nGeneration || getSavedUiLang() !== lang) return;
         if (data && data.success && data.translations && data.translations[0]) {
           if (!i18nSessionMap.has(lang)) i18nSessionMap.set(lang, new Map());
           i18nSessionMap.get(lang).set(str, data.translations[0]);
@@ -624,11 +624,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   function tSet(el, str) {
     if (!el) return;
     el.textContent = t(str);
-    const lang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+    const lang = getSavedUiLang();
     if (lang === 'en') return;
     const dict = i18nSessionMap.get(lang);
     if (dict && dict.has(str)) return;
+    const reqGen = _i18nGeneration;
     setTimeout(() => {
+      if (reqGen !== _i18nGeneration || getSavedUiLang() !== lang) return;
       const d = i18nSessionMap.get(lang);
       if (d && d.has(str) && el.isConnected) el.textContent = d.get(str);
     }, 1500);
@@ -4705,6 +4707,10 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           const next = translations[key];
           if (!next) {
             hasUntranslated = true;
+            if (elNode.textContent !== key) {
+              elNode.textContent = key;
+              elNode.dataset.i18nShown = key;
+            }
           } else if (elNode.textContent !== next) {
             elNode.textContent = next;
             elNode.dataset.i18nShown = next;
@@ -4715,8 +4721,14 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           if (!input.dataset.origPlaceholder) input.dataset.origPlaceholder = input.placeholder;
           if (input.dataset.origPlaceholder) {
             const next = translations[input.dataset.origPlaceholder];
-            if (!next) hasUntranslated = true;
-            else if (input.placeholder !== next) input.placeholder = next;
+            if (!next) {
+              hasUntranslated = true;
+              if (input.placeholder !== input.dataset.origPlaceholder) {
+                input.placeholder = input.dataset.origPlaceholder;
+              }
+            } else if (input.placeholder !== next) {
+              input.placeholder = next;
+            }
           }
         });
 
@@ -4727,8 +4739,12 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           const origVal = el._i18n_orig_attrs[attr];
           if (origVal) {
             const next = translations[origVal];
-            if (!next) hasUntranslated = true;
-            else if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+            if (!next) {
+              hasUntranslated = true;
+              if (el.getAttribute(attr) !== origVal) el.setAttribute(attr, origVal);
+            } else if (el.getAttribute(attr) !== next) {
+              el.setAttribute(attr, next);
+            }
           }
         });
 
@@ -4737,8 +4753,12 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           const orig = el.dataset.origTitle;
           if (orig) {
             const next = translations[orig];
-            if (!next) hasUntranslated = true;
-            else if (el.getAttribute('title') !== next) el.setAttribute('title', next);
+            if (!next) {
+              hasUntranslated = true;
+              if (el.getAttribute('title') !== orig) el.setAttribute('title', orig);
+            } else if (el.getAttribute('title') !== next) {
+              el.setAttribute('title', next);
+            }
           }
         });
       } finally {

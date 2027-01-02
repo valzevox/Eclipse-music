@@ -2269,12 +2269,14 @@
     ];
 
     let _welcomeI18nGen = 0;
+    let _welcomeI18nTarget = 'en';
 
     async function translateWelcome(lang) {
       const resolved = window.EclipseLocaleCore
         ? window.EclipseLocaleCore.resolveUiLocale(lang)
         : (lang || 'en');
       _welcomeI18nGen += 1;
+      _welcomeI18nTarget = resolved;
       const reqGen = _welcomeI18nGen;
       bridge.set('eclipse_ui_lang', resolved);
       if (window.EclipseLocaleCore) {
@@ -2336,26 +2338,24 @@
         }
       });
 
-      if (Object.keys(resolvedMap).length > 0) {
-        elements.forEach(el => {
-          if (el._origText && resolvedMap[el._origText]) {
-            el.textContent = resolvedMap[el._origText];
-          }
-        });
-        attrElements.forEach(el => {
-          const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
-          const val = el._origAttrs && el._origAttrs[attr];
-          if (val && resolvedMap[val]) {
-            el.setAttribute(attr, resolvedMap[val]);
-          }
-        });
-      }
+      elements.forEach(el => {
+        if (el._origText) {
+          el.textContent = resolvedMap[el._origText] || el._origText;
+        }
+      });
+      attrElements.forEach(el => {
+        const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
+        const val = el._origAttrs && el._origAttrs[attr];
+        if (val) {
+          el.setAttribute(attr, resolvedMap[val] || val);
+        }
+      });
 
       if (missingTexts.length === 0) return;
 
       try {
         const port = await bridge.serverPort();
-        if (!port || reqGen !== _welcomeI18nGen) return;
+        if (!port || reqGen !== _welcomeI18nGen || _welcomeI18nTarget !== resolved) return;
         const token = (window.electronAPI && window.electronAPI.serverToken) || '';
         const res = await fetch(`http://127.0.0.1:${port}/api/i18n-batch`, {
           method: 'POST',
@@ -2366,7 +2366,7 @@
           body: JSON.stringify({ target: resolved, texts: missingTexts, mode: 'ui' })
         });
         const data = await res.json();
-        if (reqGen !== _welcomeI18nGen) return;
+        if (reqGen !== _welcomeI18nGen || _welcomeI18nTarget !== resolved) return;
         if (data && data.success && Array.isArray(data.translations)) {
           const map = {};
           missingTexts.forEach((orig, idx) => {
