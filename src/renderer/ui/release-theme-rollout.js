@@ -55,56 +55,64 @@
     'holiday-tet': {
       backup(store) {
         return {
-          tetPref: store.get('eclipse_holiday_theme_tet'),
-          xmasPref: store.get('eclipse_holiday_theme')
+          tetPref: store.get('eclipse_tet'),
+          xmasPref: store.get('eclipse_holiday')
         };
       },
       apply(ctx) {
         const holiday = ctx.root && ctx.root.EclipseHoliday;
-        if (holiday && typeof holiday.setTetTheme === 'function') {
-          holiday.setTetTheme('on');
+        if (holiday && typeof holiday.setTet === 'function') {
+          holiday.setTet(true);
+          if (typeof holiday.sync === 'function') holiday.sync();
           return true;
         }
-        ctx.store.set('eclipse_holiday_theme_tet', 'on');
+        ctx.store.set('eclipse_tet', 'on');
+        if (holiday && typeof holiday.sync === 'function') holiday.sync();
         return true;
       },
       revert(ctx, backup) {
         const prev = backup && backup.tetPref;
         const holiday = ctx.root && ctx.root.EclipseHoliday;
         if (prev === null || prev === undefined) {
-          ctx.store.remove('eclipse_holiday_theme_tet');
-          if (holiday && typeof holiday.setTetTheme === 'function') holiday.setTetTheme('auto');
+          ctx.store.remove('eclipse_tet');
         } else {
-          ctx.store.set('eclipse_holiday_theme_tet', prev);
-          if (holiday && typeof holiday.setTetTheme === 'function') holiday.setTetTheme(prev);
+          ctx.store.set('eclipse_tet', prev);
+          if (holiday && typeof holiday.setTet === 'function') {
+            holiday.setTet(prev === 'on' || prev === '1');
+          }
         }
+        if (holiday && typeof holiday.sync === 'function') holiday.sync();
       }
     },
     'holiday-christmas': {
       backup(store) {
         return {
-          xmasPref: store.get('eclipse_holiday_theme')
+          xmasPref: store.get('eclipse_holiday')
         };
       },
       apply(ctx) {
         const holiday = ctx.root && ctx.root.EclipseHoliday;
-        if (holiday && typeof holiday.setTheme === 'function') {
-          holiday.setTheme('on');
+        if (holiday && typeof holiday.set === 'function') {
+          holiday.set(true);
+          if (typeof holiday.sync === 'function') holiday.sync();
           return true;
         }
-        ctx.store.set('eclipse_holiday_theme', 'on');
+        ctx.store.set('eclipse_holiday', 'on');
+        if (holiday && typeof holiday.sync === 'function') holiday.sync();
         return true;
       },
       revert(ctx, backup) {
         const prev = backup && backup.xmasPref;
         const holiday = ctx.root && ctx.root.EclipseHoliday;
         if (prev === null || prev === undefined) {
-          ctx.store.remove('eclipse_holiday_theme');
-          if (holiday && typeof holiday.setTheme === 'function') holiday.setTheme('auto');
+          ctx.store.remove('eclipse_holiday');
         } else {
-          ctx.store.set('eclipse_holiday_theme', prev);
-          if (holiday && typeof holiday.setTheme === 'function') holiday.setTheme(prev);
+          ctx.store.set('eclipse_holiday', prev);
+          if (holiday && typeof holiday.set === 'function') {
+            holiday.set(prev === 'on');
+          }
         }
+        if (holiday && typeof holiday.sync === 'function') holiday.sync();
       }
     }
   };

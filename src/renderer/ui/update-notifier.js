@@ -396,10 +396,9 @@
     }
   }
 
-  // Handle post-update changelog (Got it)
+  // Handle post-update changelog (Got it) & rollout crash/decision recovery
   const lastSeenVer = store.get('eclipse_last_seen_version');
   if (lastSeenVer && isNewerVer(CURRENT_VER, lastSeenVer)) {
-    store.set('eclipse_last_seen_version', CURRENT_VER);
     (async () => {
       let themeRollout = null;
       try {
@@ -417,6 +416,9 @@
           }
         }
       } catch (_) {}
+
+      // Persist last-seen version only after rollout evaluation/persistence completes
+      store.set('eclipse_last_seen_version', CURRENT_VER);
 
       const cachedNotes = store.get(`eclipse_release_notes_${CURRENT_VER}`);
       if (cachedNotes) {
@@ -458,5 +460,38 @@
     })();
   } else if (!lastSeenVer) {
     store.set('eclipse_last_seen_version', CURRENT_VER);
+  } else if (window.EclipseReleaseThemeRollout) {
+    (async () => {
+      try {
+        const rawState = localStorage.getItem(window.EclipseReleaseThemeRollout.STATE_KEY);
+        if (!rawState) return;
+        const parsed = JSON.parse(rawState);
+        if (!parsed || parsed.version !== CURRENT_VER) return;
+        if (parsed.status !== 'pending_apply' && parsed.status !== 'applied') return;
+
+        let registry = { schemaVersion: 1, releases: {} };
+        try {
+          const regRes = await fetch('../shared/release-theme-actions.json');
+          if (regRes.ok) registry = await regRes.json();
+        } catch (_) {}
+
+        const themeRollout = window.EclipseReleaseThemeRollout.evaluateUpgradeRollout({
+          currentVersion: CURRENT_VER,
+          lastSeenVersion: lastSeenVer,
+          registry,
+          storage: localStorage,
+          root: window
+        });
+
+        if (themeRollout && themeRollout.active) {
+          const cachedNotes = store.get(`eclipse_release_notes_${CURRENT_VER}`);
+          showUpdateModal({
+            version: CURRENT_VER,
+            releaseNotes: cachedNotes || `### Nâng Cấp Thành Công Lên v${CURRENT_VER}!\n\n- Vui lòng xác nhận giữ hoặc hoàn tác giao diện mới.`,
+            themeRollout
+          }, 'changelog');
+        }
+      } catch (_) {}
+    })();
   }
 })();

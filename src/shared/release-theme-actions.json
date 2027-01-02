@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "releases": {
-    "1.6.2": {
+    "1.6.3": {
       "featuredThemeId": "holiday-tet",
       "introducedThemeIds": [
         "holiday-tet"
@@ -9,7 +9,7 @@
       "autoApplyOnUpgrade": true,
       "notification": {
         "title": "Giao diện Tết mới đã được áp dụng",
-        "description": "Phiên bản v1.6.2 mang đến giao diện Tết đặc biệt. Bạn có thể giữ nguyên, hoàn tác về giao diện trước đó, hoặc mở Cài đặt Giao diện.",
+        "description": "Phiên bản v1.6.3 mang đến giao diện Tết đặc biệt. Bạn có thể giữ nguyên, hoàn tác về giao diện trước đó, hoặc mở Cài đặt Giao diện.",
         "keepLabel": "Giữ giao diện mới",
         "revertLabel": "Hoàn tác giao diện cũ",
         "settingsLabel": "Mở Cài đặt Giao diện"
