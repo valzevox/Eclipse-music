@@ -77,9 +77,6 @@
           ctx.store.remove('eclipse_tet');
         } else {
           ctx.store.set('eclipse_tet', prev);
-          if (holiday && typeof holiday.setTet === 'function') {
-            holiday.setTet(prev === 'on' || prev === '1');
-          }
         }
         if (holiday && typeof holiday.sync === 'function') holiday.sync();
       }
@@ -108,9 +105,6 @@
           ctx.store.remove('eclipse_holiday');
         } else {
           ctx.store.set('eclipse_holiday', prev);
-          if (holiday && typeof holiday.set === 'function') {
-            holiday.set(prev === 'on');
-          }
         }
         if (holiday && typeof holiday.sync === 'function') holiday.sync();
       }

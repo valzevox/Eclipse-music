@@ -1,0 +1,276 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const notifierSrc = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'ui', 'update-notifier.js'), 'utf8');
+const rollout = require('../src/renderer/ui/release-theme-rollout.js');
+
+function createStorage(initial = {}) {
+  const map = new Map(Object.entries(initial).map(([k, v]) => [k, String(v)]));
+  return {
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(k, String(v)); },
+    removeItem(k) { map.delete(k); }
+  };
+}
+
+function createFakeElement(id = '') {
+  const listeners = {};
+  return {
+    id,
+    innerHTML: '',
+    textContent: '',
+    disabled: false,
+    classList: {
+      add() {},
+      remove() {},
+      contains() { return false; }
+    },
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+    querySelector() { return createFakeElement(); },
+    querySelectorAll() { return []; },
+    click() { if (listeners.click) listeners.click(); }
+  };
+}
+
+async function runStartupHarness({
+  currentVersion = '1.6.3',
+  initialStorage = {},
+  fetchHandler,
+  rolloutImpl = rollout
+}) {
+  const localStorage = createStorage(initialStorage);
+  const store = {
+    get(k) { return localStorage.getItem(k); },
+    set(k, v) { localStorage.setItem(k, v); },
+    remove(k) { localStorage.removeItem(k); }
+  };
+
+  const modalEvents = [];
+  const holidayCalls = [];
+  const windowObj = {
+    store,
+    localStorage,
+    EclipseReleaseThemeRollout: rolloutImpl,
+    EclipseHoliday: {
+      setTet(v) { holidayCalls.push(['setTet', v]); },
+      set(v) { holidayCalls.push(['set', v]); },
+      sync() { holidayCalls.push(['sync']); }
+    },
+    electronAPI: {
+      getAppVersion: async () => currentVersion,
+      onUpdateAvailable: () => {},
+      onUpdateDownloadProgress: () => {},
+      onUpdateDownloaded: () => {},
+      onUpdateError: () => {}
+    },
+    openSettings: () => {}
+  };
+
+  const documentObj = {
+    getElementById(id) {
+      if (id === 'update-modal') {
+        return {
+          ...createFakeElement(id),
+          classList: {
+            add(c) { modalEvents.push(['add', c]); },
+            remove(c) { modalEvents.push(['remove', c]); },
+            contains() { return false; }
+          }
+        };
+      }
+      return createFakeElement(id);
+    },
+    createElement() { return createFakeElement(); },
+    body: createFakeElement('body')
+  };
+
+  const context = vm.createContext({
+    window: windowObj,
+    document: documentObj,
+    localStorage,
+    store,
+    fetch: fetchHandler,
+    console,
+    setTimeout,
+    clearTimeout,
+    Promise,
+    JSON,
+    URL
+  });
+  windowObj.window = windowObj;
+
+  vm.runInContext(notifierSrc, context, { filename: 'update-notifier.js' });
+  // Allow async startup IIFEs and microtasks to settle
+  await new Promise((r) => setTimeout(r, 30));
+
+  return { localStorage, modalEvents, holidayCalls };
+}
+
+const VALID_REGISTRY = {
+  schemaVersion: 1,
+  releases: {
+    '1.6.3': {
+      featuredThemeId: 'holiday-tet',
+      introducedThemeIds: ['holiday-tet'],
+      autoApplyOnUpgrade: true,
+      notification: {
+        title: 'Tet theme',
+        description: 'Desc',
+        keepLabel: 'Keep',
+        revertLabel: 'Revert',
+        settingsLabel: 'Settings'
+      }
+    }
+  }
+};
+
+test('update-notifier startup: valid registry with rollout advances last_seen_version and applies theme', async () => {
+  const { localStorage, holidayCalls } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: '1.6.2',
+      eclipse_tet: 'off',
+      eclipse_release_notes_1.6.3: 'Notes'
+    },
+    fetchHandler: async (url) => {
+      if (String(url).includes('release-theme-actions.json')) {
+        return { ok: true, json: async () => VALID_REGISTRY };
+      }
+      return { ok: false };
+    }
+  });
+
+  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.3');
+  assert.ok(holidayCalls.some((c) => c[0] === 'setTet' && c[1] === true));
+  const state = JSON.parse(localStorage.getItem(rollout.STATE_KEY));
+  assert.equal(state.status, 'applied');
+});
+
+test('update-notifier startup: valid registry with no rollout for version advances last_seen_version', async () => {
+  const { localStorage } = await runStartupHarness({
+    currentVersion: '1.6.4',
+    initialStorage: {
+      eclipse_last_seen_version: '1.6.3',
+      eclipse_release_notes_1.6.4: 'Notes'
+    },
+    fetchHandler: async (url) => {
+      if (String(url).includes('release-theme-actions.json')) {
+        return { ok: true, json: async () => VALID_REGISTRY };
+      }
+      return { ok: false };
+    }
+  });
+
+  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.4');
+});
+
+test('update-notifier startup: registry fetch failure does NOT advance last_seen_version', async () => {
+  const { localStorage } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: '1.6.2',
+      eclipse_release_notes_1.6.3: 'Notes'
+    },
+    fetchHandler: async (url) => {
+      if (String(url).includes('release-theme-actions.json')) {
+        throw new Error('network error');
+      }
+      return { ok: false };
+    }
+  });
+
+  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.2');
+});
+
+test('update-notifier startup: invalid registry JSON does NOT advance last_seen_version', async () => {
+  const { localStorage } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: '1.6.2',
+      eclipse_release_notes_1.6.3: 'Notes'
+    },
+    fetchHandler: async (url) => {
+      if (String(url).includes('release-theme-actions.json')) {
+        return { ok: true, json: async () => { throw new SyntaxError('Unexpected token'); } };
+      }
+      return { ok: false };
+    }
+  });
+
+  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.2');
+});
+
+test('update-notifier startup: rollout evaluation error does NOT advance last_seen_version', async () => {
+  const { localStorage } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: '1.6.2',
+      eclipse_release_notes_1.6.3: 'Notes'
+    },
+    fetchHandler: async (url) => {
+      if (String(url).includes('release-theme-actions.json')) {
+        return { ok: true, json: async () => VALID_REGISTRY };
+      }
+      return { ok: false };
+    },
+    rolloutImpl: {
+      ...rollout,
+      evaluateUpgradeRollout() { throw new Error('eval boom'); }
+    }
+  });
+
+  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.2');
+});
+
+test('update-notifier startup: pending_apply crash recovery and unresolved applied recovery', async () => {
+  // pending_apply recovery
+  const pending = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: '1.6.3',
+      eclipse_release_notes_1.6.3: 'Notes',
+      [rollout.STATE_KEY]: JSON.stringify({
+        version: '1.6.3',
+        previousVersion: '1.6.2',
+        themeId: 'holiday-tet',
+        status: 'pending_apply',
+        backup: { tetPref: 'off' }
+      })
+    },
+    fetchHandler: async (url) => {
+      if (String(url).includes('release-theme-actions.json')) {
+        return { ok: true, json: async () => VALID_REGISTRY };
+      }
+      return { ok: false };
+    }
+  });
+  assert.equal(JSON.parse(pending.localStorage.getItem(rollout.STATE_KEY)).status, 'applied');
+  assert.ok(pending.modalEvents.some((e) => e[0] === 'add' && e[1] === 'visible'));
+
+  // unresolved applied recovery
+  const applied = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: '1.6.3',
+      eclipse_release_notes_1.6.3: 'Notes',
+      [rollout.STATE_KEY]: JSON.stringify({
+        version: '1.6.3',
+        previousVersion: '1.6.2',
+        themeId: 'holiday-tet',
+        status: 'applied',
+        backup: { tetPref: 'off' }
+      })
+    },
+    fetchHandler: async (url) => {
+      if (String(url).includes('release-theme-actions.json')) {
+        return { ok: true, json: async () => VALID_REGISTRY };
+      }
+      return { ok: false };
+    }
+  });
+  assert.ok(applied.modalEvents.some((e) => e[0] === 'add' && e[1] === 'visible'));
+});

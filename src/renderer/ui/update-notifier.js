@@ -401,24 +401,33 @@
   if (lastSeenVer && isNewerVer(CURRENT_VER, lastSeenVer)) {
     (async () => {
       let themeRollout = null;
+      let rolloutEvaluated = false;
       try {
         if (window.EclipseReleaseThemeRollout) {
           const regRes = await fetch('../shared/release-theme-actions.json');
           if (regRes.ok) {
             const registry = await regRes.json();
-            themeRollout = window.EclipseReleaseThemeRollout.evaluateUpgradeRollout({
-              currentVersion: CURRENT_VER,
-              lastSeenVersion: lastSeenVer,
-              registry,
-              storage: localStorage,
-              root: window
-            });
+            if (registry && typeof registry === 'object') {
+              themeRollout = window.EclipseReleaseThemeRollout.evaluateUpgradeRollout({
+                currentVersion: CURRENT_VER,
+                lastSeenVersion: lastSeenVer,
+                registry,
+                storage: localStorage,
+                root: window
+              });
+              rolloutEvaluated = true;
+            }
           }
+        } else {
+          rolloutEvaluated = true;
         }
       } catch (_) {}
 
       // Persist last-seen version only after rollout evaluation/persistence completes
-      store.set('eclipse_last_seen_version', CURRENT_VER);
+      // (or a valid registry explicitly confirms no rollout is configured for CURRENT_VER)
+      if (rolloutEvaluated) {
+        store.set('eclipse_last_seen_version', CURRENT_VER);
+      }
 
       const cachedNotes = store.get(`eclipse_release_notes_${CURRENT_VER}`);
       if (cachedNotes) {

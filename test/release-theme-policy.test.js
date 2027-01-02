@@ -101,3 +101,104 @@ test('rollout applies on upgrade, supports keep and revert, and recovers from cr
   const kept = rollout.keepRolloutTheme({ storage: crashStorage });
   assert.equal(kept.status, 'resolved');
 });
+
+test('revert restores exact raw seasonal preferences without normalizing via setTet/set', () => {
+  const cases = [undefined, 'on', 'off', '1', '0'];
+
+  for (const initialVal of cases) {
+    // Tet rollout revert
+    const tetInitial = {
+      eclipse_holiday: '1',
+      eclipse_app_icon: 'tet-icon'
+    };
+    if (initialVal !== undefined) tetInitial.eclipse_tet = initialVal;
+    const tetStorage = createMemoryStorage(tetInitial);
+    const tetCalls = [];
+    const tetRoot = {
+      EclipseHoliday: {
+        setTet(val) {
+          tetCalls.push(['setTet', val]);
+          // Simulate seasonal-window normalization that would overwrite '1'/'0' if called on revert
+          tetStorage.setItem('eclipse_tet', val ? 'on' : 'off');
+        },
+        sync() { tetCalls.push(['sync']); }
+      }
+    };
+    const tetRegistry = {
+      schemaVersion: 1,
+      releases: {
+        '1.6.3': {
+          featuredThemeId: 'holiday-tet',
+          introducedThemeIds: ['holiday-tet'],
+          autoApplyOnUpgrade: true,
+          notification: { title: 'T', keepLabel: 'K', revertLabel: 'R' }
+        }
+      }
+    };
+    rollout.evaluateUpgradeRollout({
+      currentVersion: '1.6.3',
+      lastSeenVersion: '1.6.2',
+      registry: tetRegistry,
+      storage: tetStorage,
+      root: tetRoot
+    });
+    tetCalls.length = 0;
+    const tetReverted = rollout.revertRolloutTheme({ storage: tetStorage, root: tetRoot });
+    assert.equal(tetReverted.status, 'reverted');
+    assert.equal(tetStorage.getItem('eclipse_tet'), initialVal === undefined ? null : initialVal);
+    assert.equal(tetStorage.getItem('eclipse_holiday'), '1');
+    assert.equal(tetStorage.getItem('eclipse_app_icon'), 'tet-icon');
+    assert.deepEqual(tetCalls, [['sync']]);
+
+    // Christmas rollout revert
+    const xmasInitial = {
+      eclipse_tet: '1',
+      eclipse_app_icon: 'xmas-icon'
+    };
+    if (initialVal !== undefined) xmasInitial.eclipse_holiday = initialVal;
+    const xmasStorage = createMemoryStorage(xmasInitial);
+    const xmasCalls = [];
+    const xmasRoot = {
+      EclipseHoliday: {
+        set(val) {
+          xmasCalls.push(['set', val]);
+          xmasStorage.setItem('eclipse_holiday', val ? 'on' : 'off');
+        },
+        sync() { xmasCalls.push(['sync']); }
+      }
+    };
+    const xmasRegistry = {
+      schemaVersion: 1,
+      releases: {
+        '1.6.3': {
+          featuredThemeId: 'holiday-christmas',
+          introducedThemeIds: ['holiday-christmas'],
+          autoApplyOnUpgrade: true,
+          notification: { title: 'X', keepLabel: 'K', revertLabel: 'R' }
+        }
+      }
+    };
+    rollout.evaluateUpgradeRollout({
+      currentVersion: '1.6.3',
+      lastSeenVersion: '1.6.2',
+      registry: xmasRegistry,
+      storage: xmasStorage,
+      root: xmasRoot
+    });
+    xmasCalls.length = 0;
+    const xmasReverted = rollout.revertRolloutTheme({ storage: xmasStorage, root: xmasRoot });
+    assert.equal(xmasReverted.status, 'reverted');
+    assert.equal(xmasStorage.getItem('eclipse_holiday'), initialVal === undefined ? null : initialVal);
+    assert.equal(xmasStorage.getItem('eclipse_tet'), '1');
+    assert.equal(xmasStorage.getItem('eclipse_app_icon'), 'xmas-icon');
+    assert.deepEqual(xmasCalls, [['sync']]);
+  }
+});
+
+test('version registry targets 1.6.3 while package.json remains at 1.6.2', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+  assert.equal(pkg.version, '1.6.2');
+  assert.ok(registry.releases['1.6.3']);
+  assert.equal(registry.releases['1.6.3'].featuredThemeId, 'holiday-tet');
+});
