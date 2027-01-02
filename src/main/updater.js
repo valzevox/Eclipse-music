@@ -417,13 +417,203 @@ async function sha256FileHex(filePath) {
   });
 }
 
+const WINDOWS_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+function isWindowsLockError(err) {
+  return Boolean(err && WINDOWS_LOCK_CODES.has(err.code));
+}
+
+async function waitForWriteStreamClose(stream, timeoutMs = 5000) {
+  if (!stream || stream.closed === true) return;
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      stream.removeListener('close', onClose);
+      stream.removeListener('error', onError);
+    };
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      if (stream.closed === true) onClose();
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const err = new Error('Timed out waiting for write stream to close');
+      err.code = 'STREAM_CLOSE_TIMEOUT';
+      reject(err);
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    stream.once('close', onClose);
+    stream.on('error', onError);
+
+    if (stream.closed === true) {
+      onClose();
+    }
+  });
+}
+
+function createUniqueAttemptDir(tempRoot, version) {
+  const cleanVer = String(version || '0.0.0').replace(/^v/i, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const randomId = typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : crypto.randomBytes(8).toString('hex');
+  const attemptDir = path.join(tempRoot, 'EclipseUpdater', `v${cleanVer}`, randomId);
+  fs.mkdirSync(attemptDir, { recursive: true });
+  return { attemptDir, attemptId: randomId, version: cleanVer };
+}
+
+function readAttemptMetadata(attemptDir) {
+  try {
+    const metaPath = path.join(attemptDir, 'metadata.json');
+    if (!fs.existsSync(metaPath)) return null;
+    const raw = fs.readFileSync(metaPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeAttemptMetadata(attemptDir, meta) {
+  try {
+    fs.mkdirSync(attemptDir, { recursive: true });
+    const metaPath = path.join(attemptDir, 'metadata.json');
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+  } catch (_) {}
+}
+
+async function renameWithWindowsRetry(partPath, destPath, options = {}) {
+  const maxAttempts = Math.max(1, Number(options.maxAttempts) || 5);
+  const baseDelayMs = Math.max(1, Number(options.baseDelayMs) || 80);
+  const fsOps = options.fsOps || fs;
+  const attemptMeta = options.attemptMeta || {};
+
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      if (fsOps.existsSync(destPath)) {
+        try {
+          fsOps.unlinkSync(destPath);
+        } catch (unlinkErr) {
+          if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+            throw unlinkErr;
+          }
+        }
+      }
+      fsOps.renameSync(partPath, destPath);
+      return destPath;
+    } catch (err) {
+      lastErr = err;
+      if (!isWindowsLockError(err)) {
+        throw err;
+      }
+      const delayMs = Math.min(baseDelayMs * Math.pow(2, attempt), 1000);
+      logStage('finalize-retry', `Finalization locked (${err.code}), retrying (${attempt + 1}/${maxAttempts})`, {
+        code: err.code,
+        attempt: attempt + 1,
+        maxAttempts,
+        delayMs,
+        version: attemptMeta.version || null,
+        assetName: attemptMeta.assetName || null,
+        attemptId: attemptMeta.attemptId || null
+      });
+      if (attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+
+  const lockErr = new Error(
+    `FINALIZE_LOCKED: Could not finalize installer due to file lock (${lastErr?.code || 'EPERM'}). Verified .part preserved.`
+  );
+  lockErr.code = 'FINALIZE_LOCKED';
+  lockErr.stage = 'finalize';
+  lockErr.causeCode = lastErr?.code || 'EPERM';
+  lockErr.partPath = partPath;
+  lockErr.destPath = destPath;
+  throw lockErr;
+}
+
+async function verifyPartFile(part, expectedSize, expectedSha512, expectedSha256) {
+  if (expectedSize > 0) {
+    const actualDiskSize = fs.statSync(part).size;
+    if (actualDiskSize !== expectedSize) {
+      throw new Error(`Size mismatch: expected ${expectedSize}, got ${actualDiskSize}`);
+    }
+  }
+
+  if (expectedSha512) {
+    logStage('verify', 'Verifying sha512 hash...');
+    const actualSha512 = await sha512FileBase64(part);
+    if (actualSha512.trim() !== expectedSha512.trim()) {
+      throw new Error(`Checksum mismatch! Expected sha512: ${expectedSha512}, got: ${actualSha512}`);
+    }
+    logStage('verify', 'SHA-512 verification passed.');
+  } else if (expectedSha256) {
+    logStage('verify', 'Verifying sha256 hash...');
+    const actualSha256 = await sha256FileHex(part);
+    if (actualSha256 !== expectedSha256.trim().toLowerCase()) {
+      throw new Error(`Checksum mismatch! Expected sha256: ${expectedSha256}, got: ${actualSha256}`);
+    }
+    logStage('verify', 'SHA-256 verification passed.');
+  }
+}
+
 async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, onProgress, options = {}) {
   const part = dest + '.part';
+  const expectedSha256 = options && options.expectedSha256 ? options.expectedSha256 : null;
+  const attemptMeta = {
+    version: options?.targetVersion || null,
+    assetName: options?.assetName || null,
+    attemptId: options?.attemptId || null
+  };
+
+  // Validate metadata if provided
+  if (options?.metadata && (options?.targetVersion || options?.assetName)) {
+    const metaVer = options.metadata.version ? String(options.metadata.version).replace(/^v/i, '') : null;
+    const tgtVer = options.targetVersion ? String(options.targetVersion).replace(/^v/i, '') : null;
+    if ((tgtVer && metaVer && metaVer !== tgtVer) ||
+        (options.assetName && options.metadata.assetName && options.metadata.assetName !== options.assetName)) {
+      try { fs.unlinkSync(part); } catch (_) {}
+    }
+  }
+
   let existingBytes = 0;
   if (fs.existsSync(part)) {
     try {
       existingBytes = fs.statSync(part).size;
     } catch (_) { existingBytes = 0; }
+  }
+
+  // If existing .part is already complete and passes checksum, skip HTTP download and finalize directly
+  if (existingBytes > 0 && expectedSize > 0 && existingBytes === expectedSize && (expectedSha512 || expectedSha256)) {
+    try {
+      if (typeof onProgress === 'function') onProgress(99, existingBytes, expectedSize, 'verifying');
+      await verifyPartFile(part, expectedSize, expectedSha512, expectedSha256);
+      if (typeof onProgress === 'function') onProgress(99, existingBytes, expectedSize, 'finalizing');
+      await renameWithWindowsRetry(part, dest, {
+        maxAttempts: options?.renameMaxAttempts,
+        baseDelayMs: options?.renameBaseDelayMs,
+        fsOps: options?.fsOps,
+        attemptMeta
+      });
+      logStage('download', 'Finalized existing verified .part without re-downloading', { dest, totalBytes: existingBytes });
+      return dest;
+    } catch (err) {
+      if (err && err.code === 'FINALIZE_LOCKED') {
+        throw err;
+      }
+      try { fs.unlinkSync(part); } catch (_) {}
+      existingBytes = 0;
+    }
   }
 
   const ac = new AbortController();
@@ -438,15 +628,52 @@ async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, o
   logStage('download', `Starting download: ${url}`, { existingBytes, dest });
 
   const res = await httpFetch(url, { headers, redirect: 'follow', signal: ac.signal });
-  if (!res.ok && res.status !== 206) {
+  if (!res.ok && res.status !== 206 && res.status !== 416) {
+    clearTimeout(idle);
     throw new Error(`Download HTTP error: ${res.status}`);
   }
 
   const rangeDecision = decideRangeResume(res.status, existingBytes, expectedSize);
+
+  if (rangeDecision.mode === 'complete') {
+    clearTimeout(idle);
+    try { await res.body?.cancel?.(); } catch (_) {}
+    if (typeof onProgress === 'function') onProgress(99, existingBytes, expectedSize, 'verifying');
+    try {
+      await verifyPartFile(part, expectedSize, expectedSha512, expectedSha256);
+    } catch (verifyErr) {
+      try { fs.unlinkSync(part); } catch (_) {}
+      throw verifyErr;
+    }
+    if (typeof onProgress === 'function') onProgress(99, existingBytes, expectedSize, 'finalizing');
+    await renameWithWindowsRetry(part, dest, {
+      maxAttempts: options?.renameMaxAttempts,
+      baseDelayMs: options?.renameBaseDelayMs,
+      fsOps: options?.fsOps,
+      attemptMeta
+    });
+    logStage('download', 'Recovered and finalized complete .part on HTTP 416', { dest, totalBytes: existingBytes });
+    return dest;
+  }
+
+  if (rangeDecision.mode === 'discard') {
+    clearTimeout(idle);
+    try { await res.body?.cancel?.(); } catch (_) {}
+    try { fs.unlinkSync(part); } catch (_) {}
+    if (!options?._retried416) {
+      return downloadFileWithResume(url, dest, expectedSize, expectedSha512, onProgress, {
+        ...options,
+        _retried416: true
+      });
+    }
+    throw new Error('HTTP 416 Range Not Satisfiable after discarding invalid .part');
+  }
+
   const contentLength = Number(res.headers.get('content-length')) || 0;
   const total = contentLength ? (rangeDecision.startByte + contentLength) : (expectedSize || 0);
 
   if (expectedSize > 0 && total > 0 && total !== expectedSize) {
+    clearTimeout(idle);
     try { fs.unlinkSync(part); } catch (_) {}
     try { await res.body?.cancel?.(); } catch (_) {}
     throw new Error(`Size mismatch: expected ${expectedSize}, got ${total}`);
@@ -473,11 +700,12 @@ async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, o
       if (!writeStream.write(chunk)) await once(writeStream, 'drain');
       if (total > 0 && typeof onProgress === 'function') {
         const pct = Math.min(99, Math.round((received / total) * 100));
-        onProgress(pct, received, total);
+        onProgress(pct, received, total, 'downloading');
       }
     }
     writeStream.end();
     await once(writeStream, 'finish');
+    await waitForWriteStreamClose(writeStream);
     if (outError) throw outError;
 
     if (total > 0 && received !== total) {
@@ -485,41 +713,28 @@ async function downloadFileWithResume(url, dest, expectedSize, expectedSha512, o
       throw new Error(`Incomplete download: received ${received} of ${total} bytes`);
     }
 
-    // Verify actual file size on disk (critical for chunked/unknown Content-Length)
-    if (expectedSize > 0) {
-      const actualDiskSize = fs.statSync(part).size;
-      if (actualDiskSize !== expectedSize) {
-        try { fs.unlinkSync(part); } catch (_) {}
-        throw new Error(`Size mismatch: expected ${expectedSize}, got ${actualDiskSize}`);
-      }
+    if (typeof onProgress === 'function') onProgress(99, received, total || expectedSize, 'verifying');
+    try {
+      await verifyPartFile(part, expectedSize, expectedSha512, expectedSha256);
+    } catch (verifyErr) {
+      try { fs.unlinkSync(part); } catch (_) {}
+      throw verifyErr;
     }
 
-    // Verify SHA-512 base64 if expected
-    if (expectedSha512) {
-      logStage('verify', 'Verifying sha512 hash...');
-      const actualSha512 = await sha512FileBase64(part);
-      if (actualSha512.trim() !== expectedSha512.trim()) {
-        try { fs.unlinkSync(part); } catch (_) {}
-        throw new Error(`Checksum mismatch! Expected sha512: ${expectedSha512}, got: ${actualSha512}`);
-      }
-      logStage('verify', 'SHA-512 verification passed.');
-    } else if (options && options.expectedSha256) {
-      logStage('verify', 'Verifying sha256 hash...');
-      const actualSha256 = await sha256FileHex(part);
-      if (actualSha256 !== options.expectedSha256.trim().toLowerCase()) {
-        try { fs.unlinkSync(part); } catch (_) {}
-        throw new Error(`Checksum mismatch! Expected sha256: ${options.expectedSha256}, got: ${actualSha256}`);
-      }
-      logStage('verify', 'SHA-256 verification passed.');
-    }
+    if (typeof onProgress === 'function') onProgress(99, received, total || expectedSize, 'finalizing');
+    await renameWithWindowsRetry(part, dest, {
+      maxAttempts: options?.renameMaxAttempts,
+      baseDelayMs: options?.renameBaseDelayMs,
+      fsOps: options?.fsOps,
+      attemptMeta
+    });
 
-    try { fs.unlinkSync(dest); } catch (_) {}
-    fs.renameSync(part, dest);
     logStage('download', 'Download completed successfully', { dest, totalBytes: received });
     return dest;
   } catch (err) {
     try { writeStream.destroy(); } catch (_) {}
-    if (rangeDecision.mode === 'overwrite') {
+    await waitForWriteStreamClose(writeStream);
+    if (rangeDecision.mode === 'overwrite' && err?.code !== 'FINALIZE_LOCKED') {
       try { fs.unlinkSync(part); } catch (_) {}
     }
     logStage('download-error', err.message);
@@ -1069,14 +1284,33 @@ function initUpdater(getWindow, hooks = {}) {
     isDownloading = true;
     const targetVer = activeManifest.version;
     const assetName = activeManifest.assetName || `eclipse-${targetVer}-win-x64.exe`;
-    const dest = path.join(app.getPath('temp'), assetName);
 
     // Track attempt in update-state
     const state = readUpdateState();
+    let attemptDir = state.lastAttemptDir;
+    let attemptId = state.lastAttemptId;
+    let existingMeta = attemptDir ? readAttemptMetadata(attemptDir) : null;
+
+    if (!attemptDir || !existingMeta || existingMeta.version !== targetVer || existingMeta.assetName !== assetName) {
+      const created = createUniqueAttemptDir(app.getPath('temp'), targetVer);
+      attemptDir = created.attemptDir;
+      attemptId = created.attemptId;
+      existingMeta = {
+        version: targetVer,
+        assetName,
+        attemptId,
+        createdAt: new Date().toISOString()
+      };
+      writeAttemptMetadata(attemptDir, existingMeta);
+    }
+
+    const dest = path.join(attemptDir, 'installer.exe');
     state.lastAttemptedVersion = targetVer;
+    state.lastAttemptDir = attemptDir;
+    state.lastAttemptId = attemptId;
     writeUpdateState(state);
 
-    send('update-progress', { percent: 1 });
+    send('update-progress', { percent: 1, stage: 'downloading' });
 
     try {
       const parsedDigest = activeManifest.sha256
@@ -1094,10 +1328,16 @@ function initUpdater(getWindow, hooks = {}) {
         dest,
         activeManifest.size || 0,
         expectedSha512,
-        (pct, received, total) => {
-          send('update-progress', { percent: pct, received, total });
+        (pct, received, total, stage = 'downloading') => {
+          send('update-progress', { percent: pct, received, total, stage });
         },
-        { expectedSha256 }
+        {
+          expectedSha256,
+          targetVersion: targetVer,
+          assetName,
+          attemptId,
+          metadata: existingMeta
+        }
       );
 
       pendingInstallerPath = dest;
@@ -1116,12 +1356,18 @@ function initUpdater(getWindow, hooks = {}) {
       send('update-ready', {
         version: targetVer,
         canInstallNow: true,
-        canInstallOnQuit: true
+        canInstallOnQuit: true,
+        stage: 'ready'
       });
       return { ok: true, dest };
     } catch (err) {
       isDownloading = false;
-      send('update-error', { stage: 'download', message: err.message });
+      send('update-error', {
+        stage: err?.stage || (err?.code === 'FINALIZE_LOCKED' ? 'finalize' : 'download'),
+        code: err?.code || null,
+        canRetryFinalize: err?.code === 'FINALIZE_LOCKED',
+        message: err.message
+      });
       throw err;
     }
   };
@@ -1215,5 +1461,8 @@ module.exports = {
   downloadFileWithResume,
   executeInstaller,
   checkAndUpdateYtDlp,
-  hasPendingQuitInstall
+  hasPendingQuitInstall,
+  waitForWriteStreamClose,
+  renameWithWindowsRetry,
+  createUniqueAttemptDir
 };

@@ -12004,12 +12004,21 @@ function bindCoverHoldZoom(wrapEl) {
     }
 
     if (api && api.onUpdateError) {
-      api.onUpdateError((err) => manualUpdateController.handleUpdateError(err));
+      api.onUpdateError((err) => {
+        if (err && err.code === 'FINALIZE_LOCKED') {
+          const spinnerLabel = document.getElementById('update-spinner-label');
+          const msg = 'File cài đặt đang bị khóa tạm thời (antivirus hoặc tiến trình khác). Bấm "Cập nhật ngay" để hoàn tất lại mà không cần tải lại.';
+          if (spinnerLabel) spinnerLabel.textContent = msg;
+          if (typeof showToast === 'function') showToast(msg, 'error');
+        }
+        manualUpdateController.handleUpdateError(err);
+      });
     }
 
     if (api && api.onUpdateProgress) {
       api.onUpdateProgress((d) => {
         const pct = Math.min(100, Math.max(0, Math.round(d?.percent || 0)));
+        const stage = d?.stage || (pct >= 100 ? 'ready' : (pct >= 99 ? 'verifying' : 'downloading'));
         const wrap = document.getElementById('update-progress-wrap');
         const fill = document.getElementById('update-progress-fill');
         const label = document.getElementById('update-progress-label');
@@ -12018,7 +12027,13 @@ function bindCoverHoldZoom(wrapEl) {
         if (fill) fill.style.width = pct + '%';
         if (label) label.textContent = pct + '%';
         if (spinnerLabel) {
-          spinnerLabel.textContent = pct >= 100 ? 'Installing & restarting Eclipse...' : `Downloading update (${pct}%)...`;
+          if (stage === 'ready' || pct >= 100) {
+            spinnerLabel.textContent = 'Installing & restarting Eclipse...';
+          } else if (stage === 'verifying' || stage === 'finalizing' || pct === 99) {
+            spinnerLabel.textContent = 'Đã tải xong, đang xác minh và hoàn tất file cài đặt...';
+          } else {
+            spinnerLabel.textContent = `Downloading update (${pct}%)...`;
+          }
         }
       });
     }
