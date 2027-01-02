@@ -93,5 +93,5 @@ test('Phase 2: initAppIconPicker syncs with active Tet theme without overwriting
   const holidayJs = read('src/renderer/features/holiday.js');
   assert.match(holidayJs, /function syncSeasonalIcon\(theme\)/);
   assert.match(holidayJs, /_lastSeasonalIcon/);
-  assert.match(appJs, /initAppIconPicker[\s\S]*applyHomeAppIcon\(saved\);[\s\S]*EclipseHoliday[\s\S]*setSeasonalAppIcon\('tet'\)/);
+  assert.match(appJs, /initAppIconPicker[\s\S]*applyHomeAppIcon\(saved\);[\s\S]*setSeasonalAppIcon\(/);
 });

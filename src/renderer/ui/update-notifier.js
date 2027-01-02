@@ -182,6 +182,24 @@
     html += '<div style="height:6px;width:100%;background:rgba(255,255,255,0.12);border-radius:3px;overflow:hidden;"><div id="eclipse-upd-bar" style="height:100%;width:0%;background:var(--md-sys-color-primary,#B69DF8);transition:width 0.2s ease;"></div></div>';
     html += '</div>';
 
+    const themeRollout = isChangelog && update.themeRollout && update.themeRollout.active ? update.themeRollout : null;
+    if (themeRollout) {
+      const notif = (themeRollout.entry && themeRollout.entry.notification) || {};
+      const rTitle = notif.title || 'Giao diện mới đã được áp dụng';
+      const rDesc = notif.description || 'Bạn có thể giữ giao diện mới, hoàn tác về giao diện trước đó, hoặc mở Cài đặt Giao diện.';
+      const keepLabel = notif.keepLabel || 'Giữ giao diện mới';
+      const revertLabel = notif.revertLabel || 'Hoàn tác';
+      const settingsLabel = notif.settingsLabel || 'Cài đặt Giao diện';
+      html += '<div id="eclipse-upd-theme-rollout" style="background:rgba(182,157,248,0.1);border:1px solid rgba(182,157,248,0.28);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;">';
+      html += `<div style="font-size:13px;font-weight:700;color:#fff;">${rTitle}</div>`;
+      html += `<div style="font-size:12px;line-height:1.45;color:rgba(255,255,255,0.8);">${rDesc}</div>`;
+      html += '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:2px;">';
+      html += `<button type="button" id="eclipse-upd-theme-keep" style="padding:7px 12px;border-radius:999px;background:var(--md-sys-color-primary,#B69DF8);color:#121214;font-weight:700;font-size:12px;cursor:pointer;border:none;">${keepLabel}</button>`;
+      html += `<button type="button" id="eclipse-upd-theme-revert" style="padding:7px 12px;border-radius:999px;background:rgba(255,255,255,0.12);color:#fff;font-weight:600;font-size:12px;cursor:pointer;border:none;">${revertLabel}</button>`;
+      html += `<button type="button" id="eclipse-upd-theme-settings" style="padding:7px 12px;border-radius:999px;background:transparent;color:var(--md-sys-color-primary,#B69DF8);font-weight:600;font-size:12px;cursor:pointer;border:1px solid rgba(182,157,248,0.4);">${settingsLabel}</button>`;
+      html += '</div></div>';
+    }
+
     // Buttons
     html += '<div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px;">';
     if (!isChangelog && !isBlocked && !isMandatory) {
@@ -193,6 +211,33 @@
 
     modalEl.innerHTML = html;
     document.body.appendChild(modalEl);
+
+    if (themeRollout && window.EclipseReleaseThemeRollout) {
+      const keepBtn = modalEl.querySelector('#eclipse-upd-theme-keep');
+      const revertBtn = modalEl.querySelector('#eclipse-upd-theme-revert');
+      const settingsBtn = modalEl.querySelector('#eclipse-upd-theme-settings');
+      const box = modalEl.querySelector('#eclipse-upd-theme-rollout');
+      if (keepBtn) {
+        keepBtn.addEventListener('click', () => {
+          window.EclipseReleaseThemeRollout.keepRolloutTheme({ storage: localStorage });
+          if (box) box.style.display = 'none';
+        });
+      }
+      if (revertBtn) {
+        revertBtn.addEventListener('click', () => {
+          window.EclipseReleaseThemeRollout.revertRolloutTheme({ storage: localStorage, root: window });
+          if (box) box.style.display = 'none';
+        });
+      }
+      if (settingsBtn) {
+        settingsBtn.addEventListener('click', () => {
+          const navSettings = document.getElementById('nav-settings') || document.querySelector('[data-nav="settings"]');
+          if (navSettings) navSettings.click();
+          modalEl.remove();
+          modalEl = null;
+        });
+      }
+    }
 
     const laterBtn = modalEl.querySelector('#eclipse-upd-later');
     if (laterBtn) {
@@ -351,19 +396,234 @@
     }
   }
 
-  // Handle post-update changelog (Got it)
+  // Validate runtime release-theme-actions.json registry schema before rollout evaluation
+  function isPlainObject(val) {
+    return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+  }
+
+  function isValidSemverKey(key) {
+    return typeof key === 'string' && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(key.trim());
+  }
+
+  function normalizeVersionKey(ver) {
+    return String(ver || '').trim().replace(/^v/i, '');
+  }
+
+  function findRegistryReleaseEntry(registry, currentVersion) {
+    if (!isPlainObject(registry) || !isPlainObject(registry.releases)) return null;
+    if (Object.prototype.hasOwnProperty.call(registry.releases, currentVersion)) {
+      return registry.releases[currentVersion];
+    }
+    const target = normalizeVersionKey(currentVersion);
+    const keys = Object.keys(registry.releases);
+    for (let i = 0; i < keys.length; i++) {
+      if (normalizeVersionKey(keys[i]) === target) {
+        return registry.releases[keys[i]];
+      }
+    }
+    return null;
+  }
+
+  function readAndVerifyPersistedRolloutState(store, rolloutApi, state, contextLabel) {
+    if (!rolloutApi || typeof rolloutApi.STATE_KEY !== 'string' || !rolloutApi.STATE_KEY) {
+      return `${contextLabel} requires rolloutApi.STATE_KEY`;
+    }
+    if (!store || typeof store.get !== 'function') {
+      return `${contextLabel} requires a valid store`;
+    }
+    const rawPersisted = store.get(rolloutApi.STATE_KEY);
+    if (rawPersisted === null || rawPersisted === undefined || rawPersisted === '') {
+      return `${contextLabel} missing persisted rollout state`;
+    }
+    let persisted = rawPersisted;
+    if (typeof rawPersisted === 'string') {
+      try {
+        persisted = JSON.parse(rawPersisted);
+      } catch (_err) {
+        return `${contextLabel} persisted rollout state is malformed JSON`;
+      }
+    }
+    if (!isPlainObject(persisted)) {
+      return `${contextLabel} persisted rollout state must be an object`;
+    }
+    if (persisted.version !== state.version) {
+      return `${contextLabel} persisted version (${persisted.version}) does not match ${state.version}`;
+    }
+    if (persisted.status !== state.status) {
+      return `${contextLabel} persisted status (${persisted.status}) does not match ${state.status}`;
+    }
+    if (persisted.themeId !== state.themeId) {
+      return `${contextLabel} persisted themeId (${persisted.themeId}) does not match ${state.themeId}`;
+    }
+    return null;
+  }
+
+  function validateRolloutResult(result, currentVersion, rolloutApi, registry, store) {
+    if (!isPlainObject(result)) {
+      return 'rollout result must be a non-null object';
+    }
+    if (typeof result.active !== 'boolean') {
+      return 'rollout result.active must be a boolean';
+    }
+    if (result.active === true) {
+      const state = result.state;
+      if (!isPlainObject(state)) {
+        return 'active rollout requires a valid state object';
+      }
+      if (state.version !== currentVersion) {
+        return `active rollout state.version (${state.version}) does not match ${currentVersion}`;
+      }
+      if (state.status !== 'applied') {
+        return `active rollout state.status must be "applied", got "${state.status}"`;
+      }
+      if (typeof state.themeId !== 'string' || !state.themeId.trim()) {
+        return 'active rollout state.themeId must be a non-empty string';
+      }
+      if (!rolloutApi || typeof rolloutApi.getAdapter !== 'function' || !rolloutApi.getAdapter(state.themeId)) {
+        return `active rollout themeId "${state.themeId}" is not allowlisted`;
+      }
+      return readAndVerifyPersistedRolloutState(store, rolloutApi, state, 'active rollout');
+    }
+
+    if (result.reason === 'no-rollout-configured') {
+      const entry = findRegistryReleaseEntry(registry, currentVersion);
+      if (entry && entry.autoApplyOnUpgrade === true) {
+        return `no-rollout-configured contradicts registry autoApplyOnUpgrade=true for ${currentVersion}`;
+      }
+      return null;
+    }
+    if (result.reason === 'already-resolved' || result.reason === 'already-reverted') {
+      const expectedStatus = result.reason === 'already-resolved' ? 'resolved' : 'reverted';
+      const state = result.state;
+      if (!isPlainObject(state)) {
+        return `${result.reason} requires a valid state object`;
+      }
+      if (state.version !== currentVersion) {
+        return `${result.reason} state.version (${state.version}) does not match ${currentVersion}`;
+      }
+      if (state.status !== expectedStatus) {
+        return `${result.reason} state.status must be "${expectedStatus}", got "${state.status}"`;
+      }
+      if (typeof state.themeId !== 'string' || !state.themeId.trim()) {
+        return `${result.reason} state.themeId must be a non-empty string`;
+      }
+      if (!rolloutApi || typeof rolloutApi.getAdapter !== 'function' || !rolloutApi.getAdapter(state.themeId)) {
+        return `${result.reason} themeId "${state.themeId}" is not allowlisted`;
+      }
+      return readAndVerifyPersistedRolloutState(store, rolloutApi, state, result.reason);
+    }
+    return `unexpected inactive rollout reason "${result.reason}"`;
+  }
+
+  function validateReleaseRegistry(registry, rolloutApi) {
+    if (!isPlainObject(registry)) return 'registry is not a plain object';
+    if (registry.schemaVersion !== 1) return 'unsupported schemaVersion';
+    if (!isPlainObject(registry.releases)) return 'releases must be a plain object';
+
+    const releaseKeys = Object.keys(registry.releases);
+    for (let i = 0; i < releaseKeys.length; i++) {
+      const verKey = releaseKeys[i];
+      if (!isValidSemverKey(verKey)) return `invalid semver release key: ${verKey}`;
+      const entry = registry.releases[verKey];
+      if (!isPlainObject(entry)) return `invalid release entry for ${verKey}`;
+
+      if (!Array.isArray(entry.introducedThemeIds) || entry.introducedThemeIds.length === 0) {
+        return `introducedThemeIds must be a non-empty array for ${verKey}`;
+      }
+      const seenThemes = new Set();
+      for (let j = 0; j < entry.introducedThemeIds.length; j++) {
+        const tid = entry.introducedThemeIds[j];
+        if (typeof tid !== 'string' || !tid.trim()) {
+          return `invalid theme ID in introducedThemeIds for ${verKey}`;
+        }
+        if (seenThemes.has(tid)) {
+          return `duplicate theme ID ${tid} in introducedThemeIds for ${verKey}`;
+        }
+        seenThemes.add(tid);
+        if (!rolloutApi || typeof rolloutApi.getAdapter !== 'function' || !rolloutApi.getAdapter(tid)) {
+          return `unallowlisted theme ID ${tid} for ${verKey}`;
+        }
+      }
+
+      if (typeof entry.featuredThemeId !== 'string' || !entry.featuredThemeId.trim() || !seenThemes.has(entry.featuredThemeId)) {
+        return `featuredThemeId must be a non-empty string in introducedThemeIds for ${verKey}`;
+      }
+
+      if (entry.autoApplyOnUpgrade !== undefined && typeof entry.autoApplyOnUpgrade !== 'boolean') {
+        return `autoApplyOnUpgrade must be a boolean for ${verKey}`;
+      }
+
+      if (!isPlainObject(entry.notification)) {
+        return `notification must be a plain object for ${verKey}`;
+      }
+      const notifFields = ['title', 'description', 'keepLabel', 'revertLabel', 'settingsLabel'];
+      for (let k = 0; k < notifFields.length; k++) {
+        const f = notifFields[k];
+        if (typeof entry.notification[f] !== 'string' || !entry.notification[f].trim()) {
+          return `notification.${f} must be a non-empty string for ${verKey}`;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  // Handle post-update changelog (Got it) & rollout crash/decision recovery
   const lastSeenVer = store.get('eclipse_last_seen_version');
   if (lastSeenVer && isNewerVer(CURRENT_VER, lastSeenVer)) {
-    store.set('eclipse_last_seen_version', CURRENT_VER);
-    const cachedNotes = store.get(`eclipse_release_notes_${CURRENT_VER}`);
-    if (cachedNotes) {
-      showUpdateModal({
-        version: CURRENT_VER,
-        releaseNotes: cachedNotes
-      }, 'changelog');
-    } else {
-      // Fetch changelog from static GitHub CDN latest.json first, then API fallback
-      (async () => {
+    (async () => {
+      let themeRollout = null;
+      let rolloutEvaluated = false;
+      try {
+        const rolloutApi = window.EclipseReleaseThemeRollout;
+        if (rolloutApi && typeof rolloutApi.evaluateUpgradeRollout === 'function') {
+          const regRes = await fetch('../shared/release-theme-actions.json');
+          if (regRes.ok) {
+            const registry = await regRes.json();
+            const schemaError = validateReleaseRegistry(registry, rolloutApi);
+            if (!schemaError) {
+              const candidateRollout = rolloutApi.evaluateUpgradeRollout({
+                currentVersion: CURRENT_VER,
+                lastSeenVersion: lastSeenVer,
+                registry,
+                storage: localStorage,
+                root: window
+              });
+              const resultError = validateRolloutResult(candidateRollout, CURRENT_VER, rolloutApi, registry, store);
+              if (!resultError) {
+                themeRollout = candidateRollout;
+                rolloutEvaluated = true;
+              } else {
+                console.warn('[UpdateNotifier] Invalid release theme rollout result:', resultError);
+              }
+            } else {
+              console.warn('[UpdateNotifier] Invalid release theme registry:', schemaError);
+            }
+          } else {
+            console.warn('[UpdateNotifier] Failed to fetch release theme registry, status:', regRes.status);
+          }
+        } else {
+          console.warn('[UpdateNotifier] EclipseReleaseThemeRollout unavailable; failing closed.');
+        }
+      } catch (err) {
+        console.warn('[UpdateNotifier] Release theme rollout evaluation failed:', err && err.message ? err.message : err);
+      }
+
+      // Persist last-seen version only after rollout evaluation/persistence completes
+      // (or a valid registry explicitly confirms no rollout is configured for CURRENT_VER)
+      if (rolloutEvaluated) {
+        store.set('eclipse_last_seen_version', CURRENT_VER);
+      }
+
+      const cachedNotes = store.get(`eclipse_release_notes_${CURRENT_VER}`);
+      if (cachedNotes) {
+        showUpdateModal({
+          version: CURRENT_VER,
+          releaseNotes: cachedNotes,
+          themeRollout
+        }, 'changelog');
+      } else {
+        // Fetch changelog from static GitHub CDN latest.json first, then API fallback
         let fetchedNotes = '';
         try {
           const cdnRes = await fetch(`https://github.com/${REPO}/releases/download/v${CURRENT_VER}/latest.json`, {
@@ -388,11 +648,45 @@
 
         showUpdateModal({
           version: CURRENT_VER,
-          releaseNotes: fetchedNotes || `### Nâng Cấp Thành Công Lên v${CURRENT_VER}!\n\n- Tối ưu hóa hiệu năng và vá lỗi hệ thống.\n- Chúc bạn có trải nghiệm nghe nhạc tuyệt vời với Eclipse.`
+          releaseNotes: fetchedNotes || `### Nâng Cấp Thành Công Lên v${CURRENT_VER}!\n\n- Tối ưu hóa hiệu năng và vá lỗi hệ thống.\n- Chúc bạn có trải nghiệm nghe nhạc tuyệt vời với Eclipse.`,
+          themeRollout
         }, 'changelog');
-      })();
-    }
+      }
+    })();
   } else if (!lastSeenVer) {
     store.set('eclipse_last_seen_version', CURRENT_VER);
+  } else if (window.EclipseReleaseThemeRollout) {
+    (async () => {
+      try {
+        const rawState = localStorage.getItem(window.EclipseReleaseThemeRollout.STATE_KEY);
+        if (!rawState) return;
+        const parsed = JSON.parse(rawState);
+        if (!parsed || parsed.version !== CURRENT_VER) return;
+        if (parsed.status !== 'pending_apply' && parsed.status !== 'applied') return;
+
+        let registry = { schemaVersion: 1, releases: {} };
+        try {
+          const regRes = await fetch('../shared/release-theme-actions.json');
+          if (regRes.ok) registry = await regRes.json();
+        } catch (_) {}
+
+        const themeRollout = window.EclipseReleaseThemeRollout.evaluateUpgradeRollout({
+          currentVersion: CURRENT_VER,
+          lastSeenVersion: lastSeenVer,
+          registry,
+          storage: localStorage,
+          root: window
+        });
+
+        if (themeRollout && themeRollout.active) {
+          const cachedNotes = store.get(`eclipse_release_notes_${CURRENT_VER}`);
+          showUpdateModal({
+            version: CURRENT_VER,
+            releaseNotes: cachedNotes || `### Nâng Cấp Thành Công Lên v${CURRENT_VER}!\n\n- Vui lòng xác nhận giữ hoặc hoàn tác giao diện mới.`,
+            themeRollout
+          }, 'changelog');
+        }
+      } catch (_) {}
+    })();
   }
 })();
