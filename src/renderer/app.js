@@ -556,6 +556,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   let _i18nGeneration = 0;
+  let _catalogResolver = null;
+
+  function getCatalogResolver() {
+    if (_catalogResolver) return _catalogResolver;
+    if (window.EclipseLocaleCore && typeof window.EclipseLocaleCore.createCatalogResolver === 'function' && window.EclipseI18nCatalogs) {
+      _catalogResolver = window.EclipseLocaleCore.createCatalogResolver(window.EclipseI18nCatalogs);
+    }
+    return _catalogResolver;
+  }
 
   function getSavedUiLang() {
     const raw = localStorage.getItem('eclipse_ui_lang') || '';
@@ -585,6 +594,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       dict = loadCachedI18nDict(lang);
     }
     if (dict && dict.has(str)) return dict.get(str);
+    const resolver = getCatalogResolver();
+    if (resolver && resolver.hasKey(lang, str)) {
+      return resolver.translate(lang, str);
+    }
     if (typeof state !== 'undefined' && state && state.serverPort) {
       const token = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
       const reqGen = _i18nGeneration;
@@ -4511,6 +4524,18 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       const current = getSavedUiLang();
       if (current !== 'en') applyI18n(current).catch(() => {});
     }, 1200);
+  } else if (!localStorage.getItem('eclipse_ui_lang') && window.electronAPI && typeof window.electronAPI.getAppLocale === 'function' && window.EclipseLocaleCore) {
+    window.electronAPI.getAppLocale().then(appLoc => {
+      if (!appLoc || localStorage.getItem('eclipse_ui_lang')) return;
+      const refined = window.EclipseLocaleCore.detectFirstRunLocale({
+        appLocale: appLoc,
+        navigatorLanguages: typeof navigator !== 'undefined' ? navigator.languages : [],
+        navigatorLanguage: typeof navigator !== 'undefined' ? navigator.language : ''
+      });
+      if (refined.locale && refined.locale !== 'en') {
+        applyI18n(refined.locale).catch(() => {});
+      }
+    }).catch(() => {});
   }
 
   function collectI18n() {
@@ -4584,6 +4609,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   window.setInterfaceLocale = setInterfaceLocale;
 
   async function applyI18n(lang, opts) {
+    const reqGen = _i18nGeneration;
     lang = lang || localStorage.getItem('eclipse_ui_lang') || 'en';
     const prevLang = localStorage.getItem('eclipse_ui_lang');
     if (prevLang !== lang) {
@@ -4744,10 +4770,21 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (!texts.includes(ct)) texts.push(ct);
     }
 
+    const resolver = getCatalogResolver();
+    if (resolver) {
+      for (const s of texts) {
+        if (typeof s === 'string' && s.trim() && !dict.has(s) && resolver.hasKey(lang, s)) {
+          dict.set(s, resolver.translate(lang, s));
+        }
+      }
+      updateDOMWithDict();
+    }
+
     const missing = texts.filter(s => typeof s === 'string' && s.trim() && !dict.has(s));
     if (missing.length > 0) {
       try {
         const port = (typeof state !== 'undefined' && state && state.serverPort) || (window.electronAPI && window.electronAPI.getServerPort ? await window.electronAPI.getServerPort() : 38472);
+        if (reqGen !== _i18nGeneration || getSavedUiLang() !== lang) return;
         if (port) {
           const token = (window.electronAPI && window.electronAPI.serverToken) || (typeof state !== 'undefined' && state && state.serverToken) || '';
           const res = await fetch(`http://127.0.0.1:${port}/api/i18n-batch`, {
@@ -4756,12 +4793,13 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
               'Content-Type': 'application/json',
               'X-Eclipse-Token': token
             },
-            body: JSON.stringify({ target: lang, texts: missing })
+            body: JSON.stringify({ target: lang, texts: missing, mode: 'ui' })
           });
           if (!res.ok) {
             console.warn(`i18n request failed: HTTP ${res.status}`);
           }
           const data = await res.json();
+          if (reqGen !== _i18nGeneration || getSavedUiLang() !== lang) return;
           if (data && data.success && Array.isArray(data.translations)) {
             let hasNew = false;
             missing.forEach((str, i) => {

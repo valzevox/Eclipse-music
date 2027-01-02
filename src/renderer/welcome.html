@@ -1411,6 +1411,7 @@
 
   <script src="../shared/locale-registry.js"></script>
   <script src="../shared/locale-core.js"></script>
+  <script src="i18n/catalogs-bundle.js"></script>
   <script>
     const bridge = {
       api: window.electronAPI || null,
@@ -2300,7 +2301,7 @@
         if (!el._origAttrs[attr]) el._origAttrs[attr] = el.getAttribute(attr) || '';
       });
 
-      if (lang === 'en') {
+      if (resolved === 'en') {
         elements.forEach(el => {
           if (el._origText) el.textContent = el._origText;
         });
@@ -2310,6 +2311,10 @@
         });
         return;
       }
+
+      const catalogResolver = (window.EclipseLocaleCore && window.EclipseI18nCatalogs)
+        ? window.EclipseLocaleCore.createCatalogResolver(window.EclipseI18nCatalogs)
+        : null;
 
       const texts = [];
       elements.forEach(el => {
@@ -2321,9 +2326,36 @@
         if (val && !texts.includes(val)) texts.push(val);
       });
 
+      const resolvedMap = {};
+      const missingTexts = [];
+      texts.forEach(orig => {
+        if (catalogResolver && catalogResolver.hasKey(resolved, orig)) {
+          resolvedMap[orig] = catalogResolver.translate(resolved, orig);
+        } else {
+          missingTexts.push(orig);
+        }
+      });
+
+      if (Object.keys(resolvedMap).length > 0) {
+        elements.forEach(el => {
+          if (el._origText && resolvedMap[el._origText]) {
+            el.textContent = resolvedMap[el._origText];
+          }
+        });
+        attrElements.forEach(el => {
+          const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
+          const val = el._origAttrs && el._origAttrs[attr];
+          if (val && resolvedMap[val]) {
+            el.setAttribute(attr, resolvedMap[val]);
+          }
+        });
+      }
+
+      if (missingTexts.length === 0) return;
+
       try {
         const port = await bridge.serverPort();
-        if (!port) return;
+        if (!port || reqGen !== _welcomeI18nGen) return;
         const token = (window.electronAPI && window.electronAPI.serverToken) || '';
         const res = await fetch(`http://127.0.0.1:${port}/api/i18n-batch`, {
           method: 'POST',
@@ -2331,13 +2363,13 @@
             'Content-Type': 'application/json',
             'X-Eclipse-Token': token
           },
-          body: JSON.stringify({ target: resolved, texts, mode: 'ui' })
+          body: JSON.stringify({ target: resolved, texts: missingTexts, mode: 'ui' })
         });
         const data = await res.json();
         if (reqGen !== _welcomeI18nGen) return;
         if (data && data.success && Array.isArray(data.translations)) {
           const map = {};
-          texts.forEach((orig, idx) => {
+          missingTexts.forEach((orig, idx) => {
             map[orig] = data.translations[idx] || orig;
           });
           elements.forEach(el => {
