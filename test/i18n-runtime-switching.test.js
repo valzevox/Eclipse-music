@@ -375,11 +375,17 @@ test('Main app VM harness: stale /api/i18n-batch response, delayed tSet(), and d
   const detachedEl = createMockElement({ textContent: 'Uncataloged Banner', isConnected: false });
 
   let resolveOldFetch;
-  const oldFetchPromise = new Promise((resolve) => { resolveOldFetch = resolve; });
+  let fetchCount = 0;
 
   const { context, flushTimers } = createAppHarness({
     serverPort: 41234,
-    fetchImpl: () => oldFetchPromise,
+    fetchImpl: () => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return new Promise((resolve) => { resolveOldFetch = resolve; });
+      }
+      return Promise.resolve({ json: async () => ({ success: false, translations: [] }) });
+    },
     elements: { auto: [uncataloged] }
   });
 
