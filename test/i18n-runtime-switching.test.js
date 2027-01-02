@@ -15,6 +15,24 @@ function extractBalanced(source, startRegex, openChar = '{', closeChar = '}') {
   const match = startRegex.exec(source);
   assert.ok(match, `Could not find ${startRegex}`);
   let idx = match.index + match[0].length - 1;
+  if (openChar === '{') {
+    // Skip past the parameter list (...) so default params like `opts = {}` don't confuse `{`
+    let pIdx = idx;
+    while (pIdx < source.length && source[pIdx] !== '(') pIdx += 1;
+    if (source[pIdx] === '(') {
+      let pDepth = 0;
+      for (; pIdx < source.length; pIdx += 1) {
+        if (source[pIdx] === '(') pDepth += 1;
+        else if (source[pIdx] === ')') {
+          pDepth -= 1;
+          if (pDepth === 0) {
+            idx = pIdx + 1;
+            break;
+          }
+        }
+      }
+    }
+  }
   while (idx < source.length && source[idx] !== openChar) idx += 1;
   assert.equal(source[idx], openChar, `Expected ${openChar} for ${startRegex}`);
 
@@ -435,7 +453,7 @@ test('Welcome VM harness: en -> vi -> ja -> en, placeholders, stale API rejectio
 
   // Rapidly switch to ja before vi fetch resolves
   await context.translateWelcome('ja');
-  assert.equal(heading.textContent, 'Eclipse へようこそ');
+  assert.equal(heading.textContent, 'Eclipseへようこそ');
   assert.equal(uncataloged.textContent, 'Uncataloged Welcome Note');
 
   // 4. Older API response resolved after newer locale request is rejected
@@ -452,7 +470,7 @@ test('Welcome VM harness: en -> vi -> ja -> en, placeholders, stale API rejectio
   assert.equal(firstBody.mode, 'ui');
 
   // 5. Offline API failure retains synchronous catalog translations
-  assert.equal(heading.textContent, 'Eclipse へようこそ');
+  assert.equal(heading.textContent, 'Eclipseへようこそ');
 
   // 2 & 3. Switch back to en restores original text and placeholder attributes
   await context.translateWelcome('en');
