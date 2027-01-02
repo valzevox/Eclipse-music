@@ -17,14 +17,15 @@ function extractPlaceholders(str) {
 }
 
 function extractWelcomeI18nStrings(html) {
+  const withoutScripts = html.replace(/<script[\s\S]*?<\/script>/gi, '');
   const strings = new Set();
   const textRe = /data-i18n(?:="[^"]*")?[^>]*>([^<]+)</g;
   let m;
-  while ((m = textRe.exec(html)) !== null) {
+  while ((m = textRe.exec(withoutScripts)) !== null) {
     const val = m[1].trim();
     if (val) strings.add(val);
   }
-  const lines = html.split('\n');
+  const lines = withoutScripts.split('\n');
   for (const line of lines) {
     const attrMatch = line.match(/data-i18n-attr="([^"]+)"/);
     if (attrMatch) {

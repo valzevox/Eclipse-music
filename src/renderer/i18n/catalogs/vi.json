@@ -64,5 +64,22 @@
   "Import a Spotify playlist": "Nhập danh sách phát Spotify",
   "Paste a public playlist link and it becomes an Eclipse playlist": "Dán liên kết danh sách phát công khai để chuyển thành danh sách phát Eclipse",
   "Import": "Nhập",
-  "Let's go": "Bắt đầu thôi"
+  "Let's go": "Bắt đầu thôi",
+  "Skip": "Bỏ qua",
+  "Welcome to Eclipse.": "Chào mừng đến với Eclipse.",
+  "Let's get started.": "Hãy bắt đầu nào.",
+  "Choose your look": "Chọn giao diện của bạn",
+  "Select a preset or fine-tune color and intensity to your liking.": "Chọn mẫu có sẵn hoặc tinh chỉnh màu sắc và độ đậm theo ý thích.",
+  "Dark": "Tối",
+  "Light": "Sáng",
+  "Discord": "Discord",
+  "Light Purple": "Tím nhạt",
+  "Color Accent": "Màu nhấn",
+  "Theme Brightness": "Độ sáng chủ đề",
+  "Color Intensity": "Độ đậm màu",
+  "Make it yours": "Tùy chỉnh theo ý bạn",
+  "Everything here can be changed later in Settings.": "Mọi thiết lập ở đây đều có thể thay đổi sau trong Cài đặt.",
+  "Local library": "Thư viện cục bộ",
+  "Show the My files tab for music stored on your computer": "Hiển thị thẻ Tệp của tôi cho nhạc lưu trên máy tính",
+  "Search language...": "Tìm kiếm ngôn ngữ..."
 }

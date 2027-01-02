@@ -64,5 +64,22 @@
   "Import a Spotify playlist": "Import a Spotify playlist",
   "Paste a public playlist link and it becomes an Eclipse playlist": "Paste a public playlist link and it becomes an Eclipse playlist",
   "Import": "Import",
-  "Let's go": "Let's go"
+  "Let's go": "Let's go",
+  "Skip": "Skip",
+  "Welcome to Eclipse.": "Welcome to Eclipse.",
+  "Let's get started.": "Let's get started.",
+  "Choose your look": "Choose your look",
+  "Select a preset or fine-tune color and intensity to your liking.": "Select a preset or fine-tune color and intensity to your liking.",
+  "Dark": "Dark",
+  "Light": "Light",
+  "Discord": "Discord",
+  "Light Purple": "Light Purple",
+  "Color Accent": "Color Accent",
+  "Theme Brightness": "Theme Brightness",
+  "Color Intensity": "Color Intensity",
+  "Make it yours": "Make it yours",
+  "Everything here can be changed later in Settings.": "Everything here can be changed later in Settings.",
+  "Local library": "Local library",
+  "Show the My files tab for music stored on your computer": "Show the My files tab for music stored on your computer",
+  "Search language...": "Search language..."
 }

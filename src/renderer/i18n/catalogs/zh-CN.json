@@ -64,5 +64,22 @@
   "Import a Spotify playlist": "导入 Spotify 歌单",
   "Paste a public playlist link and it becomes an Eclipse playlist": "粘贴公开歌单链接即可转换为 Eclipse 歌单",
   "Import": "导入",
-  "Let's go": "开始吧"
+  "Let's go": "开始吧",
+  "Skip": "跳过",
+  "Welcome to Eclipse.": "欢迎使用 Eclipse。",
+  "Let's get started.": "让我们开始吧。",
+  "Choose your look": "选择您的外观",
+  "Select a preset or fine-tune color and intensity to your liking.": "选择预设或根据您的喜好微调颜色和强度。",
+  "Dark": "深色",
+  "Light": "浅色",
+  "Discord": "Discord",
+  "Light Purple": "浅紫色",
+  "Color Accent": "强调色",
+  "Theme Brightness": "主题亮度",
+  "Color Intensity": "颜色强度",
+  "Make it yours": "打造您的专属体验",
+  "Everything here can be changed later in Settings.": "此处的所有内容稍后都可以在设置中更改。",
+  "Local library": "本地曲库",
+  "Show the My files tab for music stored on your computer": "显示用于管理电脑本地音乐的“我的文件”标签页",
+  "Search language...": "搜索语言..."
 }

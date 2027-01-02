@@ -64,5 +64,22 @@
   "Import a Spotify playlist": "استيراد قائمة تشغيل Spotify",
   "Paste a public playlist link and it becomes an Eclipse playlist": "الصق رابط قائمة تشغيل عامة لتصبح قائمة تشغيل في Eclipse",
   "Import": "استيراد",
-  "Let's go": "لنبدأ"
+  "Let's go": "لنبدأ",
+  "Skip": "تخطي",
+  "Welcome to Eclipse.": "مرحبًا بك في Eclipse.",
+  "Let's get started.": "هيا نبدأ.",
+  "Choose your look": "اختر مظهرك",
+  "Select a preset or fine-tune color and intensity to your liking.": "اختر نمطًا جاهزًا أو اضبط اللون والشدة حسب ذوقك.",
+  "Dark": "داكن",
+  "Light": "فاتح",
+  "Discord": "Discord",
+  "Light Purple": "أرجواني فاتح",
+  "Color Accent": "لون التمييز",
+  "Theme Brightness": "سطوع السمة",
+  "Color Intensity": "شدة اللون",
+  "Make it yours": "اجعله مناسبًا لك",
+  "Everything here can be changed later in Settings.": "يمكن تغيير كل شيء هنا لاحقًا في الإعدادات.",
+  "Local library": "المكتبة المحلية",
+  "Show the My files tab for music stored on your computer": "إظهار علامة تبويب ملفاتي للموسيقى المخزنة على جهازك",
+  "Search language...": "ابحث عن لغة..."
 }

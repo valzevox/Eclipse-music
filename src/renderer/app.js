@@ -4609,7 +4609,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   window.setInterfaceLocale = setInterfaceLocale;
 
   async function applyI18n(lang, opts) {
-    const reqGen = _i18nGeneration;
+    const reqGen = typeof _i18nGeneration !== 'undefined' ? _i18nGeneration : 0;
     lang = lang || localStorage.getItem('eclipse_ui_lang') || 'en';
     const prevLang = localStorage.getItem('eclipse_ui_lang');
     if (prevLang !== lang) {
@@ -4770,7 +4770,7 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (!texts.includes(ct)) texts.push(ct);
     }
 
-    const resolver = getCatalogResolver();
+    const resolver = typeof getCatalogResolver === 'function' ? getCatalogResolver() : null;
     if (resolver) {
       for (const s of texts) {
         if (typeof s === 'string' && s.trim() && !dict.has(s) && resolver.hasKey(lang, s)) {
@@ -4784,7 +4784,9 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     if (missing.length > 0) {
       try {
         const port = (typeof state !== 'undefined' && state && state.serverPort) || (window.electronAPI && window.electronAPI.getServerPort ? await window.electronAPI.getServerPort() : 38472);
-        if (reqGen !== _i18nGeneration || getSavedUiLang() !== lang) return;
+        const curGen = typeof _i18nGeneration !== 'undefined' ? _i18nGeneration : 0;
+        const curLang = typeof getSavedUiLang === 'function' ? getSavedUiLang() : (localStorage.getItem('eclipse_ui_lang') || 'en');
+        if (reqGen !== curGen || curLang !== lang) return;
         if (port) {
           const token = (window.electronAPI && window.electronAPI.serverToken) || (typeof state !== 'undefined' && state && state.serverToken) || '';
           const res = await fetch(`http://127.0.0.1:${port}/api/i18n-batch`, {
@@ -4799,7 +4801,9 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
             console.warn(`i18n request failed: HTTP ${res.status}`);
           }
           const data = await res.json();
-          if (reqGen !== _i18nGeneration || getSavedUiLang() !== lang) return;
+          const postGen = typeof _i18nGeneration !== 'undefined' ? _i18nGeneration : 0;
+          const postLang = typeof getSavedUiLang === 'function' ? getSavedUiLang() : (localStorage.getItem('eclipse_ui_lang') || 'en');
+          if (reqGen !== postGen || postLang !== lang) return;
           if (data && data.success && Array.isArray(data.translations)) {
             let hasNew = false;
             missing.forEach((str, i) => {

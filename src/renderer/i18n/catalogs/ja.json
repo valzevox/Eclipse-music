@@ -64,5 +64,22 @@
   "Import a Spotify playlist": "Spotifyプレイリストをインポート",
   "Paste a public playlist link and it becomes an Eclipse playlist": "公開プレイリストのリンクを貼り付けるとEclipseのプレイリストになります",
   "Import": "インポート",
-  "Let's go": "始めましょう"
+  "Let's go": "始めましょう",
+  "Skip": "スキップ",
+  "Welcome to Eclipse.": "Eclipseへようこそ。",
+  "Let's get started.": "さあ始めましょう。",
+  "Choose your look": "外観を選択",
+  "Select a preset or fine-tune color and intensity to your liking.": "プリセットを選ぶか、色と濃さを好みに合わせて調整できます。",
+  "Dark": "ダーク",
+  "Light": "ライト",
+  "Discord": "Discord",
+  "Light Purple": "ライトパープル",
+  "Color Accent": "アクセントカラー",
+  "Theme Brightness": "テーマの明るさ",
+  "Color Intensity": "色の強さ",
+  "Make it yours": "自分好みに設定",
+  "Everything here can be changed later in Settings.": "ここでの設定はすべて後から設定画面で変更できます。",
+  "Local library": "ローカルライブラリ",
+  "Show the My files tab for music stored on your computer": "PCに保存されている音楽用の「マイファイル」タブを表示します",
+  "Search language...": "言語を検索..."
 }
