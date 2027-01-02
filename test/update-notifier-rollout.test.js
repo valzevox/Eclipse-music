@@ -31,6 +31,8 @@ function createFakeElement(id = '') {
       contains() { return false; }
     },
     addEventListener(ev, fn) { listeners[ev] = fn; },
+    appendChild() {},
+    remove() {},
     querySelector() { return createFakeElement(); },
     querySelectorAll() { return []; },
     click() { if (listeners.click) listeners.click(); }
