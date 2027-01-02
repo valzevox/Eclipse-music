@@ -10668,6 +10668,8 @@ function bindCoverHoldZoom(wrapEl) {
     const homeImg = document.getElementById('nav-home-app-icon');
     if (season === 'tet') {
       if (homeImg) homeImg.src = resolveAppIconSrc('icon-tet.png');
+    } else if (season === 'christmas') {
+      if (homeImg) homeImg.src = resolveAppIconSrc('icon-christmas.png');
     } else {
       const saved = localStorage.getItem('eclipse_app_icon') || 'icon.png';
       if (homeImg) homeImg.src = resolveAppIconSrc(saved);
