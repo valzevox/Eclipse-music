@@ -416,3 +416,169 @@ test('update-notifier startup: repeated startup retry succeeds once dependency a
   assert.equal(secondRun.getStoreVal('eclipse_last_seen_version'), '1.6.3');
   assert.ok(secondRun.holidayCalls.some((c) => c[0] === 'setTet' && c[1] === true));
 });
+
+// TASK 21: Explicit evaluateUpgradeRollout() result contract tests
+test('update-notifier rollout contract: 1. valid active rollout with applied state advances last-seen', async () => {
+  const { getStoreVal } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
+    },
+    rolloutImpl: {
+      getAdapter: rollout.getAdapter,
+      evaluateUpgradeRollout: () => ({
+        active: true,
+        state: { version: '1.6.3', status: 'applied', themeId: 'tet-holiday' }
+      })
+    },
+    fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
+      ? { ok: true, json: async () => VALID_REGISTRY }
+      : { ok: false })
+  });
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.3');
+});
+
+test('update-notifier rollout contract: 2. valid no-rollout-configured advances last-seen', async () => {
+  const { getStoreVal } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
+    },
+    rolloutImpl: {
+      getAdapter: rollout.getAdapter,
+      evaluateUpgradeRollout: () => ({ active: false, reason: 'no-rollout-configured' })
+    },
+    fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
+      ? { ok: true, json: async () => VALID_REGISTRY }
+      : { ok: false })
+  });
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.3');
+});
+
+test('update-notifier rollout contract: 3. valid already-resolved advances last-seen', async () => {
+  const { getStoreVal } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
+    },
+    rolloutImpl: {
+      getAdapter: rollout.getAdapter,
+      evaluateUpgradeRollout: () => ({
+        active: false,
+        reason: 'already-resolved',
+        state: { version: '1.6.3', status: 'resolved', themeId: 'tet-holiday' }
+      })
+    },
+    fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
+      ? { ok: true, json: async () => VALID_REGISTRY }
+      : { ok: false })
+  });
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.3');
+});
+
+test('update-notifier rollout contract: 4. valid already-reverted advances last-seen', async () => {
+  const { getStoreVal } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
+    },
+    rolloutImpl: {
+      getAdapter: rollout.getAdapter,
+      evaluateUpgradeRollout: () => ({
+        active: false,
+        reason: 'already-reverted',
+        state: { version: '1.6.3', status: 'reverted', themeId: 'tet-holiday' }
+      })
+    },
+    fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
+      ? { ok: true, json: async () => VALID_REGISTRY }
+      : { ok: false })
+  });
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.3');
+});
+
+for (const [idx, label, resultValue] of [
+  [5, 'null result', null],
+  [6, 'undefined result', undefined],
+  [7, 'missing state', { active: true }],
+  [8, 'wrong state version', { active: true, state: { version: '1.6.2', status: 'applied', themeId: 'tet-holiday' } }],
+  [9, 'pending_apply returned as completed', { active: true, state: { version: '1.6.3', status: 'pending_apply', themeId: 'tet-holiday' } }],
+  [10, 'unknown theme', { active: true, state: { version: '1.6.3', status: 'applied', themeId: 'unknown-theme' } }],
+  [11, 'unknown reason', { active: false, reason: 'unexpected-reason' }]
+]) {
+  test(`update-notifier rollout contract: ${idx}. ${label} does NOT advance last-seen`, async () => {
+    const { getStoreVal } = await runStartupHarness({
+      currentVersion: '1.6.3',
+      initialStorage: {
+        eclipse_last_seen_version: JSON.stringify('1.6.2'),
+        'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
+      },
+      rolloutImpl: {
+        getAdapter: rollout.getAdapter,
+        evaluateUpgradeRollout: () => resultValue
+      },
+      fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
+        ? { ok: true, json: async () => VALID_REGISTRY }
+        : { ok: false })
+    });
+    assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.2');
+  });
+}
+
+test('update-notifier rollout contract: 12. evaluation exception still does NOT advance last-seen', async () => {
+  const { getStoreVal } = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
+    },
+    rolloutImpl: {
+      getAdapter: rollout.getAdapter,
+      evaluateUpgradeRollout: () => {
+        throw new Error('simulated rollout evaluation crash');
+      }
+    },
+    fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
+      ? { ok: true, json: async () => VALID_REGISTRY }
+      : { ok: false })
+  });
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.2');
+});
+
+test('update-notifier rollout contract: 13. failed first startup can retry successfully on a later startup', async () => {
+  const firstRun = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      eclipse_tet: 'off',
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
+    },
+    rolloutImpl: {
+      getAdapter: rollout.getAdapter,
+      evaluateUpgradeRollout: () => ({ active: false, reason: 'malformed-failure' })
+    },
+    fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
+      ? { ok: true, json: async () => VALID_REGISTRY }
+      : { ok: false })
+  });
+  assert.equal(firstRun.getStoreVal('eclipse_last_seen_version'), '1.6.2');
+
+  const secondRun = await runStartupHarness({
+    currentVersion: '1.6.3',
+    initialStorage: {
+      eclipse_last_seen_version: firstRun.localStorage.getItem('eclipse_last_seen_version'),
+      eclipse_tet: firstRun.localStorage.getItem('eclipse_tet'),
+      'eclipse_release_notes_1.6.3': firstRun.localStorage.getItem('eclipse_release_notes_1.6.3')
+    },
+    rolloutImpl: rollout,
+    fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
+      ? { ok: true, json: async () => VALID_REGISTRY }
+      : { ok: false })
+  });
+  assert.equal(secondRun.getStoreVal('eclipse_last_seen_version'), '1.6.3');
+  assert.ok(secondRun.holidayCalls.some((c) => c[0] === 'setTet' && c[1] === true));
+});

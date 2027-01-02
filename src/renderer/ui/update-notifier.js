@@ -405,6 +405,53 @@
     return typeof key === 'string' && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(key.trim());
   }
 
+  function validateRolloutResult(result, currentVersion, rolloutApi) {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+      return 'rollout result must be a non-null object';
+    }
+    if (typeof result.active !== 'boolean') {
+      return 'rollout result.active must be a boolean';
+    }
+    if (result.active === true) {
+      const state = result.state;
+      if (!state || typeof state !== 'object' || Array.isArray(state)) {
+        return 'active rollout requires a valid state object';
+      }
+      if (state.version !== currentVersion) {
+        return `active rollout state.version (${state.version}) does not match ${currentVersion}`;
+      }
+      if (state.status !== 'applied') {
+        return `active rollout state.status must be "applied", got "${state.status}"`;
+      }
+      if (typeof state.themeId !== 'string' || !state.themeId) {
+        return 'active rollout state.themeId must be a non-empty string';
+      }
+      if (rolloutApi && typeof rolloutApi.getAdapter === 'function' && !rolloutApi.getAdapter(state.themeId)) {
+        return `active rollout themeId "${state.themeId}" is not allowlisted`;
+      }
+      return null;
+    }
+
+    if (result.reason === 'no-rollout-configured') {
+      return null;
+    }
+    if (result.reason === 'already-resolved' || result.reason === 'already-reverted') {
+      const expectedStatus = result.reason === 'already-resolved' ? 'resolved' : 'reverted';
+      const state = result.state;
+      if (!state || typeof state !== 'object' || Array.isArray(state)) {
+        return `${result.reason} requires a valid state object`;
+      }
+      if (state.version !== currentVersion) {
+        return `${result.reason} state.version (${state.version}) does not match ${currentVersion}`;
+      }
+      if (state.status !== expectedStatus) {
+        return `${result.reason} state.status must be "${expectedStatus}", got "${state.status}"`;
+      }
+      return null;
+    }
+    return `unexpected inactive rollout reason "${result.reason}"`;
+  }
+
   function validateReleaseRegistry(registry, rolloutApi) {
     if (!isPlainObject(registry)) return 'registry is not a plain object';
     if (registry.schemaVersion !== 1) return 'unsupported schemaVersion';
@@ -472,14 +519,20 @@
             const registry = await regRes.json();
             const schemaError = validateReleaseRegistry(registry, rolloutApi);
             if (!schemaError) {
-              themeRollout = rolloutApi.evaluateUpgradeRollout({
+              const candidateRollout = rolloutApi.evaluateUpgradeRollout({
                 currentVersion: CURRENT_VER,
                 lastSeenVersion: lastSeenVer,
                 registry,
                 storage: localStorage,
                 root: window
               });
-              rolloutEvaluated = true;
+              const resultError = validateRolloutResult(candidateRollout, CURRENT_VER, rolloutApi);
+              if (!resultError) {
+                themeRollout = candidateRollout;
+                rolloutEvaluated = true;
+              } else {
+                console.warn('[UpdateNotifier] Invalid release theme rollout result:', resultError);
+              }
             } else {
               console.warn('[UpdateNotifier] Invalid release theme registry:', schemaError);
             }
