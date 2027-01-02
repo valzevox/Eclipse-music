@@ -97,6 +97,8 @@ async function runStartupHarness({
     console,
     setTimeout,
     clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
     Promise,
     JSON,
     URL
