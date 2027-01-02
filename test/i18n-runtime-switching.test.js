@@ -17,7 +17,7 @@ function extractBalanced(source, startRegex, openChar = '{', closeChar = '}') {
   let idx = match.index + match[0].length - 1;
   if (openChar === '{') {
     // Skip past the parameter list (...) so default params like `opts = {}` don't confuse `{`
-    let pIdx = idx;
+    let pIdx = match.index;
     while (pIdx < source.length && source[pIdx] !== '(') pIdx += 1;
     if (source[pIdx] === '(') {
       let pDepth = 0;
