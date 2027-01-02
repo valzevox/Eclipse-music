@@ -134,7 +134,7 @@ test('update-notifier startup: valid registry with rollout advances last_seen_ve
     initialStorage: {
       eclipse_last_seen_version: '1.6.2',
       eclipse_tet: 'off',
-      eclipse_release_notes_1.6.3: 'Notes'
+      'eclipse_release_notes_1.6.3': 'Notes'
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -155,7 +155,7 @@ test('update-notifier startup: valid registry with no rollout for version advanc
     currentVersion: '1.6.4',
     initialStorage: {
       eclipse_last_seen_version: '1.6.3',
-      eclipse_release_notes_1.6.4: 'Notes'
+      'eclipse_release_notes_1.6.4': 'Notes'
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -173,7 +173,7 @@ test('update-notifier startup: registry fetch failure does NOT advance last_seen
     currentVersion: '1.6.3',
     initialStorage: {
       eclipse_last_seen_version: '1.6.2',
-      eclipse_release_notes_1.6.3: 'Notes'
+      'eclipse_release_notes_1.6.3': 'Notes'
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -191,7 +191,7 @@ test('update-notifier startup: invalid registry JSON does NOT advance last_seen_
     currentVersion: '1.6.3',
     initialStorage: {
       eclipse_last_seen_version: '1.6.2',
-      eclipse_release_notes_1.6.3: 'Notes'
+      'eclipse_release_notes_1.6.3': 'Notes'
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -209,7 +209,7 @@ test('update-notifier startup: rollout evaluation error does NOT advance last_se
     currentVersion: '1.6.3',
     initialStorage: {
       eclipse_last_seen_version: '1.6.2',
-      eclipse_release_notes_1.6.3: 'Notes'
+      'eclipse_release_notes_1.6.3': 'Notes'
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -232,7 +232,7 @@ test('update-notifier startup: pending_apply crash recovery and unresolved appli
     currentVersion: '1.6.3',
     initialStorage: {
       eclipse_last_seen_version: '1.6.3',
-      eclipse_release_notes_1.6.3: 'Notes',
+      'eclipse_release_notes_1.6.3': 'Notes',
       [rollout.STATE_KEY]: JSON.stringify({
         version: '1.6.3',
         previousVersion: '1.6.2',
@@ -256,7 +256,7 @@ test('update-notifier startup: pending_apply crash recovery and unresolved appli
     currentVersion: '1.6.3',
     initialStorage: {
       eclipse_last_seen_version: '1.6.3',
-      eclipse_release_notes_1.6.3: 'Notes',
+      'eclipse_release_notes_1.6.3': 'Notes',
       [rollout.STATE_KEY]: JSON.stringify({
         version: '1.6.3',
         previousVersion: '1.6.2',

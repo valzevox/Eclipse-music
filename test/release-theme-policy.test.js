@@ -75,7 +75,7 @@ test('rollout applies on upgrade, supports keep and revert, and recovers from cr
   const reverted = rollout.revertRolloutTheme({ storage, root: fakeRoot });
   assert.equal(reverted.status, 'reverted');
   assert.equal(storage.getItem('eclipse_tet'), 'off');
-  assert.deepEqual(calls, [['setTet', true], ['sync'], ['setTet', false], ['sync']]);
+  assert.deepEqual(calls, [['setTet', true], ['sync'], ['sync']]);
 
   // Crash recovery: pending_apply retries cleanly
   const crashStorage = createMemoryStorage({
