@@ -212,11 +212,13 @@ function createAppHarness({ serverPort = 41234, fetchImpl = null, elements = {} 
       { code: 'ja', name: 'Japanese', flag: '🇯🇵' }
     ],
     i18nSessionMap: new Map(),
+    _catalogResolver: null,
     _i18nGeneration: 0,
     _lastSavedI18nLang: null,
     _applyingI18n: false,
     _i18nInitialCollected: false,
     i18nObserver: { takeRecords() {} },
+    Element: Object,
     syncDocumentDirection: (lang) => core.syncDocumentDirection(lang, documentMock),
     fetch: async (url, init) => {
       fetchCalls.push({ url, init });
