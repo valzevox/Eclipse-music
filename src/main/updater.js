@@ -423,16 +423,40 @@ function isWindowsLockError(err) {
   return Boolean(err && WINDOWS_LOCK_CODES.has(err.code));
 }
 
-async function waitForWriteStreamClose(stream) {
-  if (!stream || stream.closed || stream.destroyed) return;
-  await new Promise((resolve) => {
-    const onDone = () => {
-      stream.removeListener('close', onDone);
-      stream.removeListener('error', onDone);
+async function waitForWriteStreamClose(stream, timeoutMs = 5000) {
+  if (!stream || stream.closed === true) return;
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      stream.removeListener('close', onClose);
+      stream.removeListener('error', onError);
+    };
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve();
     };
-    stream.once('close', onDone);
-    stream.once('error', onDone);
+    const onError = () => {
+      if (stream.closed === true) onClose();
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const err = new Error('Timed out waiting for write stream to close');
+      err.code = 'STREAM_CLOSE_TIMEOUT';
+      reject(err);
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    stream.once('close', onClose);
+    stream.on('error', onError);
+
+    if (stream.closed === true) {
+      onClose();
+    }
   });
 }
 

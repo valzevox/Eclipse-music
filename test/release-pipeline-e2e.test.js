@@ -475,14 +475,50 @@ describe('Release Pipeline E2E', () => {
     assert.equal(fs.existsSync(a2.attemptDir), true);
   });
 
-  test('T15-16: waitForWriteStreamClose resolves after stream closes', async () => {
+  test('T15-16: waitForWriteStreamClose resolves only after stream.closed === true', async () => {
     const { waitForWriteStreamClose } = require('../src/main/updater');
     const p = path.join(tmpUserData, 't15-stream-close.tmp');
     const ws = fs.createWriteStream(p);
+    let finished = false;
+    ws.on('finish', () => { finished = true; });
     ws.write('hello');
     ws.end();
     await waitForWriteStreamClose(ws);
-    assert.equal(ws.closed || ws.destroyed, true);
+    assert.equal(finished, true);
+    assert.equal(ws.closed, true);
+    // Already-closed stream should resolve immediately without hanging
+    await waitForWriteStreamClose(ws);
+  });
+
+  test('T15-16b: waitForWriteStreamClose waits for close even after destroyed/error and times out safely', async () => {
+    const { EventEmitter } = require('events');
+    const { waitForWriteStreamClose } = require('../src/main/updater');
+
+    const mockStream = new EventEmitter();
+    mockStream.destroyed = true;
+    mockStream.closed = false;
+
+    let resolved = false;
+    const waitPromise = waitForWriteStreamClose(mockStream, 500).then(() => {
+      resolved = true;
+    });
+
+    mockStream.emit('error', new Error('simulated write error'));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resolved, false, 'must not resolve on destroyed=true or error before close');
+
+    mockStream.closed = true;
+    mockStream.emit('close');
+    await waitPromise;
+    assert.equal(resolved, true);
+
+    const stuckStream = new EventEmitter();
+    stuckStream.destroyed = true;
+    stuckStream.closed = false;
+    await assert.rejects(
+      () => waitForWriteStreamClose(stuckStream, 30),
+      (err) => err.code === 'STREAM_CLOSE_TIMEOUT'
+    );
   });
 
   test('T15-17: stream error closes handle before rejecting', async () => {

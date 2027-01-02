@@ -34,3 +34,23 @@ jobs:
 
       - name: Run Full Unit & Regression Test Suite
         run: npm test
+
+  verify-windows-updater:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run Updater Regression Tests
+        run: node --test test/release-pipeline-e2e.test.js
