@@ -22,15 +22,29 @@ function extractBalanced(source, startRegex, openChar = '{', closeChar = '}') {
   let inSingle = false;
   let inDouble = false;
   let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
   let escaped = false;
 
   for (let i = idx; i < source.length; i += 1) {
     const ch = source[i];
+    const next = source[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
     if (escaped) {
       escaped = false;
       continue;
     }
-    if (ch === '\\') {
+    if ((inSingle || inDouble || inTemplate) && ch === '\\') {
       escaped = true;
       continue;
     }
@@ -46,6 +60,8 @@ function extractBalanced(source, startRegex, openChar = '{', closeChar = '}') {
       if (ch === '`') inTemplate = false;
       continue;
     }
+    if (ch === '/' && next === '/') { inLineComment = true; i += 1; continue; }
+    if (ch === '/' && next === '*') { inBlockComment = true; i += 1; continue; }
     if (ch === "'") { inSingle = true; continue; }
     if (ch === '"') { inDouble = true; continue; }
     if (ch === '`') { inTemplate = true; continue; }
@@ -415,6 +431,7 @@ test('Welcome VM harness: en -> vi -> ja -> en, placeholders, stale API rejectio
   // 1. en -> vi (triggers fetch for missing keys, with mode: 'ui')
   const viPromise = context.translateWelcome('vi');
   assert.equal(heading.textContent, 'Chào mừng đến với Eclipse');
+  await new Promise((r) => setImmediate(r));
 
   // Rapidly switch to ja before vi fetch resolves
   await context.translateWelcome('ja');
