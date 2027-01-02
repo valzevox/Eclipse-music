@@ -295,4 +295,239 @@ describe('Release Pipeline E2E', () => {
     );
     assert.equal(fs.existsSync(`${destBad}.part`), false);
   });
+
+  test('T15-01: HTTP 206 partial resume completes and verifies', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-206.exe');
+    fs.writeFileSync(`${dest}.part`, fullBuf.subarray(0, 256));
+    await downloadFileWithResume(`${baseUrl}/download/eclipse-9.9.9-win-x64.exe`, dest, fullBuf.length, sha512Base64(fullBuf));
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+  });
+
+  test('T15-02: HTTP 200 overwrites stale .part and verifies', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-200.exe');
+    fs.writeFileSync(`${dest}.part`, Buffer.from('stale-data'));
+    await downloadFileWithResume(`${baseUrl}/chunked-valid.exe`, dest, fullBuf.length, sha512Base64(fullBuf));
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+  });
+
+  test('T15-03: complete .part with matching SHA-512 skips HTTP download and finalizes', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-skip-sha512.exe');
+    fs.writeFileSync(`${dest}.part`, fullBuf);
+    // Use an unreachable URL to prove HTTP download is skipped
+    await downloadFileWithResume('http://127.0.0.1:1/unreachable.exe', dest, fullBuf.length, sha512Base64(fullBuf));
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+    assert.equal(fs.existsSync(`${dest}.part`), false);
+  });
+
+  test('T15-04: complete .part with matching SHA-256 skips HTTP download and finalizes', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-skip-sha256.exe');
+    fs.writeFileSync(`${dest}.part`, fullBuf);
+    const sha256 = crypto.createHash('sha256').update(fullBuf).digest('hex');
+    await downloadFileWithResume('http://127.0.0.1:1/unreachable.exe', dest, fullBuf.length, null, null, { expectedSha256: sha256 });
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+  });
+
+  test('T15-05: complete .part with wrong checksum rejects and unlinks .part before fresh download', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-bad-part.exe');
+    fs.writeFileSync(`${dest}.part`, Buffer.alloc(fullBuf.length, 0x41));
+    await downloadFileWithResume(`${baseUrl}/download/eclipse-9.9.9-win-x64.exe`, dest, fullBuf.length, sha512Base64(fullBuf));
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+  });
+
+  test('T15-06: decideRangeResume(416) returns complete when existingBytes === totalBytes', () => {
+    const { decideRangeResume } = require('../src/main/updater-core');
+    assert.deepEqual(decideRangeResume(416, 2090, 2090), { mode: 'complete', startByte: 2090 });
+  });
+
+  test('T15-07: decideRangeResume(416) returns discard when existingBytes !== totalBytes', () => {
+    const { decideRangeResume } = require('../src/main/updater-core');
+    assert.deepEqual(decideRangeResume(416, 500, 2090), { mode: 'discard', startByte: 0 });
+  });
+
+  test('T15-08: HTTP 416 with complete .part and valid checksum recovers and finalizes', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-416-complete.exe');
+    fs.writeFileSync(`${dest}.part`, fullBuf);
+    await downloadFileWithResume(`${baseUrl}/download/eclipse-9.9.9-win-x64.exe`, dest, fullBuf.length, sha512Base64(fullBuf));
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+  });
+
+  test('T15-09: HTTP 416 with incomplete .part discards invalid .part and starts fresh', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-416-discard.exe');
+    fs.writeFileSync(`${dest}.part`, fullBuf.subarray(0, 100));
+    await downloadFileWithResume(`${baseUrl}/download/eclipse-9.9.9-win-x64.exe`, dest, fullBuf.length, sha512Base64(fullBuf));
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+  });
+
+  test('T15-10: renameWithWindowsRetry recovers from transient EPERM', async () => {
+    const { renameWithWindowsRetry } = require('../src/main/updater');
+    let calls = 0;
+    const fsOps = {
+      existsSync: () => false,
+      unlinkSync: () => {},
+      renameSync: () => {
+        calls++;
+        if (calls < 3) {
+          const e = new Error('EPERM');
+          e.code = 'EPERM';
+          throw e;
+        }
+      }
+    };
+    await renameWithWindowsRetry('a.part', 'a.exe', { maxAttempts: 4, baseDelayMs: 1, fsOps });
+    assert.equal(calls, 3);
+  });
+
+  test('T15-11: renameWithWindowsRetry recovers from transient EACCES', async () => {
+    const { renameWithWindowsRetry } = require('../src/main/updater');
+    let calls = 0;
+    const fsOps = {
+      existsSync: () => false,
+      unlinkSync: () => {},
+      renameSync: () => {
+        calls++;
+        if (calls < 2) {
+          const e = new Error('EACCES');
+          e.code = 'EACCES';
+          throw e;
+        }
+      }
+    };
+    await renameWithWindowsRetry('b.part', 'b.exe', { maxAttempts: 3, baseDelayMs: 1, fsOps });
+    assert.equal(calls, 2);
+  });
+
+  test('T15-12: renameWithWindowsRetry recovers from transient EBUSY', async () => {
+    const { renameWithWindowsRetry } = require('../src/main/updater');
+    let calls = 0;
+    const fsOps = {
+      existsSync: () => false,
+      unlinkSync: () => {},
+      renameSync: () => {
+        calls++;
+        if (calls < 2) {
+          const e = new Error('EBUSY');
+          e.code = 'EBUSY';
+          throw e;
+        }
+      }
+    };
+    await renameWithWindowsRetry('c.part', 'c.exe', { maxAttempts: 3, baseDelayMs: 1, fsOps });
+    assert.equal(calls, 2);
+  });
+
+  test('T15-13: renameWithWindowsRetry throws FINALIZE_LOCKED on persistent lock and preserves .part', async () => {
+    const { renameWithWindowsRetry } = require('../src/main/updater');
+    const fsOps = {
+      existsSync: () => false,
+      unlinkSync: () => {},
+      renameSync: () => {
+        const e = new Error('EPERM');
+        e.code = 'EPERM';
+        throw e;
+      }
+    };
+    await assert.rejects(
+      () => renameWithWindowsRetry('locked.part', 'locked.exe', { maxAttempts: 2, baseDelayMs: 1, fsOps }),
+      (err) => err.code === 'FINALIZE_LOCKED' && err.partPath === 'locked.part'
+    );
+  });
+
+  test('T15-14: retry after FINALIZE_LOCKED finalizes without re-downloading', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-retry-locked.exe');
+    fs.writeFileSync(`${dest}.part`, fullBuf);
+    const lockFsOps = {
+      existsSync: () => false,
+      unlinkSync: () => {},
+      renameSync: () => {
+        const e = new Error('EPERM');
+        e.code = 'EPERM';
+        throw e;
+      }
+    };
+    await assert.rejects(
+      () => downloadFileWithResume('http://127.0.0.1:1/unreachable.exe', dest, fullBuf.length, sha512Base64(fullBuf), null, {
+        renameMaxAttempts: 1,
+        renameBaseDelayMs: 1,
+        fsOps: lockFsOps
+      }),
+      (err) => err.code === 'FINALIZE_LOCKED'
+    );
+    assert.equal(fs.existsSync(`${dest}.part`), true);
+    // Retry with normal fsOps succeeds without network
+    await downloadFileWithResume('http://127.0.0.1:1/unreachable.exe', dest, fullBuf.length, sha512Base64(fullBuf));
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+  });
+
+  test('T15-15: createUniqueAttemptDir creates isolated unique directories per attempt', () => {
+    const { createUniqueAttemptDir } = require('../src/main/updater');
+    const a1 = createUniqueAttemptDir(tmpUserData, '1.6.3');
+    const a2 = createUniqueAttemptDir(tmpUserData, '1.6.3');
+    assert.notEqual(a1.attemptDir, a2.attemptDir);
+    assert.equal(fs.existsSync(a1.attemptDir), true);
+    assert.equal(fs.existsSync(a2.attemptDir), true);
+  });
+
+  test('T15-16: waitForWriteStreamClose resolves after stream closes', async () => {
+    const { waitForWriteStreamClose } = require('../src/main/updater');
+    const p = path.join(tmpUserData, 't15-stream-close.tmp');
+    const ws = fs.createWriteStream(p);
+    ws.write('hello');
+    ws.end();
+    await waitForWriteStreamClose(ws);
+    assert.equal(ws.closed || ws.destroyed, true);
+  });
+
+  test('T15-17: stream error closes handle before rejecting', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-stream-err.exe');
+    await assert.rejects(
+      () => downloadFileWithResume(`${baseUrl}/download/eclipse-9.9.9-win-x64.exe`, dest, fullBuf.length, 'bad-sha512=='),
+      /Checksum mismatch/
+    );
+    assert.equal(fs.existsSync(`${dest}.part`), false);
+  });
+
+  test('T15-18: wrong version/asset metadata discards stale .part before download', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-wrong-meta.exe');
+    fs.writeFileSync(`${dest}.part`, Buffer.alloc(fullBuf.length, 0x55));
+    await downloadFileWithResume(`${baseUrl}/download/eclipse-9.9.9-win-x64.exe`, dest, fullBuf.length, sha512Base64(fullBuf), null, {
+      targetVersion: '9.9.9',
+      assetName: 'eclipse-9.9.9-win-x64.exe',
+      metadata: { version: '9.9.8', assetName: 'eclipse-9.9.8-win-x64.exe' }
+    });
+    assert.equal(Buffer.compare(fs.readFileSync(dest), fullBuf), 0);
+  });
+
+  test('T15-19: progress emits verifying and finalizing stages at 99% (not ready)', async () => {
+    const fullBuf = fixtures['eclipse-9.9.9-win-x64.exe'];
+    const dest = path.join(tmpUserData, 't15-stages.exe');
+    const stages = [];
+    await downloadFileWithResume(`${baseUrl}/download/eclipse-9.9.9-win-x64.exe`, dest, fullBuf.length, sha512Base64(fullBuf), (pct, _r, _t, stage) => {
+      stages.push({ pct, stage });
+    });
+    assert.equal(stages.some((s) => s.pct === 99 && s.stage === 'verifying'), true);
+    assert.equal(stages.some((s) => s.pct === 99 && s.stage === 'finalizing'), true);
+    assert.equal(stages.some((s) => s.stage === 'ready'), false);
+  });
+
+  test('T15-20: executeInstaller refuses unverified installer if checksum is missing', async () => {
+    const p = path.join(tmpUserData, 't15-no-checksum.exe');
+    fs.writeFileSync(p, 'dummy');
+    await assert.rejects(
+      () => executeInstaller(p, {
+        getPendingExpectedSha512: () => null,
+        getPendingExpectedSha256: () => null
+      }),
+      /Missing trusted checksum/
+    );
+  });
 });

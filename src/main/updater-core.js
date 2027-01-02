@@ -251,6 +251,15 @@ function decideRangeResume(statusCode, existingBytes, totalBytes) {
   if (statusCode === 206) {
     return { mode: 'append', startByte: existingBytes };
   }
+  // If server returns 416 Range Not Satisfiable:
+  // If local .part already has the full expected size, mark complete for checksum verification & finalization.
+  // Otherwise discard invalid .part and start fresh.
+  if (statusCode === 416) {
+    if (totalBytes > 0 && existingBytes === totalBytes) {
+      return { mode: 'complete', startByte: existingBytes };
+    }
+    return { mode: 'discard', startByte: 0 };
+  }
   throw new Error(`Unexpected HTTP status for download: ${statusCode}`);
 }
 
