@@ -405,8 +405,61 @@
     return typeof key === 'string' && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(key.trim());
   }
 
-  function validateRolloutResult(result, currentVersion, rolloutApi) {
-    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+  function normalizeVersionKey(ver) {
+    return String(ver || '').trim().replace(/^v/i, '');
+  }
+
+  function findRegistryReleaseEntry(registry, currentVersion) {
+    if (!isPlainObject(registry) || !isPlainObject(registry.releases)) return null;
+    if (Object.prototype.hasOwnProperty.call(registry.releases, currentVersion)) {
+      return registry.releases[currentVersion];
+    }
+    const target = normalizeVersionKey(currentVersion);
+    const keys = Object.keys(registry.releases);
+    for (let i = 0; i < keys.length; i++) {
+      if (normalizeVersionKey(keys[i]) === target) {
+        return registry.releases[keys[i]];
+      }
+    }
+    return null;
+  }
+
+  function readAndVerifyPersistedRolloutState(store, rolloutApi, state, contextLabel) {
+    if (!rolloutApi || typeof rolloutApi.STATE_KEY !== 'string' || !rolloutApi.STATE_KEY) {
+      return `${contextLabel} requires rolloutApi.STATE_KEY`;
+    }
+    if (!store || typeof store.get !== 'function') {
+      return `${contextLabel} requires a valid store`;
+    }
+    const rawPersisted = store.get(rolloutApi.STATE_KEY);
+    if (rawPersisted === null || rawPersisted === undefined || rawPersisted === '') {
+      return `${contextLabel} missing persisted rollout state`;
+    }
+    let persisted = rawPersisted;
+    if (typeof rawPersisted === 'string') {
+      try {
+        persisted = JSON.parse(rawPersisted);
+      } catch (_err) {
+        return `${contextLabel} persisted rollout state is malformed JSON`;
+      }
+    }
+    if (!isPlainObject(persisted)) {
+      return `${contextLabel} persisted rollout state must be an object`;
+    }
+    if (persisted.version !== state.version) {
+      return `${contextLabel} persisted version (${persisted.version}) does not match ${state.version}`;
+    }
+    if (persisted.status !== state.status) {
+      return `${contextLabel} persisted status (${persisted.status}) does not match ${state.status}`;
+    }
+    if (persisted.themeId !== state.themeId) {
+      return `${contextLabel} persisted themeId (${persisted.themeId}) does not match ${state.themeId}`;
+    }
+    return null;
+  }
+
+  function validateRolloutResult(result, currentVersion, rolloutApi, registry, store) {
+    if (!isPlainObject(result)) {
       return 'rollout result must be a non-null object';
     }
     if (typeof result.active !== 'boolean') {
@@ -414,7 +467,7 @@
     }
     if (result.active === true) {
       const state = result.state;
-      if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      if (!isPlainObject(state)) {
         return 'active rollout requires a valid state object';
       }
       if (state.version !== currentVersion) {
@@ -423,22 +476,26 @@
       if (state.status !== 'applied') {
         return `active rollout state.status must be "applied", got "${state.status}"`;
       }
-      if (typeof state.themeId !== 'string' || !state.themeId) {
+      if (typeof state.themeId !== 'string' || !state.themeId.trim()) {
         return 'active rollout state.themeId must be a non-empty string';
       }
-      if (rolloutApi && typeof rolloutApi.getAdapter === 'function' && !rolloutApi.getAdapter(state.themeId)) {
+      if (!rolloutApi || typeof rolloutApi.getAdapter !== 'function' || !rolloutApi.getAdapter(state.themeId)) {
         return `active rollout themeId "${state.themeId}" is not allowlisted`;
       }
-      return null;
+      return readAndVerifyPersistedRolloutState(store, rolloutApi, state, 'active rollout');
     }
 
     if (result.reason === 'no-rollout-configured') {
+      const entry = findRegistryReleaseEntry(registry, currentVersion);
+      if (entry && entry.autoApplyOnUpgrade === true) {
+        return `no-rollout-configured contradicts registry autoApplyOnUpgrade=true for ${currentVersion}`;
+      }
       return null;
     }
     if (result.reason === 'already-resolved' || result.reason === 'already-reverted') {
       const expectedStatus = result.reason === 'already-resolved' ? 'resolved' : 'reverted';
       const state = result.state;
-      if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      if (!isPlainObject(state)) {
         return `${result.reason} requires a valid state object`;
       }
       if (state.version !== currentVersion) {
@@ -447,7 +504,13 @@
       if (state.status !== expectedStatus) {
         return `${result.reason} state.status must be "${expectedStatus}", got "${state.status}"`;
       }
-      return null;
+      if (typeof state.themeId !== 'string' || !state.themeId.trim()) {
+        return `${result.reason} state.themeId must be a non-empty string`;
+      }
+      if (!rolloutApi || typeof rolloutApi.getAdapter !== 'function' || !rolloutApi.getAdapter(state.themeId)) {
+        return `${result.reason} themeId "${state.themeId}" is not allowlisted`;
+      }
+      return readAndVerifyPersistedRolloutState(store, rolloutApi, state, result.reason);
     }
     return `unexpected inactive rollout reason "${result.reason}"`;
   }
@@ -526,7 +589,7 @@
                 storage: localStorage,
                 root: window
               });
-              const resultError = validateRolloutResult(candidateRollout, CURRENT_VER, rolloutApi);
+              const resultError = validateRolloutResult(candidateRollout, CURRENT_VER, rolloutApi, registry, store);
               if (!resultError) {
                 themeRollout = candidateRollout;
                 rolloutEvaluated = true;
