@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   closeWindow: () => ipcRenderer.send('window-close'),
   setSeasonalAppIcon: (season) => ipcRenderer.invoke('set-seasonal-app-icon', season),
   getServerPort: () => ipcRenderer.invoke('get-server-port'),
+  getAppLocale: () => ipcRenderer.invoke('get-app-locale'),
   setAppProxy: (proxyUrl) => ipcRenderer.invoke('set-app-proxy', proxyUrl),
   getGpuCompositing: () => ipcRenderer.invoke('get-gpu-compositing'),
   isOnBatteryPower: () => ipcRenderer.invoke('power:is-on-battery'),

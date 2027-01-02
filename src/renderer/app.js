@@ -555,30 +555,61 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (_) {}
   }
 
-  const initialSavedLang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+  let _i18nGeneration = 0;
+  let _catalogResolver = null;
+
+  function getCatalogResolver() {
+    if (_catalogResolver) return _catalogResolver;
+    if (window.EclipseLocaleCore && typeof window.EclipseLocaleCore.createCatalogResolver === 'function' && window.EclipseI18nCatalogs) {
+      _catalogResolver = window.EclipseLocaleCore.createCatalogResolver(window.EclipseI18nCatalogs);
+    }
+    return _catalogResolver;
+  }
+
+  function getSavedUiLang() {
+    const raw = localStorage.getItem('eclipse_ui_lang') || '';
+    if (raw && window.EclipseLocaleCore) {
+      return window.EclipseLocaleCore.resolveUiLocale(raw);
+    }
+    if (!raw && window.EclipseLocaleCore) {
+      return window.EclipseLocaleCore.detectFirstRunLocale({
+        navigatorLanguages: typeof navigator !== 'undefined' ? navigator.languages : [],
+        navigatorLanguage: typeof navigator !== 'undefined' ? navigator.language : ''
+      }).locale;
+    }
+    return raw || 'en';
+  }
+
+  const initialSavedLang = getSavedUiLang();
   if (initialSavedLang !== 'en') {
     loadCachedI18nDict(initialSavedLang);
   }
 
   function t(str) {
     if (!str || typeof str !== 'string') return str;
-    const lang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+    const lang = getSavedUiLang();
     if (lang === 'en') return str;
     let dict = i18nSessionMap.get(lang);
     if (!dict || dict.size === 0) {
       dict = loadCachedI18nDict(lang);
     }
     if (dict && dict.has(str)) return dict.get(str);
+    const resolver = getCatalogResolver();
+    if (resolver && resolver.hasKey(lang, str)) {
+      return resolver.translate(lang, str);
+    }
     if (typeof state !== 'undefined' && state && state.serverPort) {
       const token = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
+      const reqGen = _i18nGeneration;
       fetch(`http://127.0.0.1:${state.serverPort}/api/i18n-batch`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Eclipse-Token': token
         },
-        body: JSON.stringify({ target: lang, texts: [str] })
+        body: JSON.stringify({ target: lang, texts: [str], mode: 'ui' })
       }).then(r => r.json()).then(data => {
+        if (reqGen !== _i18nGeneration || getSavedUiLang() !== lang) return;
         if (data && data.success && data.translations && data.translations[0]) {
           if (!i18nSessionMap.has(lang)) i18nSessionMap.set(lang, new Map());
           i18nSessionMap.get(lang).set(str, data.translations[0]);
@@ -593,11 +624,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   function tSet(el, str) {
     if (!el) return;
     el.textContent = t(str);
-    const lang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+    const lang = getSavedUiLang();
     if (lang === 'en') return;
     const dict = i18nSessionMap.get(lang);
     if (dict && dict.has(str)) return;
+    const reqGen = _i18nGeneration;
     setTimeout(() => {
+      if (reqGen !== _i18nGeneration || getSavedUiLang() !== lang) return;
       const d = i18nSessionMap.get(lang);
       if (d && d.has(str) && el.isConnected) el.textContent = d.get(str);
     }, 1500);
@@ -1728,6 +1761,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     updateFade(el.mainContent);
   }
+
+  var UI_LANGUAGES = (window.EclipseLocaleRegistry && typeof window.EclipseLocaleRegistry.getUiLocales === 'function')
+    ? window.EclipseLocaleRegistry.getUiLocales()
+    : [
+        { code: 'en', name: 'English', nativeName: 'English', flag: '🇺🇸', dir: 'ltr' },
+        { code: 'vi', name: 'Vietnamese', nativeName: 'Tiếng Việt', flag: '🇻🇳', dir: 'ltr' },
+        { code: 'ja', name: 'Japanese', nativeName: '日本語', flag: '🇯🇵', dir: 'ltr' },
+        { code: 'ko', name: 'Korean', nativeName: '한국어', flag: '🇰🇷', dir: 'ltr' },
+        { code: 'zh-CN', name: 'Chinese (Simplified)', nativeName: '简体中文', flag: '🇨🇳', dir: 'ltr' },
+        { code: 'zh-TW', name: 'Chinese (Traditional)', nativeName: '繁體中文', flag: '🇹🇼', dir: 'ltr' },
+        { code: 'ar', name: 'Arabic', nativeName: 'العربية', flag: '🇸🇦', dir: 'rtl' }
+      ];
 
   var TRANSLATION_LANGUAGES = [
     { code: 'romaji', name: 'Romanized (Romaji / Pinyin / Romaja)', flag: '🔤' },
@@ -4473,14 +4518,26 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     '.dialog-card span:not([class])'
   ].join(', ');
 
-  const savedUiLang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+  const savedUiLang = getSavedUiLang();
   syncDocumentDirection(savedUiLang);
   if (savedUiLang !== 'en') {
     applyI18n(savedUiLang);
     setTimeout(() => {
-      const current = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+      const current = getSavedUiLang();
       if (current !== 'en') applyI18n(current).catch(() => {});
     }, 1200);
+  } else if (!localStorage.getItem('eclipse_ui_lang') && window.electronAPI && typeof window.electronAPI.getAppLocale === 'function' && window.EclipseLocaleCore) {
+    window.electronAPI.getAppLocale().then(appLoc => {
+      if (!appLoc || localStorage.getItem('eclipse_ui_lang')) return;
+      const refined = window.EclipseLocaleCore.detectFirstRunLocale({
+        appLocale: appLoc,
+        navigatorLanguages: typeof navigator !== 'undefined' ? navigator.languages : [],
+        navigatorLanguage: typeof navigator !== 'undefined' ? navigator.language : ''
+      });
+      if (refined.locale && refined.locale !== 'en') {
+        applyI18n(refined.locale).catch(() => {});
+      }
+    }).catch(() => {});
   }
 
   function collectI18n() {
@@ -4525,7 +4582,36 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   let _i18nInitialCollected = false;
   let i18nObserver = null;
 
+  async function setInterfaceLocale(lang, opts = {}) {
+    const resolved = window.EclipseLocaleCore
+      ? window.EclipseLocaleCore.resolveUiLocale(lang)
+      : (lang || 'en');
+    _i18nGeneration += 1;
+    const prevLang = localStorage.getItem('eclipse_ui_lang');
+    if (prevLang !== resolved) {
+      localStorage.setItem('eclipse_ui_lang', resolved);
+    }
+    if (window.electronAPI && window.electronAPI.storageSaveSync && window.__ECLIPSE_STORAGE_MAP__) {
+      const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
+        ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
+        : 'eclipse_ui_lang';
+      if (window.__ECLIPSE_STORAGE_MAP__[rawLangKey] !== resolved) {
+        window.__ECLIPSE_STORAGE_MAP__[rawLangKey] = resolved;
+        try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
+      }
+      _lastSavedI18nLang = resolved;
+    }
+    if (window.EclipseLocaleCore) {
+      window.EclipseLocaleCore.syncDocumentDirection(resolved, document);
+    } else {
+      syncDocumentDirection(resolved);
+    }
+    return applyI18n(resolved, opts);
+  }
+  window.setInterfaceLocale = setInterfaceLocale;
+
   async function applyI18n(lang, opts) {
+    const reqGen = typeof _i18nGeneration !== 'undefined' ? _i18nGeneration : 0;
     lang = lang || localStorage.getItem('eclipse_ui_lang') || 'en';
     const prevLang = localStorage.getItem('eclipse_ui_lang');
     if (prevLang !== lang) {
@@ -4621,6 +4707,10 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           const next = translations[key];
           if (!next) {
             hasUntranslated = true;
+            if (elNode.textContent !== key) {
+              elNode.textContent = key;
+              elNode.dataset.i18nShown = key;
+            }
           } else if (elNode.textContent !== next) {
             elNode.textContent = next;
             elNode.dataset.i18nShown = next;
@@ -4631,8 +4721,14 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           if (!input.dataset.origPlaceholder) input.dataset.origPlaceholder = input.placeholder;
           if (input.dataset.origPlaceholder) {
             const next = translations[input.dataset.origPlaceholder];
-            if (!next) hasUntranslated = true;
-            else if (input.placeholder !== next) input.placeholder = next;
+            if (!next) {
+              hasUntranslated = true;
+              if (input.placeholder !== input.dataset.origPlaceholder) {
+                input.placeholder = input.dataset.origPlaceholder;
+              }
+            } else if (input.placeholder !== next) {
+              input.placeholder = next;
+            }
           }
         });
 
@@ -4643,8 +4739,12 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           const origVal = el._i18n_orig_attrs[attr];
           if (origVal) {
             const next = translations[origVal];
-            if (!next) hasUntranslated = true;
-            else if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+            if (!next) {
+              hasUntranslated = true;
+              if (el.getAttribute(attr) !== origVal) el.setAttribute(attr, origVal);
+            } else if (el.getAttribute(attr) !== next) {
+              el.setAttribute(attr, next);
+            }
           }
         });
 
@@ -4653,8 +4753,12 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
           const orig = el.dataset.origTitle;
           if (orig) {
             const next = translations[orig];
-            if (!next) hasUntranslated = true;
-            else if (el.getAttribute('title') !== next) el.setAttribute('title', next);
+            if (!next) {
+              hasUntranslated = true;
+              if (el.getAttribute('title') !== orig) el.setAttribute('title', orig);
+            } else if (el.getAttribute('title') !== next) {
+              el.setAttribute('title', next);
+            }
           }
         });
       } finally {
@@ -4686,10 +4790,23 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
       if (!texts.includes(ct)) texts.push(ct);
     }
 
+    const resolver = typeof getCatalogResolver === 'function' ? getCatalogResolver() : null;
+    if (resolver) {
+      for (const s of texts) {
+        if (typeof s === 'string' && s.trim() && !dict.has(s) && resolver.hasKey(lang, s)) {
+          dict.set(s, resolver.translate(lang, s));
+        }
+      }
+      updateDOMWithDict();
+    }
+
     const missing = texts.filter(s => typeof s === 'string' && s.trim() && !dict.has(s));
     if (missing.length > 0) {
       try {
         const port = (typeof state !== 'undefined' && state && state.serverPort) || (window.electronAPI && window.electronAPI.getServerPort ? await window.electronAPI.getServerPort() : 38472);
+        const curGen = typeof _i18nGeneration !== 'undefined' ? _i18nGeneration : 0;
+        const curLang = typeof getSavedUiLang === 'function' ? getSavedUiLang() : (localStorage.getItem('eclipse_ui_lang') || 'en');
+        if (reqGen !== curGen || curLang !== lang) return;
         if (port) {
           const token = (window.electronAPI && window.electronAPI.serverToken) || (typeof state !== 'undefined' && state && state.serverToken) || '';
           const res = await fetch(`http://127.0.0.1:${port}/api/i18n-batch`, {
@@ -4698,12 +4815,15 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
               'Content-Type': 'application/json',
               'X-Eclipse-Token': token
             },
-            body: JSON.stringify({ target: lang, texts: missing })
+            body: JSON.stringify({ target: lang, texts: missing, mode: 'ui' })
           });
           if (!res.ok) {
             console.warn(`i18n request failed: HTTP ${res.status}`);
           }
           const data = await res.json();
+          const postGen = typeof _i18nGeneration !== 'undefined' ? _i18nGeneration : 0;
+          const postLang = typeof getSavedUiLang === 'function' ? getSavedUiLang() : (localStorage.getItem('eclipse_ui_lang') || 'en');
+          if (reqGen !== postGen || postLang !== lang) return;
           if (data && data.success && Array.isArray(data.translations)) {
             let hasNew = false;
             missing.forEach((str, i) => {
@@ -11179,21 +11299,21 @@ function bindCoverHoldZoom(wrapEl) {
   const uiLangSearch = document.getElementById('ui-lang-search');
 
   if (uiLangDropdown && uiLangTrigger && uiLangMenu) {
-    const curLang = localStorage.getItem('eclipse_ui_lang') || 'en';
-    const foundCur = TRANSLATION_LANGUAGES.find(l => l.code === curLang);
+    const curLang = getSavedUiLang();
+    const foundCur = UI_LANGUAGES.find(l => l.code === curLang);
     if (foundCur && uiLangLabel) {
-      uiLangLabel.textContent = `${foundCur.flag} ${foundCur.name} (${foundCur.code})`;
+      uiLangLabel.textContent = `${foundCur.flag} ${foundCur.nativeName || foundCur.name} (${foundCur.code})`;
     }
 
     if (uiLangList) {
       uiLangList.innerHTML = '';
       const frag = document.createDocumentFragment();
-      TRANSLATION_LANGUAGES.forEach(item => {
+      UI_LANGUAGES.forEach(item => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'm3-dropdown-option';
         btn.dataset.value = item.code;
-        const text = `${item.flag} ${item.name} (${item.code})`;
+        const text = `${item.flag} ${item.nativeName || item.name} (${item.code})`;
         btn.textContent = text;
         if (item.code === curLang) {
           btn.classList.add('selected');
@@ -11201,28 +11321,12 @@ function bindCoverHoldZoom(wrapEl) {
         btn.addEventListener('click', async (e) => {
           e.stopPropagation();
           const targetCode = item.code;
-          const prevLang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
-          
-          localStorage.setItem('eclipse_ui_lang', targetCode);
-          localStorage.setItem('eclipse_ui_lang', targetCode);
           if (uiLangLabel) uiLangLabel.textContent = text;
           uiLangMenu.querySelectorAll('.m3-dropdown-option').forEach(o => {
             o.classList.toggle('selected', o.dataset.value === targetCode);
           });
           uiLangDropdown.classList.remove('open');
-          
-          if (window.electronAPI && window.electronAPI.storageSaveSync && window.__ECLIPSE_STORAGE_MAP__) {
-            const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
-              ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
-              : 'eclipse_ui_lang';
-            window.__ECLIPSE_STORAGE_MAP__[rawLangKey] = targetCode;
-            try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
-          }
-          
-          applyI18n(targetCode);
-          if (targetCode !== prevLang) {
-            showLangRestartDialog(targetCode);
-          }
+          await setInterfaceLocale(targetCode);
         });
         frag.appendChild(btn);
       });
