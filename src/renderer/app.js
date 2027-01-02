@@ -555,14 +555,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (_) {}
   }
 
-  const initialSavedLang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+  let _i18nGeneration = 0;
+
+  function getSavedUiLang() {
+    const raw = localStorage.getItem('eclipse_ui_lang') || '';
+    if (raw && window.EclipseLocaleCore) {
+      return window.EclipseLocaleCore.resolveUiLocale(raw);
+    }
+    if (!raw && window.EclipseLocaleCore) {
+      return window.EclipseLocaleCore.detectFirstRunLocale({
+        navigatorLanguages: typeof navigator !== 'undefined' ? navigator.languages : [],
+        navigatorLanguage: typeof navigator !== 'undefined' ? navigator.language : ''
+      }).locale;
+    }
+    return raw || 'en';
+  }
+
+  const initialSavedLang = getSavedUiLang();
   if (initialSavedLang !== 'en') {
     loadCachedI18nDict(initialSavedLang);
   }
 
   function t(str) {
     if (!str || typeof str !== 'string') return str;
-    const lang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+    const lang = getSavedUiLang();
     if (lang === 'en') return str;
     let dict = i18nSessionMap.get(lang);
     if (!dict || dict.size === 0) {
@@ -571,14 +587,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (dict && dict.has(str)) return dict.get(str);
     if (typeof state !== 'undefined' && state && state.serverPort) {
       const token = (window.electronAPI && window.electronAPI.serverToken) || (state && state.serverToken) || '';
+      const reqGen = _i18nGeneration;
       fetch(`http://127.0.0.1:${state.serverPort}/api/i18n-batch`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Eclipse-Token': token
         },
-        body: JSON.stringify({ target: lang, texts: [str] })
+        body: JSON.stringify({ target: lang, texts: [str], mode: 'ui' })
       }).then(r => r.json()).then(data => {
+        if (reqGen !== _i18nGeneration) return;
         if (data && data.success && data.translations && data.translations[0]) {
           if (!i18nSessionMap.has(lang)) i18nSessionMap.set(lang, new Map());
           i18nSessionMap.get(lang).set(str, data.translations[0]);
@@ -1728,6 +1746,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     updateFade(el.mainContent);
   }
+
+  var UI_LANGUAGES = (window.EclipseLocaleRegistry && typeof window.EclipseLocaleRegistry.getUiLocales === 'function')
+    ? window.EclipseLocaleRegistry.getUiLocales()
+    : [
+        { code: 'en', name: 'English', nativeName: 'English', flag: '🇺🇸', dir: 'ltr' },
+        { code: 'vi', name: 'Vietnamese', nativeName: 'Tiếng Việt', flag: '🇻🇳', dir: 'ltr' },
+        { code: 'ja', name: 'Japanese', nativeName: '日本語', flag: '🇯🇵', dir: 'ltr' },
+        { code: 'ko', name: 'Korean', nativeName: '한국어', flag: '🇰🇷', dir: 'ltr' },
+        { code: 'zh-CN', name: 'Chinese (Simplified)', nativeName: '简体中文', flag: '🇨🇳', dir: 'ltr' },
+        { code: 'zh-TW', name: 'Chinese (Traditional)', nativeName: '繁體中文', flag: '🇹🇼', dir: 'ltr' },
+        { code: 'ar', name: 'Arabic', nativeName: 'العربية', flag: '🇸🇦', dir: 'rtl' }
+      ];
 
   var TRANSLATION_LANGUAGES = [
     { code: 'romaji', name: 'Romanized (Romaji / Pinyin / Romaja)', flag: '🔤' },
@@ -4473,12 +4503,12 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
     '.dialog-card span:not([class])'
   ].join(', ');
 
-  const savedUiLang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+  const savedUiLang = getSavedUiLang();
   syncDocumentDirection(savedUiLang);
   if (savedUiLang !== 'en') {
     applyI18n(savedUiLang);
     setTimeout(() => {
-      const current = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
+      const current = getSavedUiLang();
       if (current !== 'en') applyI18n(current).catch(() => {});
     }, 1200);
   }
@@ -4524,6 +4554,34 @@ async function playTrack(track, queueList = null, startIndex = -1, context = nul
   let _applyingI18n = false;
   let _i18nInitialCollected = false;
   let i18nObserver = null;
+
+  async function setInterfaceLocale(lang, opts = {}) {
+    const resolved = window.EclipseLocaleCore
+      ? window.EclipseLocaleCore.resolveUiLocale(lang)
+      : (lang || 'en');
+    _i18nGeneration += 1;
+    const prevLang = localStorage.getItem('eclipse_ui_lang');
+    if (prevLang !== resolved) {
+      localStorage.setItem('eclipse_ui_lang', resolved);
+    }
+    if (window.electronAPI && window.electronAPI.storageSaveSync && window.__ECLIPSE_STORAGE_MAP__) {
+      const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
+        ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
+        : 'eclipse_ui_lang';
+      if (window.__ECLIPSE_STORAGE_MAP__[rawLangKey] !== resolved) {
+        window.__ECLIPSE_STORAGE_MAP__[rawLangKey] = resolved;
+        try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
+      }
+      _lastSavedI18nLang = resolved;
+    }
+    if (window.EclipseLocaleCore) {
+      window.EclipseLocaleCore.syncDocumentDirection(resolved, document);
+    } else {
+      syncDocumentDirection(resolved);
+    }
+    return applyI18n(resolved, opts);
+  }
+  window.setInterfaceLocale = setInterfaceLocale;
 
   async function applyI18n(lang, opts) {
     lang = lang || localStorage.getItem('eclipse_ui_lang') || 'en';
@@ -11179,21 +11237,21 @@ function bindCoverHoldZoom(wrapEl) {
   const uiLangSearch = document.getElementById('ui-lang-search');
 
   if (uiLangDropdown && uiLangTrigger && uiLangMenu) {
-    const curLang = localStorage.getItem('eclipse_ui_lang') || 'en';
-    const foundCur = TRANSLATION_LANGUAGES.find(l => l.code === curLang);
+    const curLang = getSavedUiLang();
+    const foundCur = UI_LANGUAGES.find(l => l.code === curLang);
     if (foundCur && uiLangLabel) {
-      uiLangLabel.textContent = `${foundCur.flag} ${foundCur.name} (${foundCur.code})`;
+      uiLangLabel.textContent = `${foundCur.flag} ${foundCur.nativeName || foundCur.name} (${foundCur.code})`;
     }
 
     if (uiLangList) {
       uiLangList.innerHTML = '';
       const frag = document.createDocumentFragment();
-      TRANSLATION_LANGUAGES.forEach(item => {
+      UI_LANGUAGES.forEach(item => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'm3-dropdown-option';
         btn.dataset.value = item.code;
-        const text = `${item.flag} ${item.name} (${item.code})`;
+        const text = `${item.flag} ${item.nativeName || item.name} (${item.code})`;
         btn.textContent = text;
         if (item.code === curLang) {
           btn.classList.add('selected');
@@ -11201,28 +11259,12 @@ function bindCoverHoldZoom(wrapEl) {
         btn.addEventListener('click', async (e) => {
           e.stopPropagation();
           const targetCode = item.code;
-          const prevLang = localStorage.getItem('eclipse_ui_lang') || localStorage.getItem('eclipse_ui_lang') || 'en';
-          
-          localStorage.setItem('eclipse_ui_lang', targetCode);
-          localStorage.setItem('eclipse_ui_lang', targetCode);
           if (uiLangLabel) uiLangLabel.textContent = text;
           uiLangMenu.querySelectorAll('.m3-dropdown-option').forEach(o => {
             o.classList.toggle('selected', o.dataset.value === targetCode);
           });
           uiLangDropdown.classList.remove('open');
-          
-          if (window.electronAPI && window.electronAPI.storageSaveSync && window.__ECLIPSE_STORAGE_MAP__) {
-            const rawLangKey = (window.EclipseProfiles && typeof window.EclipseProfiles.rawKey === 'function')
-              ? window.EclipseProfiles.rawKey('eclipse_ui_lang')
-              : 'eclipse_ui_lang';
-            window.__ECLIPSE_STORAGE_MAP__[rawLangKey] = targetCode;
-            try { window.electronAPI.storageSaveSync(window.__ECLIPSE_STORAGE_MAP__); } catch (_) {}
-          }
-          
-          applyI18n(targetCode);
-          if (targetCode !== prevLang) {
-            showLangRestartDialog(targetCode);
-          }
+          await setInterfaceLocale(targetCode);
         });
         frag.appendChild(btn);
       });

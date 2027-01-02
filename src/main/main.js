@@ -860,6 +860,7 @@ function runGUI() {
   }
 
   ipcMain.removeHandler('get-server-port');
+  ipcMain.removeHandler('get-app-locale');
   ipcMain.removeHandler('get-server-token');
   ipcMain.removeAllListeners('get-server-token-sync');
   ipcMain.removeHandler('discord-rpc-get-enabled');
@@ -1188,6 +1189,7 @@ ipcMain.on('window-minimize', () => {
     ipcMain.on('open-logs-folder', () => { shell.openPath(LOG_DIR); });
 
       ipcMain.handle('get-server-port', () => serverPort);
+      ipcMain.handle('get-app-locale', () => app.getLocale());
       ipcMain.handle('get-server-token', () => getServerToken());
       ipcMain.on('get-server-token-sync', (event) => { event.returnValue = getServerToken(); });
       ipcMain.on('get-i18n-dict-sync', (event, lang) => {

@@ -1409,6 +1409,8 @@
 
   </div>
 
+  <script src="../shared/locale-registry.js"></script>
+  <script src="../shared/locale-core.js"></script>
   <script>
     const bridge = {
       api: window.electronAPI || null,
@@ -2265,12 +2267,25 @@
       { code: 'zu', name: 'Zulu', flag: '🇿🇦' }
     ];
 
+    let _welcomeI18nGen = 0;
+
     async function translateWelcome(lang) {
-      bridge.set('eclipse_ui_lang', lang);
-      const found = TRANSLATION_LANGUAGES.find(l => l.code === lang);
+      const resolved = window.EclipseLocaleCore
+        ? window.EclipseLocaleCore.resolveUiLocale(lang)
+        : (lang || 'en');
+      _welcomeI18nGen += 1;
+      const reqGen = _welcomeI18nGen;
+      bridge.set('eclipse_ui_lang', resolved);
+      if (window.EclipseLocaleCore) {
+        window.EclipseLocaleCore.syncDocumentDirection(resolved, document);
+      }
+      const uiLocales = (window.EclipseLocaleRegistry && typeof window.EclipseLocaleRegistry.getUiLocales === 'function')
+        ? window.EclipseLocaleRegistry.getUiLocales()
+        : TRANSLATION_LANGUAGES;
+      const found = uiLocales.find(l => l.code === resolved);
       const langBtnLabel = document.getElementById('langBtnLabel');
       if (langBtnLabel) {
-        langBtnLabel.textContent = found ? `${found.flag} ${found.name} (${found.code})` : `🌐 ${lang}`;
+        langBtnLabel.textContent = found ? `${found.flag} ${found.nativeName || found.name} (${found.code})` : `🌐 ${resolved}`;
       }
 
       const elements = document.querySelectorAll('[data-i18n]');
@@ -2316,9 +2331,10 @@
             'Content-Type': 'application/json',
             'X-Eclipse-Token': token
           },
-          body: JSON.stringify({ target: lang, texts })
+          body: JSON.stringify({ target: resolved, texts, mode: 'ui' })
         });
         const data = await res.json();
+        if (reqGen !== _welcomeI18nGen) return;
         if (data && data.success && Array.isArray(data.translations)) {
           const map = {};
           texts.forEach((orig, idx) => {
@@ -2348,19 +2364,46 @@
     const langList = document.getElementById('langList');
 
     if (langBtn && langMenu && langList) {
-      const curLang = bridge.get('eclipse_ui_lang', 'en');
-      const foundCur = TRANSLATION_LANGUAGES.find(l => l.code === curLang);
+      const uiLocales = (window.EclipseLocaleRegistry && typeof window.EclipseLocaleRegistry.getUiLocales === 'function')
+        ? window.EclipseLocaleRegistry.getUiLocales()
+        : TRANSLATION_LANGUAGES;
+      const savedLang = bridge.get('eclipse_ui_lang', '');
+      const detected = window.EclipseLocaleCore
+        ? window.EclipseLocaleCore.detectFirstRunLocale({
+            savedUiLang: savedLang,
+            navigatorLanguages: typeof navigator !== 'undefined' ? navigator.languages : [],
+            navigatorLanguage: typeof navigator !== 'undefined' ? navigator.language : ''
+          })
+        : { locale: savedLang || 'en', source: 'default' };
+      const curLang = detected.locale;
+      if (window.EclipseLocaleCore) {
+        window.EclipseLocaleCore.syncDocumentDirection(curLang, document);
+      }
+      if (!savedLang && window.electronAPI && typeof window.electronAPI.getAppLocale === 'function') {
+        window.electronAPI.getAppLocale().then(appLoc => {
+          if (!appLoc || bridge.get('eclipse_ui_lang', '')) return;
+          const refined = window.EclipseLocaleCore.detectFirstRunLocale({
+            appLocale: appLoc,
+            navigatorLanguages: navigator.languages,
+            navigatorLanguage: navigator.language
+          });
+          if (refined.locale && refined.locale !== curLang) {
+            translateWelcome(refined.locale);
+          }
+        }).catch(() => {});
+      }
+      const foundCur = uiLocales.find(l => l.code === curLang);
       const langBtnLabel = document.getElementById('langBtnLabel');
       if (foundCur && langBtnLabel) {
-        langBtnLabel.textContent = `${foundCur.flag} ${foundCur.name} (${foundCur.code})`;
+        langBtnLabel.textContent = `${foundCur.flag} ${foundCur.nativeName || foundCur.name} (${foundCur.code})`;
       }
 
       const frag = document.createDocumentFragment();
-      TRANSLATION_LANGUAGES.forEach(item => {
+      uiLocales.forEach(item => {
         const opt = document.createElement('div');
         opt.className = 'lang-option' + (item.code === curLang ? ' selected' : '');
         opt.dataset.value = item.code;
-        opt.textContent = `${item.flag} ${item.name} (${item.code})`;
+        opt.textContent = `${item.flag} ${item.nativeName || item.name} (${item.code})`;
         opt.addEventListener('click', (e) => {
           e.stopPropagation();
           langList.querySelectorAll('.lang-option').forEach(o => o.classList.remove('selected'));
