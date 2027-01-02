@@ -429,7 +429,7 @@ test('update-notifier rollout contract: 1. valid active rollout with applied sta
       getAdapter: rollout.getAdapter,
       evaluateUpgradeRollout: () => ({
         active: true,
-        state: { version: '1.6.3', status: 'applied', themeId: 'tet-holiday' }
+        state: { version: '1.6.3', status: 'applied', themeId: 'holiday-tet' }
       })
     },
     fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
@@ -469,7 +469,7 @@ test('update-notifier rollout contract: 3. valid already-resolved advances last-
       evaluateUpgradeRollout: () => ({
         active: false,
         reason: 'already-resolved',
-        state: { version: '1.6.3', status: 'resolved', themeId: 'tet-holiday' }
+        state: { version: '1.6.3', status: 'resolved', themeId: 'holiday-tet' }
       })
     },
     fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
@@ -491,7 +491,7 @@ test('update-notifier rollout contract: 4. valid already-reverted advances last-
       evaluateUpgradeRollout: () => ({
         active: false,
         reason: 'already-reverted',
-        state: { version: '1.6.3', status: 'reverted', themeId: 'tet-holiday' }
+        state: { version: '1.6.3', status: 'reverted', themeId: 'holiday-tet' }
       })
     },
     fetchHandler: async (url) => (String(url).includes('release-theme-actions.json')
@@ -505,8 +505,8 @@ for (const [idx, label, resultValue] of [
   [5, 'null result', null],
   [6, 'undefined result', undefined],
   [7, 'missing state', { active: true }],
-  [8, 'wrong state version', { active: true, state: { version: '1.6.2', status: 'applied', themeId: 'tet-holiday' } }],
-  [9, 'pending_apply returned as completed', { active: true, state: { version: '1.6.3', status: 'pending_apply', themeId: 'tet-holiday' } }],
+  [8, 'wrong state version', { active: true, state: { version: '1.6.2', status: 'applied', themeId: 'holiday-tet' } }],
+  [9, 'pending_apply returned as completed', { active: true, state: { version: '1.6.3', status: 'pending_apply', themeId: 'holiday-tet' } }],
   [10, 'unknown theme', { active: true, state: { version: '1.6.3', status: 'applied', themeId: 'unknown-theme' } }],
   [11, 'unknown reason', { active: false, reason: 'unexpected-reason' }]
 ]) {
