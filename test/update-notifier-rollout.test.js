@@ -88,7 +88,10 @@ async function runStartupHarness({
       return createFakeElement(id);
     },
     createElement() { return createFakeElement(); },
-    body: createFakeElement('body')
+    body: {
+      ...createFakeElement('body'),
+      appendChild(el) { modalEvents.push(['appendChild', el && el.id]); }
+    }
   };
 
   const context = vm.createContext({
@@ -254,7 +257,7 @@ test('update-notifier startup: pending_apply crash recovery and unresolved appli
     }
   });
   assert.equal(JSON.parse(pending.localStorage.getItem(rollout.STATE_KEY)).status, 'applied');
-  assert.ok(pending.modalEvents.some((e) => e[0] === 'add' && e[1] === 'visible'));
+  assert.ok(pending.modalEvents.some((e) => e[0] === 'appendChild'));
 
   // unresolved applied recovery
   const applied = await runStartupHarness({
@@ -277,5 +280,5 @@ test('update-notifier startup: pending_apply crash recovery and unresolved appli
       return { ok: false };
     }
   });
-  assert.ok(applied.modalEvents.some((e) => e[0] === 'add' && e[1] === 'visible'));
+  assert.ok(applied.modalEvents.some((e) => e[0] === 'appendChild'));
 });
