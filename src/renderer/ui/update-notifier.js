@@ -396,6 +396,68 @@
     }
   }
 
+  // Validate runtime release-theme-actions.json registry schema before rollout evaluation
+  function isPlainObject(val) {
+    return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+  }
+
+  function isValidSemverKey(key) {
+    return typeof key === 'string' && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(key.trim());
+  }
+
+  function validateReleaseRegistry(registry, rolloutApi) {
+    if (!isPlainObject(registry)) return 'registry is not a plain object';
+    if (registry.schemaVersion !== 1) return 'unsupported schemaVersion';
+    if (!isPlainObject(registry.releases)) return 'releases must be a plain object';
+
+    const releaseKeys = Object.keys(registry.releases);
+    for (let i = 0; i < releaseKeys.length; i++) {
+      const verKey = releaseKeys[i];
+      if (!isValidSemverKey(verKey)) return `invalid semver release key: ${verKey}`;
+      const entry = registry.releases[verKey];
+      if (!isPlainObject(entry)) return `invalid release entry for ${verKey}`;
+
+      if (!Array.isArray(entry.introducedThemeIds) || entry.introducedThemeIds.length === 0) {
+        return `introducedThemeIds must be a non-empty array for ${verKey}`;
+      }
+      const seenThemes = new Set();
+      for (let j = 0; j < entry.introducedThemeIds.length; j++) {
+        const tid = entry.introducedThemeIds[j];
+        if (typeof tid !== 'string' || !tid.trim()) {
+          return `invalid theme ID in introducedThemeIds for ${verKey}`;
+        }
+        if (seenThemes.has(tid)) {
+          return `duplicate theme ID ${tid} in introducedThemeIds for ${verKey}`;
+        }
+        seenThemes.add(tid);
+        if (!rolloutApi || typeof rolloutApi.getAdapter !== 'function' || !rolloutApi.getAdapter(tid)) {
+          return `unallowlisted theme ID ${tid} for ${verKey}`;
+        }
+      }
+
+      if (typeof entry.featuredThemeId !== 'string' || !entry.featuredThemeId.trim() || !seenThemes.has(entry.featuredThemeId)) {
+        return `featuredThemeId must be a non-empty string in introducedThemeIds for ${verKey}`;
+      }
+
+      if (entry.autoApplyOnUpgrade !== undefined && typeof entry.autoApplyOnUpgrade !== 'boolean') {
+        return `autoApplyOnUpgrade must be a boolean for ${verKey}`;
+      }
+
+      if (!isPlainObject(entry.notification)) {
+        return `notification must be a plain object for ${verKey}`;
+      }
+      const notifFields = ['title', 'description', 'keepLabel', 'revertLabel', 'settingsLabel'];
+      for (let k = 0; k < notifFields.length; k++) {
+        const f = notifFields[k];
+        if (typeof entry.notification[f] !== 'string' || !entry.notification[f].trim()) {
+          return `notification.${f} must be a non-empty string for ${verKey}`;
+        }
+      }
+    }
+
+    return null;
+  }
+
   // Handle post-update changelog (Got it) & rollout crash/decision recovery
   const lastSeenVer = store.get('eclipse_last_seen_version');
   if (lastSeenVer && isNewerVer(CURRENT_VER, lastSeenVer)) {
@@ -403,12 +465,14 @@
       let themeRollout = null;
       let rolloutEvaluated = false;
       try {
-        if (window.EclipseReleaseThemeRollout) {
+        const rolloutApi = window.EclipseReleaseThemeRollout;
+        if (rolloutApi && typeof rolloutApi.evaluateUpgradeRollout === 'function') {
           const regRes = await fetch('../shared/release-theme-actions.json');
           if (regRes.ok) {
             const registry = await regRes.json();
-            if (registry && typeof registry === 'object') {
-              themeRollout = window.EclipseReleaseThemeRollout.evaluateUpgradeRollout({
+            const schemaError = validateReleaseRegistry(registry, rolloutApi);
+            if (!schemaError) {
+              themeRollout = rolloutApi.evaluateUpgradeRollout({
                 currentVersion: CURRENT_VER,
                 lastSeenVersion: lastSeenVer,
                 registry,
@@ -416,12 +480,18 @@
                 root: window
               });
               rolloutEvaluated = true;
+            } else {
+              console.warn('[UpdateNotifier] Invalid release theme registry:', schemaError);
             }
+          } else {
+            console.warn('[UpdateNotifier] Failed to fetch release theme registry, status:', regRes.status);
           }
         } else {
-          rolloutEvaluated = true;
+          console.warn('[UpdateNotifier] EclipseReleaseThemeRollout unavailable; failing closed.');
         }
-      } catch (_) {}
+      } catch (err) {
+        console.warn('[UpdateNotifier] Release theme rollout evaluation failed:', err && err.message ? err.message : err);
+      }
 
       // Persist last-seen version only after rollout evaluation/persistence completes
       // (or a valid registry explicitly confirms no rollout is configured for CURRENT_VER)
