@@ -51,44 +51,45 @@ test('rollout never fires on fresh install, same-version restart, or downgrade',
 
 test('rollout applies on upgrade, supports keep and revert, and recovers from crash', () => {
   const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
-  const storage = createMemoryStorage({ eclipse_holiday_theme_tet: 'off' });
+  const storage = createMemoryStorage({ eclipse_tet: 'off' });
   const calls = [];
   const fakeRoot = {
     EclipseHoliday: {
-      setTetTheme(val) { calls.push(val); }
+      setTet(val) { calls.push(['setTet', val]); },
+      sync() { calls.push(['sync']); }
     }
   };
 
   const res = rollout.evaluateUpgradeRollout({
-    currentVersion: '1.6.2',
-    lastSeenVersion: '1.6.1',
+    currentVersion: '1.6.3',
+    lastSeenVersion: '1.6.2',
     registry,
     storage,
     root: fakeRoot
   });
   assert.equal(res.active, true);
   assert.equal(res.state.status, 'applied');
-  assert.deepEqual(calls, ['on']);
+  assert.deepEqual(calls, [['setTet', true], ['sync']]);
 
   // Revert restores previous preference
   const reverted = rollout.revertRolloutTheme({ storage, root: fakeRoot });
   assert.equal(reverted.status, 'reverted');
-  assert.equal(storage.getItem('eclipse_holiday_theme_tet'), 'off');
-  assert.deepEqual(calls, ['on', 'off']);
+  assert.equal(storage.getItem('eclipse_tet'), 'off');
+  assert.deepEqual(calls, [['setTet', true], ['sync'], ['setTet', false], ['sync']]);
 
   // Crash recovery: pending_apply retries cleanly
   const crashStorage = createMemoryStorage({
     [rollout.STATE_KEY]: JSON.stringify({
-      version: '1.6.2',
-      previousVersion: '1.6.1',
+      version: '1.6.3',
+      previousVersion: '1.6.2',
       themeId: 'holiday-tet',
       status: 'pending_apply',
       backup: { tetPref: 'auto' }
     })
   });
   const recovered = rollout.evaluateUpgradeRollout({
-    currentVersion: '1.6.2',
-    lastSeenVersion: '1.6.2',
+    currentVersion: '1.6.3',
+    lastSeenVersion: '1.6.3',
     registry,
     storage: crashStorage,
     root: fakeRoot
