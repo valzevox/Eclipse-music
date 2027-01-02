@@ -88,7 +88,13 @@ function extractBalanced(source, startRegex, openChar = '{', closeChar = '}') {
     else if (ch === closeChar) {
       depth -= 1;
       if (depth === 0) {
-        return source.slice(match.index, i + 1);
+        const candidate = source.slice(match.index, i + 1);
+        try {
+          new vm.Script(candidate);
+          return candidate;
+        } catch (_) {
+          // False close inside a regex literal or similar; keep scanning
+        }
       }
     }
   }
