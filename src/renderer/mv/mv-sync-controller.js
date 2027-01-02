@@ -6,6 +6,155 @@
   const NUDGE_DRIFT_SEC = 0.08;
   const DRIFT_CHECK_INTERVAL_MS = 250;
 
+  class SoundMatchCalibrator {
+    constructor(options = {}) {
+      this.cache = new Map(); // `${trackId}:${videoId}` -> [{ songSec, videoSec }, ...]
+      this.maxCacheEntries = Number.isFinite(options.maxCacheEntries) ? options.maxCacheEntries : 100;
+      this.workerFactory = typeof options.workerFactory === 'function' ? options.workerFactory : null;
+      this._activeWorker = null;
+      this._activeJobId = 0;
+    }
+
+    static buildCacheKey(trackId, videoId) {
+      return `${String(trackId || '')}:${String(videoId || '')}`;
+    }
+
+    getCachedMapping(trackId, videoId) {
+      if (!trackId || !videoId) return null;
+      const key = SoundMatchCalibrator.buildCacheKey(trackId, videoId);
+      return this.cache.get(key) || null;
+    }
+
+    setCachedMapping(trackId, videoId, mapping) {
+      if (!trackId || !videoId || !Array.isArray(mapping) || mapping.length === 0) return;
+      const key = SoundMatchCalibrator.buildCacheKey(trackId, videoId);
+      if (this.cache.has(key)) {
+        this.cache.delete(key);
+      } else if (this.cache.size >= this.maxCacheEntries) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest !== undefined) this.cache.delete(oldest);
+      }
+      this.cache.set(key, mapping);
+    }
+
+    cancel() {
+      this._activeJobId++;
+      if (this._activeWorker) {
+        try { this._activeWorker.terminate(); } catch (_) {}
+        this._activeWorker = null;
+      }
+    }
+
+    /**
+     * Compare short segment energy/frequency profiles and produce a piecewise time mapping.
+     * Each profile entry: { timeSec, energy, spectralCentroid? }
+     */
+    static computePiecewiseMapping(songProfile = [], videoProfile = []) {
+      if (!Array.isArray(songProfile) || !Array.isArray(videoProfile) || songProfile.length === 0 || videoProfile.length === 0) {
+        return [{ songSec: 0, videoSec: 0 }];
+      }
+      const mapping = [];
+      for (const s of songProfile) {
+        const sTime = Number(s?.timeSec);
+        const sEnergy = Number(s?.energy);
+        if (!Number.isFinite(sTime) || !Number.isFinite(sEnergy)) continue;
+        let bestVideo = null;
+        let bestDist = Infinity;
+        for (const v of videoProfile) {
+          const vTime = Number(v?.timeSec);
+          const vEnergy = Number(v?.energy);
+          if (!Number.isFinite(vTime) || !Number.isFinite(vEnergy)) continue;
+          const eDiff = Math.abs(sEnergy - vEnergy);
+          const cDiff = (Number.isFinite(s.spectralCentroid) && Number.isFinite(v.spectralCentroid))
+            ? Math.abs(s.spectralCentroid - v.spectralCentroid) * 0.001
+            : 0;
+          const tPenalty = Math.abs(sTime - vTime) * 0.01;
+          const dist = eDiff + cDiff + tPenalty;
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestVideo = vTime;
+          }
+        }
+        if (bestVideo !== null) {
+          mapping.push({ songSec: sTime, videoSec: bestVideo });
+        }
+      }
+      if (mapping.length === 0) return [{ songSec: 0, videoSec: 0 }];
+      mapping.sort((a, b) => a.songSec - b.songSec);
+      return mapping;
+    }
+
+    static interpolate(mapping, songSec) {
+      if (!Array.isArray(mapping) || mapping.length === 0) return songSec;
+      if (mapping.length === 1) {
+        return Math.max(0, songSec + (mapping[0].videoSec - mapping[0].songSec));
+      }
+      if (songSec <= mapping[0].songSec) {
+        return Math.max(0, songSec + (mapping[0].videoSec - mapping[0].songSec));
+      }
+      const last = mapping[mapping.length - 1];
+      if (songSec >= last.songSec) {
+        return Math.max(0, songSec + (last.videoSec - last.songSec));
+      }
+      for (let i = 0; i < mapping.length - 1; i++) {
+        const a = mapping[i];
+        const b = mapping[i + 1];
+        if (songSec >= a.songSec && songSec <= b.songSec) {
+          const span = b.songSec - a.songSec;
+          const t = span > 0 ? (songSec - a.songSec) / span : 0;
+          return Math.max(0, a.videoSec + t * (b.videoSec - a.videoSec));
+        }
+      }
+      return songSec;
+    }
+
+    async calibrate(trackId, videoId, songProfile, videoProfile) {
+      if (!trackId || !videoId) return null;
+      const cached = this.getCachedMapping(trackId, videoId);
+      if (cached) return cached;
+
+      this.cancel();
+      const jobId = ++this._activeJobId;
+
+      if (this.workerFactory) {
+        return new Promise((resolve) => {
+          let settled = false;
+          const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            if (this._activeWorker) {
+              try { this._activeWorker.terminate(); } catch (_) {}
+              this._activeWorker = null;
+            }
+            resolve(val);
+          };
+          try {
+            const worker = this.workerFactory();
+            this._activeWorker = worker;
+            worker.onmessage = (ev) => {
+              if (jobId !== this._activeJobId) {
+                finish(null);
+                return;
+              }
+              const mapping = ev?.data?.mapping || SoundMatchCalibrator.computePiecewiseMapping(songProfile, videoProfile);
+              this.setCachedMapping(trackId, videoId, mapping);
+              finish(mapping);
+            };
+            worker.onerror = () => finish(null);
+            worker.postMessage({ jobId, trackId, videoId, songProfile, videoProfile });
+          } catch (_) {
+            finish(null);
+          }
+        });
+      }
+
+      const mapping = SoundMatchCalibrator.computePiecewiseMapping(songProfile, videoProfile);
+      if (jobId !== this._activeJobId) return null;
+      this.setCachedMapping(trackId, videoId, mapping);
+      return mapping;
+    }
+  }
+
   class MvSyncController {
     constructor(options = {}) {
       this.preferredMode = 'song'; // 'song' | 'video'
@@ -34,6 +183,9 @@
       this._endedHandledGen = -1;
       this._disposed = false;
       this._isRecovering = false;
+      this.soundMatch = options.soundMatch instanceof SoundMatchCalibrator
+        ? options.soundMatch
+        : new SoundMatchCalibrator(options.soundMatchOptions || {});
 
       if (this.audioElement) {
         this._attachAudioListeners();
@@ -72,7 +224,27 @@
 
     getVideoTimeForSongTime(songSec) {
       const s = Number.isFinite(songSec) ? songSec : 0;
-      return Math.max(0, s + (this.offsetMs || 0) / 1000);
+      const trackId = this.currentTrack?.id || this.currentTrack?.songId || '';
+      const cachedMapping = (trackId && this.currentVideoId)
+        ? this.soundMatch.getCachedMapping(trackId, this.currentVideoId)
+        : null;
+      const mapped = cachedMapping ? SoundMatchCalibrator.interpolate(cachedMapping, s) : s;
+      return Math.max(0, mapped + (this.offsetMs || 0) / 1000);
+    }
+
+    async calibrateSoundMatch(trackId, videoId, songProfile, videoProfile) {
+      const gen = this.generation;
+      const mapping = await this.soundMatch.calibrate(trackId, videoId, songProfile, videoProfile);
+      const currentTrackId = this.currentTrack?.id || this.currentTrack?.songId || '';
+      // Reject stale mappings if track or video changed while calibrating
+      if (this._disposed || gen !== this.generation || (currentTrackId && currentTrackId !== trackId) || (this.currentVideoId && this.currentVideoId !== videoId)) {
+        return null;
+      }
+      return mapping;
+    }
+
+    cancelSoundMatch() {
+      this.soundMatch.cancel();
     }
 
     setQuality(quality) {
@@ -483,6 +655,7 @@
       if (this._disposed) return;
       this._disposed = true;
       this.generation++;
+      this.soundMatch.cancel();
       this._detachAudioListeners();
       this._stopOldEngine();
       if (this.engine && typeof this.engine.dispose === 'function') {
@@ -491,9 +664,12 @@
     }
   }
 
+  MvSyncController.SoundMatchCalibrator = SoundMatchCalibrator;
+
   if (typeof module !== 'undefined') {
     module.exports = MvSyncController;
   } else {
     window.MvSyncController = MvSyncController;
+    window.EclipseSoundMatchCalibrator = SoundMatchCalibrator;
   }
 })();

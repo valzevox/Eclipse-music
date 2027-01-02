@@ -65,6 +65,9 @@ function redactApiKey(input, apiKey = '') {
 
 function normalizeText(str) {
   return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
     .toLowerCase()
     .replace(/[「【『［\[\(][^」】』］\]\)]*(?:vietsub|engsub|romaji|hiragana|kanji|lyrics?|karaoke|sub\b|audio|official)[^」】』］\]\)]*[」】』］\]\)]/gi, ' ')
     .replace(/\((?:official\s*(?:music\s*)?video|mv|m\/v|hd|4k|explicit|clean)[^)]*\)/gi, ' ')
@@ -74,6 +77,68 @@ function normalizeText(str) {
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const NOT_THE_MV = /\b(remix|lyrics?|karaoke|cover|live|acoustic|instrumental|reaction|audio|visuali[sz]er|360|8d|slowed|reverb|nightcore|sped up|tiktok|piano|guitar|tutorial|dance practice|behind|making|teaser|trailer|mashup|fancam|shorts|hau truong|mv che|loi bai hat|beat|awards?|stage|concert|showcase|festival|performance)\b/i;
+const LOOKS_LIKE_MV = /\b(mv|m v|music video|official video|official mv)\b/i;
+const NOT_A_NAME = new Set(['official', 'vevo', 'music', 'channel', 'tv', 'entertainment', 'records', 'the']);
+const TAG_WORDS = new Set(['official', 'music', 'video', 'mv', 'm', 'v', 'lyric', 'lyrics', 'audio', 'hd', '4k', 'visualizer', 'full', 'ver', 'version', 'performance', 'vietsub', 'live', 'color', 'coded']);
+
+function isTopicChannel(channelName) {
+  return /\s-\s*topic$/i.test(String(channelName || '').trim());
+}
+
+function leadArtistWords(artist) {
+  const cleaned = String(artist || '').replace(/\s*-\s*topic$/i, '').trim();
+  const lead = cleaned.split(/\s*(?:,|&|\bx\b|\bft\.?|\bfeat\.?|\bwith\b)\s*/i)[0];
+  return normalizeText(lead).split(' ').filter((w) => w && !NOT_A_NAME.has(w));
+}
+
+function cleanSegment(title) {
+  return String(title || '')
+    .replace(/\s*[([][^)\]]*\b(official|mv|m\/v|video|audio|lyrics?|visuali[sz]er|live|performance|4k|hd|hq|remaster(ed)?)\b[^)\]]*[)\]]/gi, ' ')
+    .replace(/\s*[([]\s*(feat|ft)\.?\s[^)\]]*[)\]]/gi, ' ')
+    .replace(/\s*[([][^)\]]*\b(explicit|clean|radio edit|ver\.?|version|edit)\b[^)\]]*[)\]]/gi, ' ')
+    .replace(/\s+-\s+[^-|]*\b(explicit|clean|radio edit|ver\.?|version)\b[^-|]*$/i, ' ')
+    .replace(/\s+(feat|ft)\.?\s.*$/i, ' ')
+    .replace(/\s+-\s+(official|lyrics?|audio|video).*$/i, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function titleSegments(title, artist) {
+  const parts = String(title || '').split(/\s*[|｜]\s*/).map(cleanSegment).filter(Boolean);
+  const words = leadArtistWords(artist);
+  const tagOnly = (p) => normalizeText(p).split(' ').every((w) => !w || TAG_WORDS.has(w));
+  const artistLike = (p) => {
+    const w = normalizeText(p).split(' ').filter(Boolean);
+    if (!words.length || !w.length) return false;
+    if (w.every((x) => words.includes(x) || ['x', 'ft', 'feat', 'and'].includes(x))) return true;
+    return /\s(x|ft\.?|feat\.?)\s|&|,/i.test(p) && w.some((x) => words.includes(x));
+  };
+  const trimTags = (p) => {
+    const w = p.split(/\s+/);
+    while (w.length > 1 && TAG_WORDS.has(normalizeText(w[w.length - 1]))) w.pop();
+    return w.join(' ');
+  };
+  const named = parts.filter((p) => !tagOnly(p)).map(trimTags);
+  const song = named.filter((p) => !artistLike(p));
+  return song.length ? song : named;
+}
+
+function songPart(title, words) {
+  const clean = String(title || '').trim();
+  const sides = clean.split(/\s+[-–—]\s+/);
+  if (sides.length === 2 && words.length) {
+    const [a, b] = sides.map((x) => normalizeText(x).split(' '));
+    if (words.every((w) => b.includes(w)) && a.join('').length >= 2) return normalizeText(sides[0]);
+    if (words.every((w) => a.includes(w)) && b.join('').length >= 2) return normalizeText(sides[1]);
+  }
+  return normalizeText(clean);
+}
+
+function songParts(title, artist, words = leadArtistWords(artist)) {
+  return titleSegments(title, artist).map((p) => songPart(p, words)).filter(Boolean);
 }
 
 function tokenOverlap(a, b) {
@@ -159,24 +224,38 @@ function scoreCandidate(candidate, track = {}) {
   const candTitleRaw = String(candidate.title?.toString?.() || candidate.title || '');
   const candTitleLower = candTitleRaw.toLowerCase();
   const candArtistRaw = String(candidate.author?.name || candidate.author?.text || candidate.channelTitle || candidate.artist || '');
+  // Reject "Artist - Topic" channels: they hold YouTube's auto-generated audio tracks, never an MV
+  if (isTopicChannel(candArtistRaw)) {
+    return 0;
+  }
+
   const trackTitle = String(track.title || '');
   const trackArtist = String(track.artist || '');
   const customQuery = String(track.customQuery || '');
   const trackTitleLower = trackTitle.toLowerCase();
   const intentTextLower = `${trackTitleLower} ${customQuery.toLowerCase()}`.trim();
+  const intentNorm = normalizeText(intentTextLower);
 
   let score = 0;
 
-  // Title similarity (up to +0.45)
+  // Title similarity (up to +0.45), using Vietnamese-aware songParts when available
   const titleTarget = trackTitle || customQuery;
-  const titleSim = tokenOverlap(candTitleRaw, titleTarget);
+  const words = leadArtistWords(trackArtist);
+  const parts = songParts(titleTarget, trackArtist, words);
+  const candTitleNorm = normalizeText(candTitleRaw);
+  const candTitleFull = normalizeText(candTitleRaw.replace(/[()[\]<>‹›]/g, ' '));
+  const titleSim = Math.max(
+    tokenOverlap(candTitleRaw, titleTarget),
+    parts.length > 0 && parts.every((p) => candTitleNorm.includes(p) || candTitleFull.includes(p)) ? 0.95 : 0
+  );
   score += titleSim * 0.45;
 
   // Artist / channel match (up to +0.25)
   const normTrackArtist = normalizeText(trackArtist);
   const artistSim = Math.max(
     tokenOverlap(candArtistRaw, trackArtist),
-    normTrackArtist && normalizeText(candTitleRaw).includes(normTrackArtist) ? 0.8 : 0
+    normTrackArtist && candTitleNorm.includes(normTrackArtist) ? 0.8 : 0,
+    words.length > 0 && words.every((w) => normalizeText(candArtistRaw).split(' ').includes(w)) ? 0.9 : 0
   );
   score += artistSim * 0.25;
 
@@ -189,7 +268,7 @@ function scoreCandidate(candidate, track = {}) {
   if (isOfficialChannel) score += 0.15;
 
   // Official MV keyword bonus (+0.15)
-  if (/\b(official\s*(music\s*)?video|official\s*mv|m\/v)\b/i.test(candTitleLower)) {
+  if (LOOKS_LIKE_MV.test(candTitleFull) || /\b(official\s*(music\s*)?video|official\s*mv|m\/v)\b/i.test(candTitleLower)) {
     score += 0.15;
   }
 
@@ -205,18 +284,18 @@ function scoreCandidate(candidate, track = {}) {
 
   // Negative penalties unless original track title or customQuery explicitly contains them
   const penalties = [
-    [/\b(lyric\s*video|lyrics?)\b/i, 0.35],
+    [/\b(lyric\s*video|lyrics?|loi bai hat)\b/i, 0.35],
     [/\b(official\s*audio|audio\s*only)\b/i, 0.35],
-    [/\b(karaoke|instrumental)\b/i, 0.45],
+    [/\b(karaoke|instrumental|beat)\b/i, 0.45],
     [/\bcover\b/i, 0.40],
     [/\blive\b/i, 0.25],
-    [/\b(sped\s*up|slowed|reverb)\b/i, 0.40],
+    [/\b(sped\s*up|slowed|reverb|nightcore)\b/i, 0.40],
     [/\bremix\b/i, 0.30],
-    [/\b(reaction|teaser|trailer)\b/i, 0.45],
-    [/\b(shorts?|fan\s*edit|fan\s*made|fmv)\b|#shorts\b/i, 0.45]
+    [/\b(reaction|teaser|trailer|hau truong|behind|making)\b/i, 0.45],
+    [/\b(shorts?|fan\s*edit|fan\s*made|fmv|mv che|fancam)\b|#shorts\b/i, 0.45]
   ];
   for (const [re, penalty] of penalties) {
-    if (re.test(candTitleLower) && !re.test(intentTextLower)) {
+    if ((re.test(candTitleLower) || re.test(candTitleFull)) && !(re.test(intentTextLower) || re.test(intentNorm))) {
       score -= penalty;
     }
   }
@@ -1400,6 +1479,12 @@ module.exports = {
   isTrustedStoryboardUrl,
   scoreCandidate,
   normalizeText,
+  isTopicChannel,
+  leadArtistWords,
+  cleanSegment,
+  titleSegments,
+  songPart,
+  songParts,
   parseIsoDurationSec,
   redactApiKey,
   clearCache
