@@ -290,7 +290,7 @@ test('update-notifier startup: missing EclipseReleaseThemeRollout fails closed a
       eclipse_last_seen_version: JSON.stringify('1.6.2'),
       'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
     },
-    rolloutImpl: undefined,
+    rolloutImpl: null,
     fetchHandler: async () => ({ ok: true, json: async () => VALID_REGISTRY })
   });
 
@@ -391,7 +391,7 @@ test('update-notifier startup: repeated startup retry succeeds once dependency a
       eclipse_tet: 'off',
       'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
     },
-    rolloutImpl: undefined,
+    rolloutImpl: null,
     fetchHandler: async () => ({ ok: false, status: 500 })
   });
   assert.equal(firstRun.getStoreVal('eclipse_last_seen_version'), '1.6.2');
