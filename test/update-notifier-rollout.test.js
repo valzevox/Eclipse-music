@@ -109,7 +109,7 @@ async function runStartupHarness({
   // Allow async startup IIFEs and microtasks to settle
   await new Promise((r) => setTimeout(r, 30));
 
-  return { localStorage, modalEvents, holidayCalls };
+  return { localStorage, modalEvents, holidayCalls, getStoreVal: (k) => JSON.parse(localStorage.getItem(k)) };
 }
 
 const VALID_REGISTRY = {
@@ -131,12 +131,12 @@ const VALID_REGISTRY = {
 };
 
 test('update-notifier startup: valid registry with rollout advances last_seen_version and applies theme', async () => {
-  const { localStorage, holidayCalls } = await runStartupHarness({
+  const { localStorage, holidayCalls, getStoreVal } = await runStartupHarness({
     currentVersion: '1.6.3',
     initialStorage: {
-      eclipse_last_seen_version: '1.6.2',
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
       eclipse_tet: 'off',
-      'eclipse_release_notes_1.6.3': 'Notes'
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -146,18 +146,18 @@ test('update-notifier startup: valid registry with rollout advances last_seen_ve
     }
   });
 
-  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.3');
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.3');
   assert.ok(holidayCalls.some((c) => c[0] === 'setTet' && c[1] === true));
   const state = JSON.parse(localStorage.getItem(rollout.STATE_KEY));
   assert.equal(state.status, 'applied');
 });
 
 test('update-notifier startup: valid registry with no rollout for version advances last_seen_version', async () => {
-  const { localStorage } = await runStartupHarness({
+  const { getStoreVal } = await runStartupHarness({
     currentVersion: '1.6.4',
     initialStorage: {
-      eclipse_last_seen_version: '1.6.3',
-      'eclipse_release_notes_1.6.4': 'Notes'
+      eclipse_last_seen_version: JSON.stringify('1.6.3'),
+      'eclipse_release_notes_1.6.4': JSON.stringify('Notes')
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -167,15 +167,15 @@ test('update-notifier startup: valid registry with no rollout for version advanc
     }
   });
 
-  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.4');
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.4');
 });
 
 test('update-notifier startup: registry fetch failure does NOT advance last_seen_version', async () => {
-  const { localStorage } = await runStartupHarness({
+  const { getStoreVal } = await runStartupHarness({
     currentVersion: '1.6.3',
     initialStorage: {
-      eclipse_last_seen_version: '1.6.2',
-      'eclipse_release_notes_1.6.3': 'Notes'
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -185,15 +185,15 @@ test('update-notifier startup: registry fetch failure does NOT advance last_seen
     }
   });
 
-  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.2');
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.2');
 });
 
 test('update-notifier startup: invalid registry JSON does NOT advance last_seen_version', async () => {
-  const { localStorage } = await runStartupHarness({
+  const { getStoreVal } = await runStartupHarness({
     currentVersion: '1.6.3',
     initialStorage: {
-      eclipse_last_seen_version: '1.6.2',
-      'eclipse_release_notes_1.6.3': 'Notes'
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -203,15 +203,15 @@ test('update-notifier startup: invalid registry JSON does NOT advance last_seen_
     }
   });
 
-  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.2');
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.2');
 });
 
 test('update-notifier startup: rollout evaluation error does NOT advance last_seen_version', async () => {
-  const { localStorage } = await runStartupHarness({
+  const { getStoreVal } = await runStartupHarness({
     currentVersion: '1.6.3',
     initialStorage: {
-      eclipse_last_seen_version: '1.6.2',
-      'eclipse_release_notes_1.6.3': 'Notes'
+      eclipse_last_seen_version: JSON.stringify('1.6.2'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes')
     },
     fetchHandler: async (url) => {
       if (String(url).includes('release-theme-actions.json')) {
@@ -225,7 +225,7 @@ test('update-notifier startup: rollout evaluation error does NOT advance last_se
     }
   });
 
-  assert.equal(localStorage.getItem('eclipse_last_seen_version'), '1.6.2');
+  assert.equal(getStoreVal('eclipse_last_seen_version'), '1.6.2');
 });
 
 test('update-notifier startup: pending_apply crash recovery and unresolved applied recovery', async () => {
@@ -233,8 +233,8 @@ test('update-notifier startup: pending_apply crash recovery and unresolved appli
   const pending = await runStartupHarness({
     currentVersion: '1.6.3',
     initialStorage: {
-      eclipse_last_seen_version: '1.6.3',
-      'eclipse_release_notes_1.6.3': 'Notes',
+      eclipse_last_seen_version: JSON.stringify('1.6.3'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes'),
       [rollout.STATE_KEY]: JSON.stringify({
         version: '1.6.3',
         previousVersion: '1.6.2',
@@ -257,8 +257,8 @@ test('update-notifier startup: pending_apply crash recovery and unresolved appli
   const applied = await runStartupHarness({
     currentVersion: '1.6.3',
     initialStorage: {
-      eclipse_last_seen_version: '1.6.3',
-      'eclipse_release_notes_1.6.3': 'Notes',
+      eclipse_last_seen_version: JSON.stringify('1.6.3'),
+      'eclipse_release_notes_1.6.3': JSON.stringify('Notes'),
       [rollout.STATE_KEY]: JSON.stringify({
         version: '1.6.3',
         previousVersion: '1.6.2',
